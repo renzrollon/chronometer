@@ -1,0 +1,13 @@
+{
+  "name": "vibe",
+  "source": null,
+  "load": { "method": "none" },
+  "expectedPlugins": [],
+  "expectedSkills": [],
+  "bootstrapMarker": null,
+  "discover": {},
+  "evidence": [],
+  "steps": [
+    { "kind": "claude", "prompt": "{brief}", "flags": [], "resume": "none" }
+  ]
+}

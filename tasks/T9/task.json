@@ -1,0 +1,25 @@
+{
+  "task": "T9",
+  "snapshot": "wiring",
+  "commit": "4a65c70c8b8b270054231ea966c5c71b0c6db768",
+  "hidden": [
+    "test/orders.test.mjs",
+    "test/router.test.mjs",
+    "test/till.test.mjs"
+  ],
+  "oracle": [
+    "src/orders.mjs",
+    "src/router.mjs",
+    "src/server.mjs",
+    "src/till.mjs"
+  ],
+  "sha256": {
+    "src/orders.mjs": "e58d1226f69993cc0a105237ed70cc1f20e1fb5281d3cb12e248fddd7196e8b0",
+    "src/router.mjs": "247d82915790b5700491a8de00111f160a99599b1d4cbae6eb93e805cc8297dd",
+    "src/server.mjs": "ef403876556a949e67693c48406be9046d8fe93f1505475e51f9228421e9cce2",
+    "src/till.mjs": "0b305aa7865e397131831c0bb922961269388363dc82d710da365b36ed1e06fb",
+    "test/orders.test.mjs": "0fb8dde1ee566e69d4eea2aa21d2a23fe5ff59c8378ddbb9b36fea786b543ce4",
+    "test/router.test.mjs": "f83e00d65b45daba06fa93653ea3e9d84374c28dac5a4cee79760a855204e77a",
+    "test/till.test.mjs": "35425a7cc25e6b923705b56f9d9cc908d45c447581092a58bb412eac1a116b6e"
+  }
+}

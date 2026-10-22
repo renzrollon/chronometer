@@ -1,0 +1,21 @@
+{
+  "task": "T1",
+  "snapshot": "baseline",
+  "commit": "4a65c70c8b8b270054231ea966c5c71b0c6db768",
+  "hidden": [
+    "test/sold-out.test.mjs"
+  ],
+  "oracle": [
+    "src/routes/sold-out.mjs",
+    "src/sold-out/check.mjs",
+    "src/sold-out/list.mjs",
+    "src/sold-out/menu-today.mjs"
+  ],
+  "sha256": {
+    "src/routes/sold-out.mjs": "e63fa7120a87513be64e2535fd29feba312afd4ba62edbaf7d9492fea9996ee1",
+    "src/sold-out/check.mjs": "a9c50cb99d6fa82c681d844ed2c47833c1d87b12709b120e51c2bbbd2b8b6681",
+    "src/sold-out/list.mjs": "228e3a360729cfef04067b20a3f7923bb7a85542d1b7307de9d331d93aebf4dc",
+    "src/sold-out/menu-today.mjs": "fc44cb1809468d8a3dd1004decf9a1530f8c231b83198b9ed4bff5a301b8416b",
+    "test/sold-out.test.mjs": "c0e7a0ff6661ae9477e86b01c88a35a66e3dc55c680af1ef07de81316f55aade"
+  }
+}

@@ -1,0 +1,349 @@
+// Pins the process-capture libraries (spec: process-capture).
+//
+// Written before the code (task 1.1). It fixes these module surfaces, which
+// tasks 2.4 and 2.2 must provide:
+//
+//   lib/stream.mjs
+//     parseStream(text)            JSONL text -> event[]
+//     dedupeByMessageId(events)    one assistant event per message.id, content
+//                                  blocks merged and unique by tool_use id
+//     findInit(events)             the first system/init event, or null
+//     resultEnvelope(events)       { <field>: { status, value, reason? } } from
+//                                  the LAST result event
+//     tokenClasses(usage)          { input, output, cacheRead, cacheCreation5m,
+//                                    cacheCreation1h } and nothing else
+//     tallyStream(events)          { tools, subagents, permissionDenied, apiRetry }
+//     envelopeFigure(steps)        { usd, chains } over resume chains
+//     sessionFeedback({ finalResult, resumes })
+//   lib/transcript.mjs
+//     recomputeTranscripts(cfgDir, { prices }) -> { files, perModel, scoredUsd,
+//                                    ceilingUsd, unobserved, reason }
+//     reconcileCost({ recomputeUsd, envelopeUsd }) -> { gapUsd, reason, ... }
+//
+// Prices are injected so the arithmetic here does not move with the real table.
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { join, dirname } from 'node:path'
+import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+
+import {
+  parseStream,
+  dedupeByMessageId,
+  findInit,
+  resultEnvelope,
+  tokenClasses,
+  tallyStream,
+  envelopeFigure,
+  sessionFeedback
+} from '../lib/stream.mjs'
+import { recomputeTranscripts, reconcileCost } from '../lib/transcript.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const STREAMS = join(HERE, 'fixtures', 'stream')
+const TRANSCRIPTS = join(HERE, 'fixtures', 'transcripts')
+
+const loadStream = name => parseStream(readFileSync(join(STREAMS, name), 'utf8'))
+
+const close = (actual, expected, label = '') =>
+  assert.ok(Math.abs(actual - expected) < 1e-9, `${label} expected ${expected}, got ${actual}`)
+
+// m-b is the dearest model on every rate, so "the table's highest rates" is
+// unambiguous whichever way an implementation reads it.
+const PRICES = {
+  id: 'test-list',
+  perMillionTokens: {
+    'm-a': { input: 2, output: 10 },
+    'm-b': { input: 4, output: 20 }
+  },
+  cacheMultipliers: {
+    read: { 'm-a': 0.05, 'm-b': 0.1 },
+    write: { ephemeral_5m: 1.25, ephemeral_1h: 2 }
+  }
+}
+
+// --- result envelope --------------------------------------------------------
+
+test('parseStream reads one event per non-blank line', () => {
+  const events = parseStream('{"type":"a"}\n\n{"type":"b"}\n')
+  assert.deepEqual(events.map(e => e.type), ['a', 'b'])
+})
+
+test('findInit returns the system/init event', () => {
+  const init = findInit(loadStream('result-full.jsonl'))
+  assert.equal(init.subtype, 'init')
+  assert.equal(init.model, 'claude-opus-5-5')
+  assert.equal(init.claude_code_version, '2.1.307')
+  assert.equal(findInit([{ type: 'assistant' }]), null)
+})
+
+test('result envelope records every field from the final result event', () => {
+  const env = resultEnvelope(loadStream('result-full.jsonl'))
+  assert.deepEqual(env.duration_ms, { status: 'observed', value: 12345 })
+  assert.deepEqual(env.duration_api_ms, { status: 'observed', value: 11000 })
+  assert.deepEqual(env.num_turns, { status: 'observed', value: 7 })
+  assert.deepEqual(env.total_cost_usd, { status: 'observed', value: 1.2345 })
+  assert.deepEqual(env.subtype, { status: 'observed', value: 'success' })
+  assert.deepEqual(env.session_id, { status: 'observed', value: 'sess-1' })
+  assert.equal(env.result.value, 'Implemented the feature.\n\nShould I also add docs?')
+  assert.equal(env.usage.status, 'observed')
+  assert.equal(env.usage.value.input_tokens, 1000)
+  assert.equal(env.modelUsage.status, 'observed')
+  assert.ok('claude-opus-5-5' in env.modelUsage.value)
+  assert.equal(env.permission_denials.status, 'observed')
+  assert.equal(env.permission_denials.value.length, 1)
+})
+
+test('a missing cost is unobserved with the stated reason, never zero', () => {
+  const env = resultEnvelope(loadStream('result-missing.jsonl'))
+  assert.equal(env.total_cost_usd.status, 'unobserved')
+  assert.equal(env.total_cost_usd.value, null)
+  assert.equal(env.total_cost_usd.reason, 'result event carried no total_cost_usd')
+  assert.equal(env.duration_api_ms.status, 'unobserved')
+  assert.match(env.duration_api_ms.reason, /carried no duration_api_ms/)
+  assert.equal(env.usage.status, 'unobserved')
+  assert.equal(env.modelUsage.status, 'unobserved')
+  // What the event did carry stays observed, including an empty denial list.
+  assert.deepEqual(env.num_turns, { status: 'observed', value: 3 })
+  assert.deepEqual(env.subtype, { status: 'observed', value: 'error_max_turns' })
+  assert.deepEqual(env.permission_denials, { status: 'observed', value: [] })
+})
+
+test('a stream with no result event leaves every field unobserved', () => {
+  const env = resultEnvelope(loadStream('no-result.jsonl'))
+  for (const field of ['duration_ms', 'total_cost_usd', 'usage', 'subtype', 'session_id', 'result']) {
+    assert.equal(env[field].status, 'unobserved', field)
+    assert.equal(env[field].value, null, field)
+    assert.match(env[field].reason, /no result event/, field)
+  }
+})
+
+test('the last result event wins', () => {
+  const events = [
+    { type: 'result', subtype: 'success', total_cost_usd: 1, result: 'first' },
+    { type: 'result', subtype: 'success', total_cost_usd: 2, result: 'second' }
+  ]
+  const env = resultEnvelope(events)
+  assert.equal(env.total_cost_usd.value, 2)
+  assert.equal(env.result.value, 'second')
+})
+
+// --- token classes ----------------------------------------------------------
+
+test('token classes stay separate and are never summed', () => {
+  const usage = readUsage('result-full.jsonl')
+  const classes = tokenClasses(usage)
+  assert.deepEqual(classes, {
+    input: 1000,
+    output: 500,
+    cacheRead: 20000,
+    cacheCreation5m: 400,
+    cacheCreation1h: 100
+  })
+  assert.deepEqual(Object.keys(classes).sort(), [
+    'cacheCreation1h',
+    'cacheCreation5m',
+    'cacheRead',
+    'input',
+    'output'
+  ])
+  assert.ok(!('total' in classes))
+})
+
+function readUsage(name) {
+  return loadStream(name).find(e => e.type === 'result').usage
+}
+
+// --- tallies ----------------------------------------------------------------
+
+test('three chunks of one message.id count their tool once', () => {
+  const chunk = (content) => ({
+    type: 'assistant',
+    parent_tool_use_id: null,
+    message: { id: 'msg_X', role: 'assistant', content, usage: { input_tokens: 1, output_tokens: 1 } }
+  })
+  const events = [
+    chunk([{ type: 'text', text: 'a' }]),
+    chunk([{ type: 'tool_use', id: 'toolu_1', name: 'Read', input: {} }]),
+    chunk([{ type: 'text', text: 'b' }])
+  ]
+  assert.equal(dedupeByMessageId(events).length, 1)
+  assert.deepEqual(tallyStream(events).tools, { Read: 1 })
+})
+
+test('a chunk repeating the same tool_use block does not count it twice', () => {
+  const block = { type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'ls' } }
+  const chunk = () => ({
+    type: 'assistant',
+    parent_tool_use_id: null,
+    message: { id: 'msg_X', role: 'assistant', content: [block] }
+  })
+  assert.deepEqual(tallyStream([chunk(), chunk()]).tools, { Bash: 1 })
+})
+
+test('dedupeByMessageId keeps distinct ids apart and ignores non-assistant events', () => {
+  const events = loadStream('tallies.jsonl')
+  const deduped = dedupeByMessageId(events)
+  const ids = deduped.map(e => e.message.id)
+  assert.equal(new Set(ids).size, ids.length)
+  assert.deepEqual(
+    [...ids].sort(),
+    ['msg_A', 'msg_B', 'msg_C', 'msg_D', 'msg_E', 'msg_T1', 'msg_T2']
+  )
+})
+
+test('tallies count tools by name, subagents by parent_tool_use_id, denials and retries', () => {
+  const tally = tallyStream(loadStream('tallies.jsonl'))
+  // Read: toolu_1 (three chunks of msg_A), toolu_3, and toolu_5 inside a subagent.
+  assert.deepEqual(tally.tools, { Read: 3, Bash: 1, Task: 2, Grep: 1 })
+  assert.equal(tally.subagents, 2)
+  assert.equal(tally.permissionDenied, 1)
+  assert.equal(tally.apiRetry, 2)
+})
+
+test('a stream with no subagent traffic reports zero subagents', () => {
+  const tally = tallyStream(loadStream('result-full.jsonl'))
+  assert.equal(tally.subagents, 0)
+  assert.equal(tally.permissionDenied, 0)
+  assert.equal(tally.apiRetry, 0)
+})
+
+// --- transcript recompute ---------------------------------------------------
+
+test('recompute walks the parent and subagent transcripts and dedupes by message.id', () => {
+  const run = recomputeTranscripts(join(TRANSCRIPTS, 'run-ok'), { prices: PRICES })
+  assert.equal(run.files, 2)
+
+  // msg_P1 is written on three lines with identical usage and counts once.
+  assert.deepEqual(run.perModel['m-a'].tokens, {
+    input: 1_500_000,
+    output: 300_000,
+    cacheRead: 3_000_000,
+    cacheCreation5m: 400_000,
+    cacheCreation1h: 300_000
+  })
+  assert.deepEqual(run.perModel['m-b'].tokens, {
+    input: 500_000,
+    output: 50_000,
+    cacheRead: 0,
+    cacheCreation5m: 0,
+    cacheCreation1h: 0
+  })
+  assert.ok(!('total' in run.perModel['m-a'].tokens))
+
+  // m-a: 1.5*2 + 0.3*10 + 3*(2*0.05) + 0.4*(2*1.25) + 0.3*(2*2) = 3 + 3 + 0.3 + 1 + 1.2
+  close(run.perModel['m-a'].usd, 8.5, 'm-a')
+  // m-b: 0.5*4 + 0.05*20
+  close(run.perModel['m-b'].usd, 3, 'm-b')
+})
+
+test('an unknown model is unobserved while the other models are still priced', () => {
+  const run = recomputeTranscripts(join(TRANSCRIPTS, 'run-ok'), { prices: PRICES })
+  const mystery = run.perModel['claude-mystery-9']
+  assert.equal(mystery.usd, null)
+  assert.equal(mystery.status, 'unobserved')
+  assert.match(mystery.reason, /claude-mystery-9/)
+  assert.deepEqual(run.unobserved.map(u => u.model), ['claude-mystery-9'])
+  // The scored figure covers the priced models only.
+  close(run.scoredUsd, 11.5, 'scored')
+  assert.equal(run.perModel['m-a'].status, 'observed')
+})
+
+test('the ceiling figure charges the unknown model at the price table highest rates', () => {
+  const run = recomputeTranscripts(join(TRANSCRIPTS, 'run-ok'), { prices: PRICES })
+  // 1M of each class at input 4, output 20, read 4*0.1, 5m 4*1.25, 1h 4*2
+  //   = 4 + 20 + 0.4 + 5 + 8 = 37.4, on top of the priced 11.5.
+  close(run.ceilingUsd, 11.5 + 37.4, 'ceiling')
+  // The scored cost for that model stays unobserved: the ceiling does not leak into it.
+  assert.equal(run.perModel['claude-mystery-9'].usd, null)
+})
+
+test('with every model priced the ceiling figure equals the scored figure', () => {
+  const run = recomputeTranscripts(join(TRANSCRIPTS, 'run-priced'), { prices: PRICES })
+  assert.deepEqual(run.unobserved, [])
+  // 1*2 + 0.1*10 + 2*(2*0.05) + 0.4*(2*1.25) + 0.1*(2*2) = 2 + 1 + 0.2 + 1 + 0.4
+  close(run.scoredUsd, 4.6, 'scored')
+  close(run.ceilingUsd, 4.6, 'ceiling')
+})
+
+test('no transcripts is unobserved, never zero', () => {
+  const empty = mkdtempSync(join(tmpdir(), 'chrono-empty-cfg-'))
+  try {
+    const run = recomputeTranscripts(empty, { prices: PRICES })
+    assert.equal(run.files, 0)
+    assert.equal(run.scoredUsd, null)
+    assert.match(run.reason, /no transcripts/)
+  } finally {
+    rmSync(empty, { recursive: true, force: true })
+  }
+})
+
+test('the envelope gap is stored beside the recompute with its reason', () => {
+  const gap = reconcileCost({ recomputeUsd: 3.1, envelopeUsd: 3.25 })
+  assert.equal(gap.recomputeUsd, 3.1)
+  assert.equal(gap.envelopeUsd, 3.25)
+  close(gap.gapUsd, 0.15, 'gap')
+  assert.equal(gap.reason, 'envelope includes calls absent from transcripts')
+})
+
+// --- envelope figure over resume chains -------------------------------------
+
+test('a three-step resume chain contributes only its last envelope', () => {
+  const figure = envelopeFigure([
+    { kind: 'claude', resume: 'none', costUsd: 1.0 },
+    { kind: 'claude', resume: 'last', costUsd: 2.5 },
+    { kind: 'claude', resume: 'continue', costUsd: 4.0 }
+  ])
+  close(figure.usd, 4.0, 'chain')
+  assert.equal(figure.chains, 1)
+})
+
+test('a fresh-session step starts a new chain', () => {
+  const figure = envelopeFigure([
+    { kind: 'claude', resume: 'none', costUsd: 1.0 },
+    { kind: 'claude', resume: 'last', costUsd: 2.0 },
+    { kind: 'claude', resume: 'none', costUsd: 0.7 },
+    { kind: 'claude', resume: 'last', costUsd: 1.2 }
+  ])
+  close(figure.usd, 3.2, 'two chains')
+  assert.equal(figure.chains, 2)
+})
+
+test('a shell step has no envelope and adds nothing', () => {
+  const figure = envelopeFigure([
+    { kind: 'claude', resume: 'none', costUsd: 1.0 },
+    { kind: 'claude', resume: 'last', costUsd: 2.0 },
+    { kind: 'shell', resume: 'none', costUsd: null }
+  ])
+  close(figure.usd, 2.0, 'shell adds nothing')
+  assert.equal(figure.chains, 1)
+})
+
+// --- session feedback -------------------------------------------------------
+
+test('session feedback keeps gate questions verbatim with their step index', () => {
+  const feedback = sessionFeedback({
+    finalResult: 'All done.',
+    resumes: [
+      { step: 1, rule: 'gate', question: 'Which storage should I use?' },
+      { step: 2, rule: 'repeat' },
+      { step: 2, rule: 'gate', question: 'Shall I proceed?' }
+    ]
+  })
+  assert.equal(feedback.finalResult, 'All done.')
+  assert.deepEqual(feedback.gateQuestions, [
+    { step: 1, question: 'Which storage should I use?' },
+    { step: 2, question: 'Shall I proceed?' }
+  ])
+  assert.equal(feedback.gateHits, 2)
+  assert.equal(feedback.repeats, 1)
+})
+
+test('session feedback with no resumes reports zero hits and no questions', () => {
+  const feedback = sessionFeedback({ finalResult: 'ok', resumes: [] })
+  assert.deepEqual(feedback.gateQuestions, [])
+  assert.equal(feedback.gateHits, 0)
+  assert.equal(feedback.repeats, 0)
+})

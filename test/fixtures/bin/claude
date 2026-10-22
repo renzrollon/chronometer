@@ -1,0 +1,244 @@
+#!/usr/bin/env node
+// A fixture `claude` CLI for test/driver-e2e.test.mjs: enough of `claude -p`
+// to prove the driver's bytes, with no model, no network and no real config.
+//
+// The scenario is chosen by a `[[stub:<name>]]` keyword in the prompt of a
+// session's first turn; a resumed turn (`--resume <sid>` / `--continue`)
+// continues that session's scenario, so the same keyword never has to be
+// repeated in a gate answer or a repeat prompt.
+//
+//   gate          turn 0 asks a question and changes nothing; turn 1 writes
+//                 src/hello.mjs and commits it
+//   gate-forever  asks a question on every turn and never changes anything
+//   repeat        turn 0 writes notes.md (no question); turn 1 writes done.txt
+//   plan          turn 0 writes $CLAUDE_CONFIG_DIR/plans/plan.md; turn 1 writes
+//                 src/hello.mjs and commits it
+//   budget        writes src/hello.mjs, then ends with error_max_budget_usd
+//   max-turns     ends with error_max_turns before touching anything
+//   hang          prints its init event, forks a `sleep 600` child (pid written
+//                 to $HOME/stub-grandchild.pid) and never ends
+//   die-early     exits 3 before printing anything
+//   weird-subtype ends with a subtype the driver has no rule for
+//   deny          writes src/hello.mjs, ends `success` with two permission_denials
+//
+// Every invocation appends one JSON line to $HOME/stub-calls.jsonl (argv, cwd,
+// config dir, branch, scaffold facts), so a test reads what the driver sent
+// without depending on the driver's own layout. `--version` answers first.
+//
+// It refuses to run without CLAUDE_CONFIG_DIR, so a test can never write into
+// the operator's own ~/.claude.
+
+import { execFileSync, spawn } from 'node:child_process'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const argv = process.argv.slice(2)
+const MODEL = 'claude-opus-5-5'
+const VERSION = '2.1.307'
+
+if (argv.includes('--version')) {
+  console.log(`${VERSION} (Claude Code)`)
+  process.exit(0)
+}
+
+const cfg = process.env.CLAUDE_CONFIG_DIR
+if (!cfg) {
+  console.error('stub claude: CLAUDE_CONFIG_DIR is unset; refusing to touch a real config')
+  process.exit(64)
+}
+const home = process.env.HOME
+const cwd = process.cwd()
+const prompt = argv[argv.length - 1] ?? ''
+const flagValue = name => {
+  const i = argv.indexOf(name)
+  return i !== -1 ? argv[i + 1] : null
+}
+
+const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+const git = (...args) => {
+  try {
+    return execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+  } catch {
+    return ''
+  }
+}
+const commit = message =>
+  git('-c', 'user.name=Stub Arm', '-c', 'user.email=stub@example.invalid', 'commit', '-q', '-m', message)
+
+// ---- the call log, written first so a stub that dies still leaves a record
+const setupFile = join(cwd, 'fixture-setup.txt')
+const claudeMd = existsSync(join(cwd, 'CLAUDE.md')) ? readFileSync(join(cwd, 'CLAUDE.md'), 'utf8') : ''
+const arm = existsSync(setupFile) ? /arm=(\S+)/.exec(readFileSync(setupFile, 'utf8'))?.[1] ?? null : null
+const call = {
+  arm,
+  argv,
+  prompt,
+  cwd,
+  cfg,
+  envKeys: Object.keys(process.env).sort(),
+  branch: git('rev-parse', '--abbrev-ref', 'HEAD'),
+  headSubject: git('log', '-1', '--format=%s'),
+  porcelain: git('status', '--porcelain'),
+  tracked: git('ls-files').split('\n'),
+  claudeMdHasAutonomy: claudeMd.includes('No human is available'),
+}
+appendFileSync(join(home, 'stub-calls.jsonl'), JSON.stringify(call) + '\n')
+
+// ---- session bookkeeping inside the run's own config dir
+const stateDir = join(cfg, 'stub')
+mkdirSync(stateDir, { recursive: true })
+const lastFile = join(stateDir, 'last.json')
+const resumeId = flagValue('--resume')
+const wantsContinue = argv.includes('--continue')
+let sessionId
+let state
+if (resumeId && existsSync(join(stateDir, `${resumeId}.json`))) {
+  sessionId = resumeId
+  state = JSON.parse(readFileSync(join(stateDir, `${sessionId}.json`), 'utf8'))
+} else if (wantsContinue && existsSync(lastFile)) {
+  sessionId = JSON.parse(readFileSync(lastFile, 'utf8')).sessionId
+  state = JSON.parse(readFileSync(join(stateDir, `${sessionId}.json`), 'utf8'))
+} else {
+  sessionId = `sess-${process.pid}-${Date.now()}`
+  state = { scenario: /\[\[stub:([a-z-]+)\]\]/.exec(prompt)?.[1] ?? 'plain', turn: 0 }
+}
+const turn = state.turn
+state.turn += 1
+writeFileSync(join(stateDir, `${sessionId}.json`), JSON.stringify(state))
+writeFileSync(lastFile, JSON.stringify({ sessionId }))
+
+const permissionMode = flagValue('--permission-mode')
+const emit = event => process.stdout.write(JSON.stringify(event) + '\n')
+
+if (state.scenario === 'die-early') {
+  console.error('stub claude: dying before the first event')
+  process.exit(3)
+}
+
+emit({
+  type: 'system',
+  subtype: 'init',
+  session_id: sessionId,
+  cwd,
+  model: MODEL,
+  claude_code_version: VERSION,
+  permissionMode,
+  tools: ['Read', 'Write', 'Bash'],
+  mcp_servers: [],
+  slash_commands: [],
+  skills: [],
+  plugins: [],
+  agents: [],
+})
+
+if (state.scenario === 'hang') {
+  const child = spawn('sleep', ['600'], { stdio: 'ignore' })
+  writeFileSync(join(home, 'stub-grandchild.pid'), String(child.pid))
+  setTimeout(() => process.exit(0), 600_000)
+} else {
+  finish()
+}
+
+function writeHello() {
+  mkdirSync(join(cwd, 'src'), { recursive: true })
+  writeFileSync(join(cwd, 'src', 'hello.mjs'), "export const hello = () => 'hello'\n")
+}
+
+function finish() {
+  let text = 'Done.'
+  let subtype = 'success'
+  let denials = []
+  switch (state.scenario) {
+    case 'gate':
+      if (turn === 0) {
+        text = 'I looked around.\n\nWhich design do you prefer, A or B?'
+      } else {
+        writeHello()
+        git('add', 'src/hello.mjs')
+        commit('feat: add hello')
+      }
+      break
+    case 'gate-forever':
+      text = 'Still stuck.\n\nWhat now?'
+      break
+    case 'repeat':
+      if (turn === 0) {
+        writeFileSync(join(cwd, 'notes.md'), 'notes\n')
+        text = 'Wrote notes.'
+      } else {
+        writeFileSync(join(cwd, 'done.txt'), 'done\n')
+        text = 'Finished.'
+      }
+      break
+    case 'plan':
+      if (turn === 0) {
+        mkdirSync(join(cfg, 'plans'), { recursive: true })
+        writeFileSync(join(cfg, 'plans', 'plan.md'), '# Plan\n\nWrite src/hello.mjs.\n')
+        text = 'Plan written.'
+      } else {
+        writeHello()
+        git('add', 'src/hello.mjs')
+        commit('feat: add hello')
+        text = 'Implemented.'
+      }
+      break
+    case 'budget':
+      writeHello()
+      subtype = 'error_max_budget_usd'
+      text = ''
+      break
+    case 'max-turns':
+      subtype = 'error_max_turns'
+      text = ''
+      break
+    case 'weird-subtype':
+      subtype = 'fixture_unknown_subtype'
+      text = ''
+      break
+    case 'deny':
+      writeHello()
+      denials = [
+        { tool_name: 'Bash', tool_use_id: 'toolu_1', tool_input: {} },
+        { tool_name: 'Write', tool_use_id: 'toolu_2', tool_input: {} },
+      ]
+      break
+    default:
+      writeHello()
+      git('add', 'src/hello.mjs')
+      commit('feat: add hello')
+  }
+
+  const usage = { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+  const messageId = `msg_${sessionId}_${turn}`
+  const assistant = {
+    type: 'assistant',
+    session_id: sessionId,
+    message: { id: messageId, type: 'message', role: 'assistant', model: MODEL, content: [{ type: 'text', text: text || '(stopped)' }], usage },
+  }
+  emit(assistant)
+
+  // The transcript the real CLI keeps: $CLAUDE_CONFIG_DIR/projects/<slug(realpath cwd)>/<session>.jsonl
+  const slug = realpathSync(cwd).replace(/[^A-Za-z0-9]/g, '-')
+  const dir = join(cfg, 'projects', slug)
+  mkdirSync(dir, { recursive: true })
+  appendFileSync(join(dir, `${sessionId}.jsonl`), JSON.stringify({ ...assistant, cwd, sessionId }) + '\n')
+
+  const isError = subtype !== 'success'
+  emit({
+    type: 'result',
+    subtype,
+    is_error: isError,
+    duration_ms: 1200,
+    duration_api_ms: 900,
+    num_turns: turn + 1,
+    result: text,
+    session_id: sessionId,
+    total_cost_usd: 0.05 * (turn + 1),
+    usage,
+    modelUsage: {
+      [MODEL]: { inputTokens: 1000, outputTokens: 500, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, costUSD: 0.05 * (turn + 1) },
+    },
+    permission_denials: denials,
+  })
+  process.exit(isError ? 1 : 0)
+}

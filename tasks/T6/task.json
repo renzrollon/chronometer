@@ -1,0 +1,21 @@
+{
+  "task": "T6",
+  "snapshot": "baseline",
+  "commit": "4a65c70c8b8b270054231ea966c5c71b0c6db768",
+  "hidden": [
+    "test/reports.test.mjs"
+  ],
+  "oracle": [
+    "src/reports/day.mjs",
+    "src/reports/z-print.mjs",
+    "src/reports/z-report.mjs",
+    "src/routes/reports.mjs"
+  ],
+  "sha256": {
+    "src/reports/day.mjs": "2bf5f51ba2f308462e878d13c401243ca60c990294a67ba81f78fe3493ec250f",
+    "src/reports/z-print.mjs": "0d0202f93a01dd88f99acb1ae9dfe61d81299549275a84c39b2e77da2a821d80",
+    "src/reports/z-report.mjs": "16cd0123e4e545460abd5fef4bbe700a3b15816054b7600246e57780593adfe6",
+    "src/routes/reports.mjs": "50df66a380df163c5a0364757f3e668a9d1c13914d32871e145f34bdfb7c1406",
+    "test/reports.test.mjs": "186c73510b6b2db5e2ecf3cee0d3aeaafc61d2eb44d2832fb4adb4e77fc4623a"
+  }
+}

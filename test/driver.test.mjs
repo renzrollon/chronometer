@@ -1,0 +1,932 @@
+// Pins the driver plumbing (specs: run-isolation, run-driver, arm-recipes).
+//
+// Written before the code (task 1.4). Every module is imported inside its test
+// so a module that does not exist yet fails only the tests that need it. It
+// fixes these surfaces, which tasks 2.2, 2.5 and 2.15 must provide:
+//
+//   lib/env.mjs       cleanChildEnv({ parentEnv, authVar, runEnv }) -> env
+//                     throws, naming authVar, when parentEnv lacks it or holds ''
+//   lib/scratch.mjs   assertScratchRootOutside(root, protectedRoots) -> realpath
+//                     throws, naming the resolved path, when root resolves to a
+//                     protected root or inside one (symlinks followed)
+//   lib/workdir.mjs   createWorkDir({ base, protectedRoots }) -> path
+//                     createConfigDir({ base? }) -> path     (fresh, empty)
+//                     initBaseline({ snapshotDir, workDir }) -> { sha }
+//                     allocateRunDir({ runsDir, stamp, task, arm, rep }) -> path
+//                       (creates runs/<stamp>/<task>/<arm>/<rep>; throws if it exists)
+//   lib/phase.mjs     validatePhase(phase) -> { errors: string[] }
+//                     assertBypassGuard(phase, env)
+//                     assertClaudeCli({ pathEnv, pin }) -> { path, version }
+//                     interleave({ tasks, arms, repetitions }) -> [{ task, arm, rep }]
+//                     executeMatrix({ cells, ceilingUsd, spentUsd, runCell })
+//                       -> { ran, total, partial, spentUsd, header }
+//   lib/ledger.mjs    RUN_STATUS { statuses: { <status>: { prefixes, scored } },
+//                                  precedence }
+//                     reasonPrefix(reason), assertOutcome({ status, reason }),
+//                     resolveStatus(outcomes), isScored(status)
+//                     appendRow(file, row), readRows(file), cellKey(cell),
+//                     pendingCells(cells, rows, phaseId),
+//                     assertRecipeFrozen({ rows, phase, arm, hash })
+//   lib/claude-p.mjs  checkPins({ init, phase }) -> { ok } | { ok:false, status, reason }
+//   lib/catalog.mjs   recipeHash(armDir), validateArm(arm, { name }) -> string[],
+//                     substitute(template, vars),
+//                     discoverToken({ name, spec, workDir, cfgDir, baseTree })
+//
+// Rows, cells and phases use these field names: phase / task / arm / rep /
+// status / reason / recipeHash, and id / arms / tasks / repetitions / model /
+// cli / permissionMode / authVar / workRoot / ceilingUsd / stepBudgetUsd /
+// stepMaxTurns / stepWallClockMinutes / gateRepeatLimit.
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  readFileSync,
+  readdirSync,
+  existsSync,
+  statSync,
+  symlinkSync,
+  realpathSync,
+  chmodSync,
+  rmSync
+} from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { execFileSync } from 'node:child_process'
+
+const load = rel => import(new URL(rel, import.meta.url))
+
+const tmp = prefix => realpathSync(mkdtempSync(join(tmpdir(), `chrono-drv-${prefix}-`)))
+const cleanup = (...dirs) => dirs.forEach(d => rmSync(d, { recursive: true, force: true }))
+
+function put(root, rel, body = 'x\n', mode) {
+  const target = join(root, rel)
+  mkdirSync(join(target, '..'), { recursive: true })
+  writeFileSync(target, body)
+  if (mode) chmodSync(target, mode)
+}
+
+const HERMETIC_GIT = {
+  ...process.env,
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1'
+}
+const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', env: HERMETIC_GIT }).trim()
+
+/** assert.rejects that also accepts a function that throws synchronously. */
+const rejects = (fn, expected) => assert.rejects(async () => fn(), expected)
+
+// --- clean child environment ------------------------------------------------
+
+const PARENT = {
+  HOME: '/home/runner',
+  USER: 'runner',
+  PATH: '/usr/local/bin:/usr/bin:/bin',
+  TERM: 'xterm-256color',
+  LANG: 'en_US.UTF-8',
+  CLAUDE_CODE_OAUTH_TOKEN: 'oauth-secret',
+  ANTHROPIC_API_KEY: 'api-key-secret',
+  ANTHROPIC_BASE_URL: 'https://gateway.example',
+  ANTHROPIC_MODEL: 'claude-sonnet-5-5',
+  ANTHROPIC_SMALL_FAST_MODEL: 'claude-haiku-4-5',
+  NODE_TEST_CONTEXT: 'child-v8',
+  GITHUB_TOKEN: 'ghp_secret',
+  CLAUDE_CONFIG_DIR: '/home/runner/.claude'
+}
+
+test('the child env holds only HOME, USER, PATH, TERM, one auth variable and the run variables', async () => {
+  const { cleanChildEnv } = await load('../lib/env.mjs')
+  const env = cleanChildEnv({
+    parentEnv: PARENT,
+    authVar: 'CLAUDE_CODE_OAUTH_TOKEN',
+    runEnv: { CLAUDE_CONFIG_DIR: '/tmp/cfg/run1', SUPERPOWERS_DISABLE_TELEMETRY: '1' }
+  })
+  assert.deepEqual(Object.keys(env).sort(), [
+    'CLAUDE_CODE_DISABLE_AUTO_MEMORY',
+    'CLAUDE_CODE_OAUTH_TOKEN',
+    'CLAUDE_CONFIG_DIR',
+    'DISABLE_UPDATES',
+    'HOME',
+    'PATH',
+    'SUPERPOWERS_DISABLE_TELEMETRY',
+    'TERM',
+    'USER'
+  ])
+  assert.equal(env.HOME, '/home/runner')
+  assert.equal(env.USER, 'runner')
+  assert.equal(env.PATH, PARENT.PATH)
+  assert.equal(env.TERM, 'xterm-256color')
+  assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, 'oauth-secret')
+})
+
+test('auto memory and updates are disabled in every child env', async () => {
+  const { cleanChildEnv } = await load('../lib/env.mjs')
+  const env = cleanChildEnv({ parentEnv: PARENT, authVar: 'CLAUDE_CODE_OAUTH_TOKEN', runEnv: {} })
+  assert.equal(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, '1')
+  assert.equal(env.DISABLE_UPDATES, '1')
+})
+
+test('gateway, model, node-test and unrelated variables in the parent never reach the child', async () => {
+  const { cleanChildEnv } = await load('../lib/env.mjs')
+  const env = cleanChildEnv({
+    parentEnv: PARENT,
+    authVar: 'CLAUDE_CODE_OAUTH_TOKEN',
+    runEnv: { CLAUDE_CONFIG_DIR: '/tmp/cfg/run1' }
+  })
+  for (const name of [
+    'ANTHROPIC_BASE_URL',
+    'ANTHROPIC_MODEL',
+    'ANTHROPIC_SMALL_FAST_MODEL',
+    'NODE_TEST_CONTEXT',
+    'GITHUB_TOKEN',
+    'LANG'
+  ]) {
+    assert.ok(!(name in env), `${name} must not reach the child`)
+  }
+  // The run's own config dir replaces the one inherited from the parent.
+  assert.equal(env.CLAUDE_CONFIG_DIR, '/tmp/cfg/run1')
+})
+
+test('exactly one authentication variable is passed', async () => {
+  const { cleanChildEnv } = await load('../lib/env.mjs')
+  const env = cleanChildEnv({ parentEnv: PARENT, authVar: 'CLAUDE_CODE_OAUTH_TOKEN', runEnv: {} })
+  assert.ok('CLAUDE_CODE_OAUTH_TOKEN' in env)
+  assert.ok(!('ANTHROPIC_API_KEY' in env))
+
+  const other = cleanChildEnv({ parentEnv: PARENT, authVar: 'ANTHROPIC_API_KEY', runEnv: {} })
+  assert.equal(other.ANTHROPIC_API_KEY, 'api-key-secret')
+  assert.ok(!('CLAUDE_CODE_OAUTH_TOKEN' in other))
+})
+
+test('a missing or empty auth variable is refused by name', async () => {
+  const { cleanChildEnv } = await load('../lib/env.mjs')
+  const { CLAUDE_CODE_OAUTH_TOKEN: _dropped, ...withoutAuth } = PARENT
+  await rejects(
+    () => cleanChildEnv({ parentEnv: withoutAuth, authVar: 'CLAUDE_CODE_OAUTH_TOKEN', runEnv: {} }),
+    /CLAUDE_CODE_OAUTH_TOKEN/
+  )
+  await rejects(
+    () => cleanChildEnv({ parentEnv: { ...PARENT, CLAUDE_CODE_OAUTH_TOKEN: '' }, authVar: 'CLAUDE_CODE_OAUTH_TOKEN', runEnv: {} }),
+    /CLAUDE_CODE_OAUTH_TOKEN/
+  )
+})
+
+// --- work root --------------------------------------------------------------
+
+test('a work root inside this repository is refused, naming the resolved path', async () => {
+  const { assertScratchRootOutside } = await load('../lib/scratch.mjs')
+  const base = tmp('root')
+  try {
+    const repo = join(base, 'repo')
+    const inside = join(repo, 'scratch')
+    const outside = join(base, 'elsewhere')
+    mkdirSync(inside, { recursive: true })
+    mkdirSync(outside)
+
+    await rejects(() => assertScratchRootOutside(inside, [repo]), err => err.message.includes(inside))
+    await rejects(() => assertScratchRootOutside(repo, [repo]), err => err.message.includes(repo))
+    assert.equal(await assertScratchRootOutside(outside, [repo]), outside)
+  } finally {
+    cleanup(base)
+  }
+})
+
+test('a work root reached through a symlink is refused by its resolved path and nothing is created inside', async () => {
+  const { createWorkDir } = await load('../lib/workdir.mjs')
+  const base = tmp('symlink')
+  try {
+    const repo = join(base, 'repo')
+    const inner = join(repo, 'inner')
+    mkdirSync(inner, { recursive: true })
+    const link = join(base, 'link')
+    symlinkSync(inner, link)
+
+    await rejects(() => createWorkDir({ base: link, protectedRoots: [repo] }), err => err.message.includes(inner))
+    assert.deepEqual(readdirSync(inner), [], 'no directory may be created inside the repository')
+  } finally {
+    cleanup(base)
+  }
+})
+
+test('a work root outside every protected root is created fresh', async () => {
+  const { createWorkDir } = await load('../lib/workdir.mjs')
+  const base = tmp('ok')
+  try {
+    const repo = join(base, 'repo')
+    const scratch = join(base, 'scratch')
+    mkdirSync(repo)
+    mkdirSync(scratch)
+    const a = await createWorkDir({ base: scratch, protectedRoots: [repo] })
+    const b = await createWorkDir({ base: scratch, protectedRoots: [repo] })
+    assert.notEqual(a, b)
+    assert.ok(statSync(a).isDirectory())
+    assert.ok(realpathSync(a).startsWith(scratch))
+    assert.deepEqual(readdirSync(a), [])
+  } finally {
+    cleanup(base)
+  }
+})
+
+// --- fresh repo per run -----------------------------------------------------
+
+function makeSnapshot(root) {
+  put(root, 'package.json', '{"name":"kettle-fixture","type":"module"}\n')
+  put(root, 'src/orders.mjs', 'export const orders = []\n')
+  put(root, 'src/deep/nested/file.mjs', 'export default 1\n')
+  put(root, 'test/orders.test.mjs', "import { test } from 'node:test'\ntest('x', () => {})\n")
+  put(root, 'bin/run.sh', '#!/bin/sh\necho hi\n', 0o755)
+}
+
+test('a fresh run repo has exactly one baseline commit, no remote and a real .git directory', async () => {
+  const { initBaseline } = await load('../lib/workdir.mjs')
+  const snap = tmp('snap')
+  const work = tmp('work')
+  try {
+    makeSnapshot(snap)
+    const { sha } = await initBaseline({ snapshotDir: snap, workDir: work })
+
+    assert.equal(git(work, 'log', '--all', '--format=%H %s'), `${sha} baseline`)
+    assert.equal(git(work, 'remote'), '')
+    assert.ok(statSync(join(work, '.git')).isDirectory(), '.git is a directory, not a worktree file')
+    assert.ok(!existsSync(join(work, '.git', 'objects', 'info', 'alternates')), 'no shared object store')
+    assert.equal(git(work, 'status', '--porcelain'), '', 'the baseline commit holds the whole snapshot')
+    assert.equal(readFileSync(join(work, 'src/deep/nested/file.mjs'), 'utf8'), 'export default 1\n')
+  } finally {
+    cleanup(snap, work)
+  }
+})
+
+test('the baseline SHA is identical across two builds even with commit.gpgsign=true in the global git config', async () => {
+  const { initBaseline } = await load('../lib/workdir.mjs')
+  const snap = tmp('snap')
+  const home = tmp('home')
+  const workA = tmp('workA')
+  const workB = tmp('workB')
+  const saved = {
+    HOME: process.env.HOME,
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+    GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL
+  }
+  try {
+    makeSnapshot(snap)
+    // A hostile global config: signing demanded with a program that always fails,
+    // a different identity, and a different default branch.
+    const gitconfig = join(home, '.gitconfig')
+    writeFileSync(
+      gitconfig,
+      '[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /usr/bin/false\n[user]\n\tname = Someone Else\n\temail = else@example.com\n[init]\n\tdefaultBranch = trunk\n'
+    )
+    process.env.HOME = home
+    process.env.XDG_CONFIG_HOME = join(home, '.config')
+    process.env.GIT_CONFIG_GLOBAL = gitconfig
+
+    const a = await initBaseline({ snapshotDir: snap, workDir: workA })
+    const b = await initBaseline({ snapshotDir: snap, workDir: workB })
+    assert.match(a.sha, /^[0-9a-f]{40}$/)
+    assert.equal(a.sha, b.sha)
+    assert.equal(git(workA, 'log', '-1', '--format=%an <%ae>'), git(workB, 'log', '-1', '--format=%an <%ae>'))
+    assert.ok(!/Someone Else/.test(git(workA, 'log', '-1', '--format=%an')), 'the user identity must not leak in')
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    cleanup(snap, home, workA, workB)
+  }
+})
+
+test('every run gets a fresh, empty config directory that did not exist before', async () => {
+  const { createConfigDir } = await load('../lib/workdir.mjs')
+  const a = await createConfigDir()
+  const b = await createConfigDir()
+  try {
+    assert.notEqual(a, b)
+    for (const dir of [a, b]) {
+      assert.ok(statSync(dir).isDirectory())
+      assert.deepEqual(readdirSync(dir), [])
+      assert.ok(realpathSync(dir).startsWith(realpathSync(tmpdir())), 'under the system temporary directory')
+    }
+  } finally {
+    cleanup(a, b)
+  }
+})
+
+// --- permission mode guard --------------------------------------------------
+
+const VALID_PHASE = {
+  id: 'phase-test',
+  arms: ['vibe', 'plan-mode'],
+  tasks: ['T1'],
+  repetitions: 1,
+  model: 'claude-opus-5-5',
+  cli: '2.1.307',
+  permissionMode: 'bypassPermissions',
+  authVar: 'CLAUDE_CODE_OAUTH_TOKEN',
+  workRoot: '/tmp/chrono-work',
+  ceilingUsd: 400,
+  stepBudgetUsd: 5,
+  stepMaxTurns: 200,
+  stepWallClockMinutes: 60,
+  gateRepeatLimit: 3
+}
+
+test('bypassPermissions is refused unless CHRONOMETER_DISPOSABLE_RUNNER is 1, and the message explains why', async () => {
+  const { assertBypassGuard } = await load('../lib/phase.mjs')
+  await rejects(() => assertBypassGuard(VALID_PHASE, {}), /CHRONOMETER_DISPOSABLE_RUNNER/)
+  await rejects(() => assertBypassGuard(VALID_PHASE, {}), /disposable/i)
+  await rejects(() => assertBypassGuard(VALID_PHASE, { CHRONOMETER_DISPOSABLE_RUNNER: 'true' }), /CHRONOMETER_DISPOSABLE_RUNNER/)
+  await rejects(() => assertBypassGuard(VALID_PHASE, { CHRONOMETER_DISPOSABLE_RUNNER: '' }), /CHRONOMETER_DISPOSABLE_RUNNER/)
+  // A declared runner passes.
+  await assertBypassGuard(VALID_PHASE, { CHRONOMETER_DISPOSABLE_RUNNER: '1' })
+})
+
+test('a phase naming any mode other than bypassPermissions is refused even on a declared runner', async () => {
+  const { assertBypassGuard, validatePhase } = await load('../lib/phase.mjs')
+  for (const mode of ['dontAsk', 'acceptEdits', 'plan', 'default']) {
+    const phase = { ...VALID_PHASE, permissionMode: mode }
+    await rejects(() => assertBypassGuard(phase, { CHRONOMETER_DISPOSABLE_RUNNER: '1' }), /bypassPermissions/)
+    const { errors } = validatePhase(phase)
+    assert.ok(errors.some(e => /bypassPermissions/.test(e)), `validatePhase must name the only accepted mode for ${mode}`)
+  }
+})
+
+test('a step permissionMode other than plan fails arm validation, naming the arm and step', async () => {
+  const { validateArm } = await load('../lib/catalog.mjs')
+  const arm = step => ({
+    name: 'demo',
+    source: null,
+    discover: {},
+    evidence: [],
+    steps: [{ kind: 'claude', prompt: 'first {brief}', resume: 'none' }, step]
+  })
+  const bad = validateArm(
+    arm({ kind: 'claude', prompt: 'second', resume: 'last', permissionMode: 'bypassPermissions' }),
+    { name: 'demo' }
+  )
+  const hit = bad.find(e => /permissionMode/.test(e))
+  assert.ok(hit, `expected a permissionMode error, got ${JSON.stringify(bad)}`)
+  assert.match(hit, /demo/)
+  assert.match(hit, /step/i)
+
+  const plan = validateArm(
+    arm({ kind: 'claude', prompt: 'second', resume: 'last', permissionMode: 'plan' }),
+    { name: 'demo' }
+  )
+  assert.ok(!plan.some(e => /permissionMode/.test(e)), 'plan is the one accepted override')
+})
+
+// --- pins -------------------------------------------------------------------
+
+test('a model mismatch from system/init is a pin harness failure with both values', async () => {
+  const { checkPins } = await load('../lib/claude-p.mjs')
+  const result = checkPins({
+    init: { model: 'claude-sonnet-5-5', claude_code_version: '2.1.307' },
+    phase: { model: 'claude-opus-5-5', cli: '2.1.307' }
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.status, 'harness_failure')
+  assert.equal(result.reason, 'pin: model mismatch: expected claude-opus-5-5, got claude-sonnet-5-5')
+})
+
+test('a CLI version mismatch from system/init is a pin harness failure with both versions', async () => {
+  const { checkPins } = await load('../lib/claude-p.mjs')
+  const result = checkPins({
+    init: { model: 'claude-opus-5-5', claude_code_version: '2.1.400' },
+    phase: { model: 'claude-opus-5-5', cli: '2.1.307' }
+  })
+  assert.equal(result.ok, false)
+  assert.equal(result.status, 'harness_failure')
+  assert.match(result.reason, /^pin:/)
+  assert.match(result.reason, /2\.1\.307/)
+  assert.match(result.reason, /2\.1\.400/)
+})
+
+test('matching pins pass', async () => {
+  const { checkPins } = await load('../lib/claude-p.mjs')
+  const result = checkPins({
+    init: { model: 'claude-opus-5-5', claude_code_version: '2.1.307' },
+    phase: { model: 'claude-opus-5-5', cli: '2.1.307' }
+  })
+  assert.equal(result.ok, true)
+})
+
+function stubClaude(dir, versionLine) {
+  put(dir, 'claude', `#!/bin/sh\necho "${versionLine}"\n`, 0o755)
+}
+
+test('a claude on the child PATH at the pinned version is accepted', async () => {
+  const { assertClaudeCli } = await load('../lib/phase.mjs')
+  const bin = tmp('bin')
+  try {
+    stubClaude(bin, '2.1.307 (Claude Code)')
+    const found = await assertClaudeCli({ pathEnv: bin, pin: '2.1.307' })
+    assert.equal(found.version, '2.1.307')
+    assert.equal(found.path, join(bin, 'claude'))
+  } finally {
+    cleanup(bin)
+  }
+})
+
+test('no claude on the child PATH refuses the phase and names the PATH searched', async () => {
+  const { assertClaudeCli } = await load('../lib/phase.mjs')
+  const empty = tmp('nobin')
+  try {
+    await rejects(() => assertClaudeCli({ pathEnv: empty, pin: '2.1.307' }), err => err.message.includes(empty))
+  } finally {
+    cleanup(empty)
+  }
+})
+
+test('a claude --version other than the pin refuses the phase and names both versions', async () => {
+  const { assertClaudeCli } = await load('../lib/phase.mjs')
+  const bin = tmp('bin')
+  try {
+    stubClaude(bin, '2.1.300 (Claude Code)')
+    await rejects(
+      () => assertClaudeCli({ pathEnv: bin, pin: '2.1.307' }),
+      err => err.message.includes('2.1.300') && err.message.includes('2.1.307')
+    )
+  } finally {
+    cleanup(bin)
+  }
+})
+
+// --- phase validation -------------------------------------------------------
+
+test('a phase with every cap set validates clean', async () => {
+  const { validatePhase } = await load('../lib/phase.mjs')
+  assert.deepEqual(validatePhase(VALID_PHASE).errors, [])
+})
+
+test('validation lists every null cap, including the wall-clock limit', async () => {
+  const { validatePhase } = await load('../lib/phase.mjs')
+  const phase = {
+    ...VALID_PHASE,
+    ceilingUsd: null,
+    stepBudgetUsd: null,
+    stepMaxTurns: null,
+    stepWallClockMinutes: null
+  }
+  const { errors } = validatePhase(phase)
+  for (const cap of ['ceilingUsd', 'stepBudgetUsd', 'stepMaxTurns', 'stepWallClockMinutes']) {
+    assert.equal(errors.filter(e => e.includes(cap)).length, 1, `exactly one error names ${cap}`)
+  }
+})
+
+test('zero and negative caps are refused like null ones', async () => {
+  const { validatePhase } = await load('../lib/phase.mjs')
+  for (const cap of ['ceilingUsd', 'stepBudgetUsd', 'stepMaxTurns', 'stepWallClockMinutes']) {
+    for (const bad of [0, -1, -0.5]) {
+      const { errors } = validatePhase({ ...VALID_PHASE, [cap]: bad })
+      assert.ok(errors.some(e => e.includes(cap)), `${cap}=${bad} must be refused`)
+    }
+  }
+  // Setting one cap clears only that cap's error.
+  const { errors } = validatePhase({ ...VALID_PHASE, ceilingUsd: null, stepMaxTurns: 0 })
+  assert.equal(errors.length, 2)
+})
+
+// --- interleave and ceiling -------------------------------------------------
+
+const labels = cells => cells.map(c => `${c.task}/${c.arm}/${c.rep}`)
+
+test('the matrix runs task by task, rotating the first arm each repetition round', async () => {
+  const { interleave } = await load('../lib/phase.mjs')
+  const cells = interleave({ tasks: ['T1', 'T3'], arms: ['A', 'B', 'C'], repetitions: 2 })
+  assert.deepEqual(labels(cells), [
+    'T1/A/1', 'T1/B/1', 'T1/C/1', 'T1/B/2', 'T1/C/2', 'T1/A/2',
+    'T3/A/1', 'T3/B/1', 'T3/C/1', 'T3/B/2', 'T3/C/2', 'T3/A/2'
+  ])
+})
+
+test('round r starts at arm index r mod the arm count', async () => {
+  const { interleave } = await load('../lib/phase.mjs')
+  const cells = interleave({ tasks: ['T1'], arms: ['A', 'B', 'C'], repetitions: 4 })
+  const firsts = cells.filter((_, i) => i % 3 === 0).map(c => c.arm)
+  assert.deepEqual(firsts, ['A', 'B', 'C', 'A'])
+  assert.equal(cells.length, 12)
+})
+
+test('the ceiling stops the driver after the run that reaches it and marks the phase partial', async () => {
+  const { interleave, executeMatrix } = await load('../lib/phase.mjs')
+  const cells = interleave({ tasks: ['T1'], arms: ['A', 'B', 'C'], repetitions: 1 })
+  const started = []
+  const result = await executeMatrix({
+    cells,
+    ceilingUsd: 400,
+    spentUsd: 398,
+    runCell: async cell => {
+      started.push(`${cell.task}/${cell.arm}/${cell.rep}`)
+      return { spendUsd: 5 }
+    }
+  })
+  // $398 is under the $400 ceiling, so the next run starts. $403 is over it.
+  assert.deepEqual(started, ['T1/A/1'])
+  assert.equal(result.ran, 1)
+  assert.equal(result.total, 3)
+  assert.equal(result.partial, true)
+  assert.equal(result.spentUsd, 403)
+  assert.equal(result.header, 'partial: ceiling reached after 1 of 3 runs')
+})
+
+test('a phase that never reaches the ceiling runs every cell and is not partial', async () => {
+  const { interleave, executeMatrix } = await load('../lib/phase.mjs')
+  const cells = interleave({ tasks: ['T1'], arms: ['A', 'B', 'C'], repetitions: 1 })
+  let inFlight = 0
+  let maxInFlight = 0
+  const order = []
+  const result = await executeMatrix({
+    cells,
+    ceilingUsd: 100,
+    spentUsd: 0,
+    runCell: async cell => {
+      inFlight += 1
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      order.push(cell.arm)
+      await Promise.resolve()
+      inFlight -= 1
+      return { spendUsd: 10 }
+    }
+  })
+  assert.equal(result.ran, 3)
+  assert.equal(result.partial, false)
+  assert.equal(maxInFlight, 1, 'concurrency one')
+  assert.deepEqual(order, ['A', 'B', 'C'])
+})
+
+test('spend already at the ceiling starts no run and marks the phase partial', async () => {
+  const { interleave, executeMatrix } = await load('../lib/phase.mjs')
+  const cells = interleave({ tasks: ['T1'], arms: ['A', 'B'], repetitions: 1 })
+  let called = 0
+  const result = await executeMatrix({
+    cells,
+    ceilingUsd: 400,
+    spentUsd: 400,
+    runCell: async () => {
+      called += 1
+      return { spendUsd: 1 }
+    }
+  })
+  assert.equal(called, 0)
+  assert.equal(result.partial, true)
+  assert.equal(result.header, 'partial: ceiling reached after 0 of 2 runs')
+})
+
+// --- ledger -----------------------------------------------------------------
+
+const row = (over = {}) => ({
+  phase: 'phase-test',
+  task: 'T1',
+  arm: 'A',
+  rep: 1,
+  status: 'ok',
+  reason: null,
+  recipeHash: 'h-a',
+  ...over
+})
+
+test('RUN_STATUS is the one status vocabulary: statuses, reason prefixes, scored flag, precedence', async () => {
+  const { RUN_STATUS } = await load('../lib/ledger.mjs')
+  const sorted = list => [...list].sort()
+  assert.deepEqual(sorted(Object.keys(RUN_STATUS.statuses)), [
+    'capped', 'contaminated', 'harness_failure', 'ok', 'stalled'
+  ])
+  assert.deepEqual(sorted(RUN_STATUS.statuses.ok.prefixes), [])
+  assert.deepEqual(sorted(RUN_STATUS.statuses.capped.prefixes), ['cap'])
+  assert.deepEqual(sorted(RUN_STATUS.statuses.stalled.prefixes), ['discover', 'gate', 'repeat', 'shell'])
+  assert.deepEqual(
+    sorted(RUN_STATUS.statuses.harness_failure.prefixes),
+    ['fired', 'permission', 'pin', 'setup', 'spawn', 'subtype']
+  )
+  assert.deepEqual(sorted(RUN_STATUS.statuses.contaminated.prefixes), ['leakage'])
+  assert.deepEqual(
+    Object.entries(RUN_STATUS.statuses).filter(([, v]) => v.scored).map(([k]) => k),
+    ['ok'],
+    'only ok runs are scored'
+  )
+  assert.deepEqual(RUN_STATUS.precedence, ['contaminated', 'harness_failure', 'capped', 'stalled', 'ok'])
+})
+
+test('a reason prefix is the text before the first colon', async () => {
+  const { reasonPrefix } = await load('../lib/ledger.mjs')
+  assert.equal(reasonPrefix('gate: limit 3 at step 2'), 'gate')
+  assert.equal(reasonPrefix('shell: exit 2 at step 1'), 'shell')
+  assert.equal(reasonPrefix('pin: model mismatch: expected a, got b'), 'pin')
+  assert.equal(reasonPrefix(null), null)
+})
+
+test('an outcome whose reason prefix is outside its status list is rejected', async () => {
+  const { assertOutcome } = await load('../lib/ledger.mjs')
+  const good = [
+    ['ok', null],
+    ['capped', 'cap: error_max_budget_usd at step 1'],
+    ['stalled', 'gate: limit 3 at step 2'],
+    ['stalled', 'repeat: docs/*.md unmet after 3'],
+    ['stalled', 'discover: {planFile} matched 0'],
+    ['stalled', 'shell: exit 2 at step 3'],
+    ['harness_failure', 'setup: exit 1'],
+    ['harness_failure', 'spawn: exited before first event'],
+    ['harness_failure', 'subtype: error_during_execution at step 1'],
+    ['harness_failure', 'pin: model mismatch: expected a, got b'],
+    ['harness_failure', 'fired: arm did not fire: superpowers missing'],
+    ['harness_failure', 'permission: 2 denials at step 1'],
+    ['contaminated', 'leakage: Read of /home/dev/kettle/src/a.mjs']
+  ]
+  for (const [status, reason] of good) assertOutcome({ status, reason })
+
+  const bad = [
+    ['capped', 'gate: limit 3 at step 2'],
+    ['stalled', 'cap: wall-clock at step 1'],
+    ['harness_failure', 'leakage: Read of x'],
+    ['contaminated', 'fired: arm did not fire'],
+    ['capped', 'because I said so'],
+    ['capped', null],
+    ['ok', 'cap: nope'],
+    ['mystery', null]
+  ]
+  for (const [status, reason] of bad) {
+    assert.throws(() => assertOutcome({ status, reason }), `${status} / ${reason} must be rejected`)
+  }
+})
+
+test('when several statuses apply the first in precedence wins', async () => {
+  const { resolveStatus, isScored } = await load('../lib/ledger.mjs')
+  const o = (status, reason) => ({ status, reason })
+  assert.deepEqual(resolveStatus([]), { status: 'ok', reason: null })
+  assert.equal(resolveStatus([o('ok', null), o('stalled', 'gate: limit 3 at step 1')]).status, 'stalled')
+  assert.equal(resolveStatus([o('stalled', 'gate: limit 3 at step 1'), o('capped', 'cap: wall-clock at step 2')]).status, 'capped')
+  assert.equal(resolveStatus([o('capped', 'cap: wall-clock at step 2'), o('harness_failure', 'permission: 1 denials at step 1')]).status, 'harness_failure')
+  const all = resolveStatus([
+    o('capped', 'cap: wall-clock at step 2'),
+    o('contaminated', 'leakage: Read of /x'),
+    o('harness_failure', 'fired: arm did not fire'),
+    o('stalled', 'gate: limit 3 at step 1')
+  ])
+  assert.equal(all.status, 'contaminated')
+  assert.equal(all.reason, 'leakage: Read of /x')
+  assert.equal(isScored('ok'), true)
+  for (const status of ['capped', 'stalled', 'harness_failure', 'contaminated']) assert.equal(isScored(status), false)
+})
+
+test('the ledger appends one JSON row per line and never rewrites earlier rows', async () => {
+  const { appendRow, readRows } = await load('../lib/ledger.mjs')
+  const dir = tmp('ledger')
+  try {
+    const file = join(dir, 'results', 'runs.jsonl')
+    assert.deepEqual(readRows(file), [], 'a missing ledger reads as no rows')
+
+    appendRow(file, row({ arm: 'A' }))
+    const afterFirst = readFileSync(file, 'utf8')
+    appendRow(file, row({ arm: 'B', rep: 2, status: 'capped', reason: 'cap: error_max_turns at step 1' }))
+    const afterSecond = readFileSync(file, 'utf8')
+
+    assert.ok(afterSecond.startsWith(afterFirst), 'earlier rows are untouched')
+    assert.equal(afterSecond.trimEnd().split('\n').length, 2)
+    const rows = readRows(file)
+    assert.deepEqual(rows.map(r => r.arm), ['A', 'B'])
+    assert.equal(rows[1].reason, 'cap: error_max_turns at step 1')
+  } finally {
+    cleanup(dir)
+  }
+})
+
+test('the ledger refuses a row whose reason prefix is outside its status list and writes nothing', async () => {
+  const { appendRow } = await load('../lib/ledger.mjs')
+  const dir = tmp('ledger-bad')
+  try {
+    const file = join(dir, 'runs.jsonl')
+    assert.throws(() => appendRow(file, row({ status: 'capped', reason: 'gate: limit 3 at step 1' })))
+    assert.ok(!existsSync(file) || readFileSync(file, 'utf8') === '')
+  } finally {
+    cleanup(dir)
+  }
+})
+
+test('resume skips every cell with a row, whatever its status, including a cap before any edit', async () => {
+  const { interleave } = await load('../lib/phase.mjs')
+  const { pendingCells } = await load('../lib/ledger.mjs')
+  const cells = interleave({ tasks: ['T1'], arms: ['A', 'B', 'C'], repetitions: 2 })
+  // T1/A/1 ok, T1/B/1 capped on error_max_turns before any file changed,
+  // T1/C/1 a setup failure. T1/B/2 has no row: the driver was interrupted there.
+  const rows = [
+    row({ arm: 'A', rep: 1 }),
+    row({ arm: 'B', rep: 1, status: 'capped', reason: 'cap: error_max_turns at step 1' }),
+    row({ arm: 'C', rep: 1, status: 'harness_failure', reason: 'setup: exit 1' }),
+    row({ phase: 'another-phase', arm: 'B', rep: 2 })
+  ]
+  const pending = pendingCells(cells, rows, 'phase-test')
+  assert.deepEqual(labels(pending), ['T1/B/2', 'T1/C/2', 'T1/A/2'])
+})
+
+test('a cell with no row is rerun in a new run directory and a directory is never reused', async () => {
+  const { allocateRunDir } = await load('../lib/workdir.mjs')
+  const runsDir = tmp('runs')
+  try {
+    const first = await allocateRunDir({ runsDir, stamp: '20261022-100000', task: 'T1', arm: 'A', rep: 2 })
+    assert.equal(first, join(runsDir, '20261022-100000', 'T1', 'A', '2'))
+    assert.ok(statSync(first).isDirectory())
+    // The interrupted attempt left its directory behind. The resumed driver has a new stamp.
+    const rerun = await allocateRunDir({ runsDir, stamp: '20261022-130000', task: 'T1', arm: 'A', rep: 2 })
+    assert.notEqual(rerun, first)
+    assert.ok(statSync(first).isDirectory(), 'the interrupted directory is left alone')
+    await rejects(() => allocateRunDir({ runsDir, stamp: '20261022-130000', task: 'T1', arm: 'A', rep: 2 }), /exist/i)
+  } finally {
+    cleanup(runsDir)
+  }
+})
+
+// --- recipe freeze ----------------------------------------------------------
+
+test('the recipe hash covers arm.json, setup.sh and CLAUDE.append.md and nothing else', async () => {
+  const { recipeHash } = await load('../lib/catalog.mjs')
+  const dir = tmp('arm')
+  try {
+    put(dir, 'arm.json', '{"name":"demo"}\n')
+    put(dir, 'setup.sh', '#!/bin/sh\nexit 0\n', 0o755)
+    put(dir, 'CLAUDE.append.md', 'autonomy\n')
+    put(dir, 'NOTES.md', 'notes\n')
+    const base = await recipeHash(dir)
+    assert.match(base, /^[0-9a-f]{64}$/)
+    assert.equal(await recipeHash(dir), base, 'stable')
+
+    put(dir, 'NOTES.md', 'edited notes\n')
+    assert.equal(await recipeHash(dir), base, 'NOTES.md is not part of the recipe')
+
+    for (const [file, body] of [
+      ['arm.json', '{"name":"demo","x":1}\n'],
+      ['setup.sh', '#!/bin/sh\nexit 1\n'],
+      ['CLAUDE.append.md', 'autonomy, edited\n']
+    ]) {
+      const original = readFileSync(join(dir, file), 'utf8')
+      writeFileSync(join(dir, file), body)
+      assert.notEqual(await recipeHash(dir), base, `${file} must change the hash`)
+      writeFileSync(join(dir, file), original)
+    }
+    assert.equal(await recipeHash(dir), base)
+  } finally {
+    cleanup(dir)
+  }
+})
+
+test('a changed arm recipe is refused new rows in a phase that already has rows for it', async () => {
+  const { assertRecipeFrozen } = await load('../lib/ledger.mjs')
+  const rows = [row({ arm: 'vibe', recipeHash: 'h1' }), row({ arm: 'plan-mode', recipeHash: 'p1' })]
+
+  await assertRecipeFrozen({ rows, phase: 'phase-test', arm: 'vibe', hash: 'h1' })
+  await rejects(
+    () => assertRecipeFrozen({ rows, phase: 'phase-test', arm: 'vibe', hash: 'h2' }),
+    err => /vibe/.test(err.message) && /new phase id/i.test(err.message)
+  )
+  // Another phase id, another arm, or an arm with no rows yet are all unaffected.
+  await assertRecipeFrozen({ rows, phase: 'phase-next', arm: 'vibe', hash: 'h2' })
+  await assertRecipeFrozen({ rows, phase: 'phase-test', arm: 'plan-mode', hash: 'p1' })
+  await assertRecipeFrozen({ rows, phase: 'phase-test', arm: 'superpowers', hash: 'anything' })
+  await assertRecipeFrozen({ rows: [], phase: 'phase-test', arm: 'vibe', hash: 'h2' })
+})
+
+// --- template substitution and discovery ------------------------------------
+
+test('built-in tokens are substituted in one pass', async () => {
+  const { substitute } = await load('../lib/catalog.mjs')
+  assert.equal(
+    substitute('Do {brief} for {task} in {cfg}', { brief: 'the thing', task: 'T3', cfg: '/tmp/cfg' }),
+    'Do the thing for T3 in /tmp/cfg'
+  )
+  // A substituted value that itself looks like a token is not substituted again.
+  assert.equal(substitute('{brief}', { brief: 'use {task}', task: 'T1' }), 'use {task}')
+  await rejects(() => substitute('x {ghost}', { brief: 'b' }), /ghost/)
+})
+
+test('an undeclared token in a template fails catalog validation', async () => {
+  const { validateArm } = await load('../lib/catalog.mjs')
+  const arm = discover => ({
+    name: 'demo',
+    source: null,
+    discover,
+    evidence: [],
+    steps: [
+      { kind: 'claude', prompt: 'Do {brief}', resume: 'none' },
+      { kind: 'claude', prompt: 'Now read {ghost}', resume: 'last' }
+    ]
+  })
+  const undeclared = validateArm(arm({}), { name: 'demo' })
+  assert.ok(undeclared.some(e => e.includes('{ghost}')), JSON.stringify(undeclared))
+  assert.ok(!undeclared.some(e => e.includes('{brief}')), 'built-in tokens need no declaration')
+
+  const declared = validateArm(arm({ ghost: { glob: 'docs/*.md' } }), { name: 'demo' })
+  assert.ok(!declared.some(e => e.includes('{ghost}')))
+})
+
+test('a declared token resolves to exactly one new path in the work tree', async () => {
+  const { discoverToken } = await load('../lib/catalog.mjs')
+  const work = tmp('work')
+  const cfg = tmp('cfg')
+  try {
+    put(work, 'docs/superpowers/plans/2026-10-22-plan.md')
+    put(work, 'docs/superpowers/plans/old.md')
+    const baseTree = new Set(['docs', 'docs/superpowers', 'docs/superpowers/plans', 'docs/superpowers/plans/old.md'])
+    const found = await discoverToken({
+      name: 'planFile',
+      spec: { glob: 'docs/superpowers/plans/*.md' },
+      workDir: work,
+      cfgDir: cfg,
+      baseTree
+    })
+    assert.equal(found.ok, true)
+    assert.equal(found.value, 'docs/superpowers/plans/2026-10-22-plan.md')
+  } finally {
+    cleanup(work, cfg)
+  }
+})
+
+test('a token marked lastSegment substitutes the last segment of the new directory', async () => {
+  const { discoverToken } = await load('../lib/catalog.mjs')
+  const work = tmp('work')
+  const cfg = tmp('cfg')
+  try {
+    put(work, 'openspec/changes/existing/proposal.md')
+    put(work, 'openspec/changes/add-sold-out/proposal.md')
+    put(work, 'openspec/changes/add-sold-out/tasks.md')
+    const baseTree = new Set(['openspec', 'openspec/changes', 'openspec/changes/existing', 'openspec/changes/existing/proposal.md'])
+    const found = await discoverToken({
+      name: 'change',
+      spec: { glob: 'openspec/changes/*', lastSegment: true },
+      workDir: work,
+      cfgDir: cfg,
+      baseTree
+    })
+    assert.equal(found.ok, true)
+    assert.equal(found.value, 'add-sold-out')
+  } finally {
+    cleanup(work, cfg)
+  }
+})
+
+test('a {cfg}/ glob is matched against the config directory', async () => {
+  const { discoverToken } = await load('../lib/catalog.mjs')
+  const work = tmp('work')
+  const cfg = tmp('cfg')
+  try {
+    put(cfg, 'plans/quiet-otter.md')
+    const found = await discoverToken({
+      name: 'planFile',
+      spec: { glob: '{cfg}/plans/*.md' },
+      workDir: work,
+      cfgDir: cfg,
+      baseTree: new Set()
+    })
+    assert.equal(found.ok, true)
+    assert.equal(found.value, join(cfg, 'plans', 'quiet-otter.md'))
+  } finally {
+    cleanup(work, cfg)
+  }
+})
+
+test('zero matches stalls the run with the discover prefix', async () => {
+  const { discoverToken } = await load('../lib/catalog.mjs')
+  const { assertOutcome } = await load('../lib/ledger.mjs')
+  const work = tmp('work')
+  const cfg = tmp('cfg')
+  try {
+    const none = await discoverToken({
+      name: 'planFile',
+      spec: { glob: '{cfg}/plans/*.md' },
+      workDir: work,
+      cfgDir: cfg,
+      baseTree: new Set()
+    })
+    assert.equal(none.ok, false)
+    assert.equal(none.status, 'stalled')
+    assert.equal(none.reason, 'discover: {planFile} matched 0')
+    assert.deepEqual(none.matches, [])
+    assertOutcome({ status: none.status, reason: none.reason })
+  } finally {
+    cleanup(work, cfg)
+  }
+})
+
+test('two matches stall the run and list both paths', async () => {
+  const { discoverToken } = await load('../lib/catalog.mjs')
+  const work = tmp('work')
+  const cfg = tmp('cfg')
+  try {
+    put(work, 'openspec/changes/add-a/proposal.md')
+    put(work, 'openspec/changes/add-b/proposal.md')
+    const two = await discoverToken({
+      name: 'change',
+      spec: { glob: 'openspec/changes/*', lastSegment: true },
+      workDir: work,
+      cfgDir: cfg,
+      baseTree: new Set(['openspec', 'openspec/changes'])
+    })
+    assert.equal(two.ok, false)
+    assert.equal(two.status, 'stalled')
+    assert.equal(two.reason, 'discover: {change} matched 2')
+    assert.deepEqual([...two.matches].sort(), ['openspec/changes/add-a', 'openspec/changes/add-b'])
+  } finally {
+    cleanup(work, cfg)
+  }
+})

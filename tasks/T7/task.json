@@ -1,0 +1,23 @@
+{
+  "task": "T7",
+  "snapshot": "baseline",
+  "commit": "4a65c70c8b8b270054231ea966c5c71b0c6db768",
+  "hidden": [
+    "test/webhooks.test.mjs"
+  ],
+  "oracle": [
+    "src/routes/webhooks.mjs",
+    "src/webhooks/deliver.mjs",
+    "src/webhooks/event.mjs",
+    "src/webhooks/registry.mjs",
+    "src/webhooks/sign.mjs"
+  ],
+  "sha256": {
+    "src/routes/webhooks.mjs": "2df79275af7894615dc7f9c9af9a5c14ae2b4869fd717e70707d8ce0a6639911",
+    "src/webhooks/deliver.mjs": "aa1a1b7928e9b3621fd4c101ae7fee67b5d02d61b0ca47b360896dcce541b116",
+    "src/webhooks/event.mjs": "64d8932c830e385ec7a0a660dabb1dd35031d5050ad59b77bf396fc355c5ca15",
+    "src/webhooks/registry.mjs": "48a7246f28fed6ba96d94767c695fbb7d7e78fe8264d2410c66761f93b2abe1d",
+    "src/webhooks/sign.mjs": "7d2c2f134a866528dc268feb9049bf7c6ce4372f9f8e19a5564e61d963217873",
+    "test/webhooks.test.mjs": "e1e9376d763b83aca69d93bb29a28157559524dfa88193a4e10e9c236882341a"
+  }
+}

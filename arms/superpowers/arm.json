@@ -1,0 +1,63 @@
+{
+  "name": "superpowers",
+  "source": {
+    "url": "https://github.com/obra/superpowers",
+    "sha": "2ce8aa15d05bd57213e6f746f953aafb7ded7a8b"
+  },
+  "pins": {
+    "superpowers": "7.0.1"
+  },
+  "load": {
+    "method": "plugin-dir"
+  },
+  "expectedPlugins": [
+    "superpowers"
+  ],
+  "expectedSkills": [
+    "superpowers:*"
+  ],
+  "bootstrapMarker": {
+    "type": "tool_use",
+    "tool": "Skill",
+    "match": "using-superpowers"
+  },
+  "branch": "eval/{task}",
+  "discover": {
+    "planFile": {
+      "glob": "docs/superpowers/plans/*.md"
+    }
+  },
+  "evidence": [
+    "docs/superpowers/plans/*.md"
+  ],
+  "steps": [
+    {
+      "kind": "claude",
+      "prompt": "{brief}",
+      "flags": [],
+      "resume": "none"
+    },
+    {
+      "kind": "claude",
+      "prompt": "Use your recommendation and continue.",
+      "flags": [],
+      "resume": "continue",
+      "repeatUntil": {
+        "glob": "docs/superpowers/plans/*.md",
+        "max": 3,
+        "continuePrompt": "Use your recommendation and continue."
+      }
+    },
+    {
+      "kind": "claude",
+      "prompt": "The plan at {planFile} is approved. Implement it now with subagent-driven development, the execution method already chosen.",
+      "flags": [],
+      "resume": "continue",
+      "repeatUntil": {
+        "resultPattern": "Keeping branch|Keep the branch as-is",
+        "max": 3,
+        "continuePrompt": "Use your recommendation and continue."
+      }
+    }
+  ]
+}

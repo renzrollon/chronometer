@@ -1,0 +1,2 @@
+{"parentUuid":null,"isSidechain":false,"sessionId":"sess-1","type":"user","uuid":"u-user-1","message":{"role":"user","content":"do the task"}}
+{"parentUuid":null,"isSidechain":false,"sessionId":"sess-1","type":"assistant","uuid":"u-msg_P1-onns","message":{"id":"msg_P1","type":"message","role":"assistant","model":"m-a","content":[{"type":"text","text":"x"}],"usage":{"input_tokens":1000000,"output_tokens":100000,"cache_read_input_tokens":2000000,"cache_creation_input_tokens":500000,"cache_creation":{"ephemeral_5m_input_tokens":400000,"ephemeral_1h_input_tokens":100000}}}}

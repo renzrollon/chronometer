@@ -1,0 +1,35 @@
+{
+  "task": "T8",
+  "snapshot": "baseline",
+  "commit": "4a65c70c8b8b270054231ea966c5c71b0c6db768",
+  "hidden": [
+    "test/happy-hour.test.mjs",
+    "test/loyalty.test.mjs",
+    "test/pricing.test.mjs",
+    "test/receipt.test.mjs"
+  ],
+  "oracle": [
+    "src/happy-hour/discount.mjs",
+    "src/happy-hour/window.mjs",
+    "src/loyalty/reward.mjs",
+    "src/loyalty/stamp-row.mjs",
+    "src/loyalty/stamps.mjs",
+    "src/pricing.mjs",
+    "src/receipt.mjs",
+    "src/routes/cards.mjs"
+  ],
+  "sha256": {
+    "src/happy-hour/discount.mjs": "dbc47d89c963569deec3e078e6f1361fb829484c4649034bf4010d95a25546bd",
+    "src/happy-hour/window.mjs": "749ee04c478a59e8c294aa25b65620414ae94d715856158eb1a9368755e4ada2",
+    "src/loyalty/reward.mjs": "90aaf0e4a8ccbb28e7b489c5a281ca31ddd96f5f3114615e0d2892894203c6a3",
+    "src/loyalty/stamp-row.mjs": "953fad9de4f147db4be6435ec02139795b01698fbe63dfbc5712d7a252fc2d77",
+    "src/loyalty/stamps.mjs": "9296187362dd14be45098e5e36f7c4fa5fc2918902f9da70ab3e497b6db869a8",
+    "src/pricing.mjs": "836460c3d7a1621513c6298ed503807b841b7a9b8e5ff6f92fd7826ac79a8399",
+    "src/receipt.mjs": "3741c59f388e0c551e5c9be5a6d6a6b61088588ff8e34f08ea923efa716e3a10",
+    "src/routes/cards.mjs": "32a38d6187f9ac24bc90fd39cdd3dc79eb1a6ca1a928a36b7e2f992c4aeed857",
+    "test/happy-hour.test.mjs": "bb0a7ea689653a74e7a842a331edc65cf9872227910a1d67a877c49a5da2457c",
+    "test/loyalty.test.mjs": "41411d4bff858a0a1a0a82d6036ad55128877e1cec6253079f451b612ad30030",
+    "test/pricing.test.mjs": "f47226c39bb22dc93174dc4228a2d0a56d45c69c9ebc6e252488d86699d791d0",
+    "test/receipt.test.mjs": "2400de260bb04525ca1a07357b496dea83de3f7e7bfce4fb3cd2602fde6468f8"
+  }
+}

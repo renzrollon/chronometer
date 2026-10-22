@@ -1,0 +1,9 @@
+{
+  "name": "chronometer",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Workflow eval harness: runs coding workflows against fixed tasks and grades the outcomes.",
+  "engines": { "node": ">=22" },
+  "scripts": { "test": "node --test \"test/*.test.mjs\"" }
+}

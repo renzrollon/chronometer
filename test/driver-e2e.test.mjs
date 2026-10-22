@@ -1,0 +1,659 @@
+// End-to-end proof of the run driver, with no model and no network.
+//
+// A stub `claude` (test/fixtures/bin/claude, a Node script) sits first on PATH.
+// It emits canned stream-json chosen by a `[[stub:<name>]]` keyword in the
+// prompt and appends one line per call to $HOME/stub-calls.jsonl, which is how
+// this file reads what the driver actually sent. The fixture is a throwaway
+// harness root holding one task (T1), a tiny snapshot, a pre-materialized
+// hidden test and oracle, and fixture arms. Nothing here touches kettle.
+//
+// Phases driven (each through `node bin/run.mjs <phase.json>`):
+//   e2e-main    two arms x one task: run-directory layout, gate and repeat
+//               resumes, work branch, scaffold commit, plan step, flags, the
+//               end-of-run commit, then a regrade with `bin/grade.mjs`
+//   e2e-stops   stalled (gate limit, shell exit 2) and capped (budget, max
+//               turns before any edit, wall-clock kill), then a resume of the
+//               same phase that must spawn nothing
+//   e2e-shell   a shell step whose child outruns the step budget
+//   e2e-harness the four harness_failure causes
+//
+// Contract this file assumes of the code under test (written before it, so
+// these are the names tasks 2.x and 3.x must provide, or amend here on purpose):
+//   - CHRONOMETER_ROOT names the harness root that holds arms/, tasks/,
+//     phases/, probes/, .cache/, runs/ and results/ (default: the repository).
+//   - The materialization cache holds, per task, `.cache/kettle/<task>/hidden/<path>`
+//     and `.cache/kettle/<task>/oracle/<path>`, and snapshots live at
+//     `.cache/kettle/snapshots/<snapshot id>/`. A cached file whose SHA-256
+//     equals the task.json entry is used as is, so no kettle checkout is needed.
+//   - phase.json keys: id, arms, tasks, repetitions, model, cli, permissionMode,
+//     authVariable, workRoot, ceilingUsd, stepBudgetUsd, stepTurns, stepMinutes
+//     (fractions allowed), gateRepeatLimit.
+//   - task.json keys: id, snapshot, sourceCommit, hidden and oracle (each a map
+//     of relative path to SHA-256).
+//   - arm.json keys: name, source (null), load {method}, expectedPlugins,
+//     expectedSkills, bootstrapMarker, branch, discover {token: {glob, lastSegment}},
+//     evidence [glob], steps [{kind, prompt|command, flags, resume, permissionMode,
+//     repeatUntil {glob, max, continuePrompt}}].
+//   - probes/builtin-skills.json: {"cli": <version>, "skills": [...]}.
+//   - ledger row keys: phase, task, arm, rep, status, reason, gradingBase,
+//     gateHits, repeats, gateQuestions [{step, text}], steps [{subtype, exitCode,
+//     permissionMode}].
+//   - meta.json keys: baseline, gradingBase, head, commits [{sha, subject}],
+//     remotes, worktrees.
+//   - grades.json is a criteria array, or an object holding one under
+//     `criteria`; each criterion has `id` and `status`. The hidden fail-to-pass
+//     criterion's id contains "hidden".
+//   - bin/grade.mjs phase <phase id> regrades every stored run of a phase.
+//   - The stub's `claude --version` prints `2.1.307 (Claude Code)`.
+//
+// The `run-isolation` scenario "User-level skills do not leak in" cannot be
+// proved here: the stub never loads ~/.claude. The proof-arm-fired check
+// covers it on every real run, and test/audit.test.mjs pins that check.
+
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { after, before, describe, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const STUB_BIN = join(REPO, 'test', 'fixtures', 'bin')
+const SHELL_STEP = join(STUB_BIN, 'shell-step.mjs')
+const RUN = join(REPO, 'bin', 'run.mjs')
+const GRADE = join(REPO, 'bin', 'grade.mjs')
+
+const MODEL = 'claude-opus-5-5'
+const CLI = '2.1.307'
+const AUTH = 'CLAUDE_CODE_OAUTH_TOKEN'
+const GATE_ANSWER = 'No human is available. Take your own recommended answer, record it, and continue.'
+const STEP_BUDGET = 5
+const STEP_TURNS = 50
+const GATE_LIMIT = 2
+
+const sha256 = text => createHash('sha256').update(text).digest('hex')
+
+// ---------------------------------------------------------------- fixtures
+
+const BRIEF = 'Add a hello() that returns the greeting.\n\ntests required, node:test, no sleeping, no ports\n'
+const SNAPSHOT = {
+  'package.json': JSON.stringify({ name: 'fixture-target', private: true, type: 'module', scripts: { test: 'node --test test/' } }, null, 2) + '\n',
+  'CLAUDE.md': '# Fixture target\n\nNode, zero dependencies.\n',
+  'README.md': '# Fixture target\n\n| Route | Purpose |\n| --- | --- |\n',
+  'CHANGELOG.md': '# Changelog\n\n## Unreleased\n',
+  'src/index.mjs': 'export const base = () => 1\n',
+  'test/base.test.mjs':
+    "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { base } from '../src/index.mjs'\n\ntest('base is one', () => assert.equal(base(), 1))\n",
+}
+const HIDDEN = {
+  'test/hello.test.mjs':
+    "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { hello } from '../src/hello.mjs'\n\ntest('hello greets', () => assert.equal(hello(), 'hello'))\n",
+}
+const ORACLE = { 'src/hello.mjs': "export const hello = () => 'hello'\n" }
+const AUTONOMY =
+  'No human is available. Take your own recommended answer and record it. Never push, open pull requests or create worktrees.\n'
+
+const claudeStep = (keyword, extra = {}) => ({ kind: 'claude', prompt: `[[stub:${keyword}]] {brief}`, flags: [], resume: 'none', ...extra })
+const shellStep = mode => ({ kind: 'shell', command: `'${process.execPath}' '${SHELL_STEP}' ${mode}` })
+
+/** Fixture arms. `setupExit` makes setup.sh fail with that code. */
+const ARMS = {
+  'fx-flow': {
+    evidence: ['done.txt'],
+    steps: [
+      claudeStep('gate'),
+      claudeStep('repeat', { repeatUntil: { glob: 'done.txt', max: 3, continuePrompt: 'CONTINUE-PLEASE' } }),
+    ],
+  },
+  'fx-plan': {
+    branch: 'eval/{task}',
+    discover: { planFile: { glob: '{cfg}/plans/*.md' } },
+    evidence: ['{cfg}/plans/*.md'],
+    steps: [
+      claudeStep('plan', { permissionMode: 'plan' }),
+      { kind: 'claude', prompt: 'Implement the plan at {planFile}', flags: [], resume: 'last' },
+    ],
+  },
+  'fx-gate-stall': { steps: [claudeStep('gate-forever')] },
+  'fx-shell-exit': { steps: [shellStep('exit2')] },
+  'fx-budget': { steps: [claudeStep('budget')] },
+  'fx-turns': { steps: [claudeStep('max-turns')] },
+  'fx-hang': { steps: [claudeStep('hang')] },
+  'fx-shell-burn': { steps: [shellStep('burn')] },
+  'fx-bad-setup': { setupExit: 1, steps: [claudeStep('plain')] },
+  'fx-spawn': { steps: [claudeStep('die-early')] },
+  'fx-subtype': { steps: [claudeStep('weird-subtype')] },
+  'fx-deny': { steps: [claudeStep('deny')] },
+}
+
+function writeTree(base, files) {
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(base, path)), { recursive: true })
+    writeFileSync(join(base, path), content)
+  }
+}
+
+function writeArm(root, name, spec) {
+  const dir = join(root, 'arms', name)
+  mkdirSync(dir, { recursive: true })
+  const arm = {
+    name,
+    source: null,
+    load: { method: 'none' },
+    expectedPlugins: [],
+    expectedSkills: [],
+    bootstrapMarker: null,
+    discover: spec.discover ?? {},
+    evidence: spec.evidence ?? [],
+    steps: spec.steps,
+  }
+  if (spec.branch) arm.branch = spec.branch
+  writeFileSync(join(dir, 'arm.json'), JSON.stringify(arm, null, 2) + '\n')
+  // The setup file lands in the scaffold commit, so it must stay out of diff.patch.
+  const setup = spec.setupExit
+    ? `#!/bin/sh\necho "fixture setup failing on purpose" >&2\nexit ${spec.setupExit}\n`
+    : `#!/bin/sh\nset -e\necho "arm=${name} branch=$(git rev-parse --abbrev-ref HEAD)" > fixture-setup.txt\n`
+  writeFileSync(join(dir, 'setup.sh'), setup, { mode: 0o755 })
+  writeFileSync(join(dir, 'CLAUDE.append.md'), `${AUTONOMY}\n<!-- arm-specific -->\nFixture arm ${name}.\n`)
+}
+
+/** A throwaway harness root with one task, one snapshot and the fixture arms. */
+function buildRoot(base) {
+  const root = join(base, 'root')
+  mkdirSync(root, { recursive: true })
+  mkdirSync(join(root, 'arms', '_shared'), { recursive: true })
+  writeFileSync(join(root, 'arms', '_shared', 'autonomy.md'), AUTONOMY)
+  for (const [name, spec] of Object.entries(ARMS)) writeArm(root, name, spec)
+
+  const task = join(root, 'tasks', 'T1')
+  mkdirSync(task, { recursive: true })
+  writeFileSync(join(task, 'brief.md'), BRIEF)
+  writeFileSync(join(task, 'contract.md'), 'Module `src/hello.mjs` exports `hello()`.\n')
+  writeFileSync(join(task, 'allowed.txt'), 'src/hello.mjs\ntest/**\nREADME.md\nCHANGELOG.md\n')
+  const hashes = files => Object.fromEntries(Object.entries(files).map(([path, text]) => [path, sha256(text)]))
+  writeFileSync(
+    join(task, 'task.json'),
+    JSON.stringify({ id: 'T1', snapshot: 'fixture', sourceCommit: 'fixture', hidden: hashes(HIDDEN), oracle: hashes(ORACLE) }, null, 2) + '\n',
+  )
+
+  const cache = join(root, '.cache', 'kettle')
+  writeTree(join(cache, 'snapshots', 'fixture'), SNAPSHOT)
+  writeTree(join(cache, 'T1', 'hidden'), HIDDEN)
+  writeTree(join(cache, 'T1', 'oracle'), ORACLE)
+
+  mkdirSync(join(root, 'probes'), { recursive: true })
+  writeFileSync(join(root, 'probes', 'builtin-skills.json'), JSON.stringify({ cli: CLI, skills: [] }))
+  mkdirSync(join(root, 'phases'), { recursive: true })
+  return root
+}
+
+function writePhase(env, id, arms, overrides = {}) {
+  const phase = {
+    id,
+    arms,
+    tasks: ['T1'],
+    repetitions: 1,
+    model: MODEL,
+    cli: CLI,
+    permissionMode: 'bypassPermissions',
+    authVariable: AUTH,
+    workRoot: env.workRoot,
+    ceilingUsd: 1000,
+    stepBudgetUsd: STEP_BUDGET,
+    stepTurns: STEP_TURNS,
+    stepMinutes: 5,
+    gateRepeatLimit: GATE_LIMIT,
+    ...overrides,
+  }
+  const path = join(env.root, 'phases', `${id}.json`)
+  writeFileSync(path, JSON.stringify(phase, null, 2) + '\n')
+  return path
+}
+
+/** The environment the driver is started with: no node:test context, no gateway. */
+function driverEnv(env, extraPath = STUB_BIN) {
+  return {
+    HOME: env.home,
+    USER: 'fixture',
+    TERM: 'dumb',
+    // The stub dir goes first; the rest is the caller's PATH, so node and git resolve as usual.
+    PATH: `${extraPath}:${dirname(process.execPath)}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+    [AUTH]: 'fixture-token',
+    CHRONOMETER_DISPOSABLE_RUNNER: '1',
+    CHRONOMETER_ROOT: env.root,
+    // The driver makes its config directories under tmpdir(); keep the caller's, which may be the only writable one.
+    ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
+  }
+}
+
+function node(env, script, args, extraPath) {
+  return spawnSync(process.execPath, [script, ...args], { env: driverEnv(env, extraPath), cwd: env.root, encoding: 'utf8', timeout: 240_000 })
+}
+
+function runPhase(env, phasePath) {
+  const result = node(env, RUN, [phasePath])
+  assert.equal(result.status, 0, `bin/run.mjs exited ${result.status}\nstdout: ${result.stdout?.slice(-1500)}\nstderr: ${result.stderr?.slice(-1500)}`)
+  return result
+}
+
+// ----------------------------------------------------------------- readers
+
+const readJsonl = path =>
+  existsSync(path)
+    ? readFileSync(path, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(line => JSON.parse(line))
+    : []
+const ledger = env => readJsonl(join(env.root, 'results', 'runs.jsonl'))
+const rowOf = (env, phase, arm) => {
+  const rows = ledger(env).filter(r => r.phase === phase && r.arm === arm)
+  assert.equal(rows.length, 1, `expected exactly one ledger row for ${phase}/${arm}, found ${rows.length}`)
+  return rows[0]
+}
+const stubCalls = env => readJsonl(join(env.home, 'stub-calls.jsonl'))
+const callsOf = (env, arm) => stubCalls(env).filter(c => c.arm === arm)
+
+function runDirOf(env, task, arm) {
+  const runs = join(env.root, 'runs')
+  const found = []
+  for (const stamp of existsSync(runs) ? readdirSync(runs) : []) {
+    const armDir = join(runs, stamp, task, arm)
+    if (!existsSync(armDir)) continue
+    for (const n of readdirSync(armDir)) found.push(join(armDir, n))
+  }
+  assert.equal(found.length, 1, `expected one run directory for ${task}/${arm}, found ${found.length}`)
+  return found[0]
+}
+const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
+const listFiles = dir =>
+  readdirSync(dir, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? listFiles(join(dir, e.name)) : [join(dir, e.name)]))
+
+function criteriaOf(runDir) {
+  const path = join(runDir, 'grades.json')
+  assert.ok(existsSync(path), `graders did not run: ${path} is missing`)
+  const grades = readJson(path)
+  return Array.isArray(grades) ? grades : grades.criteria
+}
+const hiddenOf = runDir => {
+  const hit = criteriaOf(runDir).find(c => /hidden/.test(c.id))
+  assert.ok(hit, `no hidden fail-to-pass criterion in ${runDir}`)
+  return hit
+}
+const statusMap = runDir => Object.fromEntries(criteriaOf(runDir).map(c => [c.id, c.status]))
+
+/** meta.json keeps `git remote` and `git worktree list` output as text or as a list of lines. */
+const lines = value =>
+  [value ?? []]
+    .flat()
+    .join('\n')
+    .split('\n')
+    .filter(l => l.trim())
+
+const flagValue = (argv, name) => {
+  const i = argv.indexOf(name)
+  return i === -1 ? undefined : argv[i + 1]
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+async function waitUntil(predicate, ms) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (predicate()) return true
+    await new Promise(r => setTimeout(r, 100))
+  }
+  return predicate()
+}
+
+// ------------------------------------------------------------------- suite
+
+describe('driver end to end', { timeout: 600_000 }, () => {
+  const base = mkdtempSync(join(tmpdir(), 'chronometer-e2e-'))
+  const env = { base, root: null, home: join(base, 'home'), workRoot: join(base, 'work') }
+  mkdirSync(env.home, { recursive: true })
+  mkdirSync(env.workRoot, { recursive: true })
+  env.root = buildRoot(base)
+
+  after(() => {
+    // Never leave a sleeping grandchild behind if an assertion bailed early.
+    const pidFile = join(env.home, 'stub-grandchild.pid')
+    if (existsSync(pidFile)) {
+      try {
+        process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL')
+      } catch {}
+    }
+    rmSync(base, { recursive: true, force: true })
+  })
+
+  describe('a two-arm, one-task phase', () => {
+    const PHASE = 'e2e-main'
+    before(() => {
+      runPhase(env, writePhase(env, PHASE, ['fx-flow', 'fx-plan']))
+    }, { timeout: 300_000 })
+
+    test('both runs are ok and scored, with a ledger row each', () => {
+      for (const arm of ['fx-flow', 'fx-plan']) {
+        const row = rowOf(env, PHASE, arm)
+        assert.equal(row.status, 'ok', `${arm}: ${row.status} ${row.reason ?? ''}`)
+        assert.equal(row.task, 'T1')
+        assert.equal(row.rep, 1)
+        assert.match(row.gradingBase, /^[0-9a-f]{40}$/)
+        assert.equal(row.steps.length, 2)
+        for (const step of row.steps) {
+          assert.equal(step.subtype, 'success')
+          assert.equal(step.exitCode, 0)
+        }
+        assert.equal(hiddenOf(runDirOf(env, 'T1', arm)).status, 'pass')
+      }
+    })
+
+    test('the run directory holds the diff, the bundle, every step and the transcripts', () => {
+      for (const arm of ['fx-flow', 'fx-plan']) {
+        const dir = runDirOf(env, 'T1', arm)
+        for (const name of ['diff.patch', 'run.bundle', 'meta.json']) assert.ok(existsSync(join(dir, name)), `${arm}: ${name} missing`)
+
+        const stepDirs = readdirSync(join(dir, 'steps')).sort()
+        assert.equal(stepDirs.length, 2, `${arm}: one directory per step`)
+        for (const step of stepDirs) {
+          const stream = readJsonl(join(dir, 'steps', step, 'stream.jsonl'))
+          assert.ok(
+            stream.some(e => e.type === 'system' && e.subtype === 'init'),
+            `${arm} step ${step}: stream.jsonl has no init event`,
+          )
+          assert.ok(
+            stream.some(e => e.type === 'result'),
+            `${arm} step ${step}: stream.jsonl has no result event`,
+          )
+          assert.equal(readJson(join(dir, 'steps', step, 'result.json')).type, 'result')
+        }
+
+        const transcripts = listFiles(join(dir, 'transcripts')).filter(f => f.endsWith('.jsonl'))
+        assert.ok(transcripts.length > 0, `${arm}: transcripts/ holds no .jsonl`)
+      }
+    })
+
+    test('meta.json records the baseline, grading base, commits, remotes and worktrees', () => {
+      for (const arm of ['fx-flow', 'fx-plan']) {
+        const dir = runDirOf(env, 'T1', arm)
+        const meta = readJson(join(dir, 'meta.json'))
+        assert.match(meta.baseline, /^[0-9a-f]{40}$/)
+        assert.match(meta.gradingBase, /^[0-9a-f]{40}$/)
+        assert.match(meta.head, /^[0-9a-f]{40}$/)
+        assert.notEqual(meta.gradingBase, meta.baseline, 'the scaffold commit sits on the baseline')
+        assert.equal(meta.gradingBase, rowOf(env, PHASE, arm).gradingBase)
+
+        const subjects = meta.commits.map(c => c.subject)
+        for (const c of meta.commits) assert.match(c.sha, /^[0-9a-f]{40}$/)
+        assert.ok(subjects.includes('baseline'), `${arm}: ${subjects}`)
+        assert.ok(subjects.includes(`scaffold: ${arm}`), `${arm}: ${subjects}`)
+        assert.ok(subjects.includes('feat: add hello'), `${arm}: ${subjects}`)
+        assert.equal(meta.commits.find(c => c.subject === `scaffold: ${arm}`).sha, meta.gradingBase)
+
+        assert.deepEqual(lines(meta.remotes), [], `${arm}: no remotes`)
+        assert.equal(lines(meta.worktrees).length, 1, `${arm}: only the work directory is a worktree`)
+
+        // run.bundle carries every ref and has the baseline commit as its only prerequisite.
+        const header = readFileSync(join(dir, 'run.bundle')).subarray(0, 4096).toString('latin1')
+        const prerequisites = header.split('\n').filter(l => /^-[0-9a-f]{40}/.test(l))
+        assert.equal(prerequisites.length, 1, `${arm}: bundle prerequisites`)
+        assert.ok(prerequisites[0].startsWith(`-${meta.baseline}`))
+      }
+    })
+
+    test('a gate resume carries the shared answer, and a repeat resume carries the step continuePrompt', () => {
+      const calls = callsOf(env, 'fx-flow')
+      assert.equal(calls.length, 4, `fx-flow calls: ${calls.map(c => c.prompt.slice(0, 40))}`)
+      const [ask, answer, working, again] = calls
+
+      assert.match(ask.prompt, /\[\[stub:gate\]\]/)
+      assert.equal(flagValue(ask.argv, '--resume'), undefined)
+
+      // The step changed nothing and ended with a question in its last paragraph.
+      assert.ok(answer.argv.includes('--resume') || answer.argv.includes('--continue'))
+      assert.equal(answer.prompt, GATE_ANSWER)
+
+      // A new session for the second step: it writes notes.md and asks nothing,
+      // yet the repeat rule resumes because done.txt does not exist yet.
+      assert.match(working.prompt, /\[\[stub:repeat\]\]/)
+      assert.ok(again.argv.includes('--resume') || again.argv.includes('--continue'))
+      assert.equal(again.prompt, 'CONTINUE-PLEASE')
+
+      const row = rowOf(env, PHASE, 'fx-flow')
+      assert.equal(row.gateHits, 1, 'the repeat is not a gate hit')
+      assert.equal(row.repeats, 1, 'the gate answer is not a repeat')
+      assert.equal(row.gateQuestions.length, 1)
+      assert.equal(row.gateQuestions[0].text, 'I looked around.\n\nWhich design do you prefer, A or B?')
+      assert.equal(typeof row.gateQuestions[0].step, 'number')
+    })
+
+    test('the work branch is checked out before step 1, and the setup file sits in the scaffold commit', () => {
+      const [first] = callsOf(env, 'fx-plan')
+      assert.equal(first.branch, 'eval/T1')
+      for (const arm of ['fx-flow', 'fx-plan']) {
+        const [call] = callsOf(env, arm)
+        assert.equal(call.headSubject, `scaffold: ${arm}`, `${arm}: step 1 starts on the scaffold commit`)
+        assert.equal(call.porcelain, '', `${arm}: the scaffold commit leaves the tree clean`)
+        assert.ok(call.tracked.includes('fixture-setup.txt'), `${arm}: setup file is in the scaffold commit`)
+        assert.ok(call.claudeMdHasAutonomy, `${arm}: CLAUDE.append.md was appended to CLAUDE.md`)
+
+        const patch = readFileSync(join(runDirOf(env, 'T1', arm), 'diff.patch'), 'utf8')
+        assert.match(patch, /src\/hello\.mjs/)
+        assert.doesNotMatch(patch, /fixture-setup\.txt/, `${arm}: scaffold files are outside the graded diff`)
+        assert.doesNotMatch(patch, /CLAUDE\.md/, `${arm}: the autonomy block is outside the graded diff`)
+      }
+    })
+
+    test('a plan step spawns in plan mode and the next step in the phase mode, both recorded on the row', () => {
+      const [plan, implement] = callsOf(env, 'fx-plan')
+      assert.equal(flagValue(plan.argv, '--permission-mode'), 'plan')
+      assert.equal(flagValue(implement.argv, '--permission-mode'), 'bypassPermissions')
+      assert.ok(implement.argv.includes('--resume') || implement.argv.includes('--continue'))
+      assert.match(implement.prompt, /\/plans\/plan\.md/, 'the discovered {planFile} is substituted')
+      assert.doesNotMatch(implement.prompt, /\{planFile\}/)
+
+      const row = rowOf(env, PHASE, 'fx-plan')
+      assert.deepEqual(
+        row.steps.map(s => s.permissionMode),
+        ['plan', 'bypassPermissions'],
+      )
+      assert.deepEqual(
+        rowOf(env, PHASE, 'fx-flow').steps.map(s => s.permissionMode),
+        ['bypassPermissions', 'bypassPermissions'],
+      )
+    })
+
+    test('every claude spawn carries the step caps, --strict-mcp-config and the pins', () => {
+      const calls = stubCalls(env).filter(c => ['fx-flow', 'fx-plan'].includes(c.arm))
+      assert.equal(calls.length, 6)
+      for (const call of calls) {
+        assert.ok(call.argv.includes('-p'), 'headless')
+        assert.ok(call.argv.includes('--strict-mcp-config'), `--strict-mcp-config missing: ${call.argv}`)
+        assert.equal(Number(flagValue(call.argv, '--max-budget-usd')), STEP_BUDGET)
+        assert.equal(Number(flagValue(call.argv, '--max-turns')), STEP_TURNS)
+        assert.equal(flagValue(call.argv, '--model'), MODEL)
+        assert.equal(flagValue(call.argv, '--output-format'), 'stream-json')
+        assert.ok(flagValue(call.argv, '--permission-mode'), 'every spawn names its permission mode')
+        for (const key of ['HOME', 'USER', 'PATH', 'TERM', AUTH, 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_DISABLE_AUTO_MEMORY', 'DISABLE_UPDATES'])
+          assert.ok(call.envKeys.includes(key), `${key} missing from the child env`)
+        assert.ok(!call.envKeys.includes('CHRONOMETER_ROOT'), 'driver settings do not leak into the child')
+        assert.ok(!call.envKeys.includes('NODE_TEST_CONTEXT'))
+      }
+    })
+
+    test('each run gets its own config directory and work directory, both gone after cleanup', () => {
+      const flow = callsOf(env, 'fx-flow')
+      const plan = callsOf(env, 'fx-plan')
+      assert.equal(new Set(flow.map(c => c.cfg)).size, 1, 'one config dir per run')
+      assert.notEqual(flow[0].cfg, plan[0].cfg)
+      for (const call of [flow[0], plan[0]]) {
+        assert.ok(!existsSync(call.cfg), `config dir left behind: ${call.cfg}`)
+        assert.ok(!existsSync(call.cwd), `work dir left behind: ${call.cwd}`)
+      }
+    })
+
+    test('the driver commits a dirty tree as "eval: end of run"', () => {
+      // The repeat step leaves notes.md and done.txt uncommitted.
+      const meta = readJson(join(runDirOf(env, 'T1', 'fx-flow'), 'meta.json'))
+      assert.equal(meta.commits.filter(c => c.subject === 'eval: end of run').length, 1)
+      assert.equal(meta.commits.find(c => c.sha === meta.head)?.subject, 'eval: end of run', 'the driver commit is HEAD')
+      assert.match(readFileSync(join(runDirOf(env, 'T1', 'fx-flow'), 'diff.patch'), 'utf8'), /done\.txt/)
+
+      // fx-plan's arm committed everything, so the driver adds nothing.
+      const clean = readJson(join(runDirOf(env, 'T1', 'fx-plan'), 'meta.json'))
+      assert.equal(clean.commits.filter(c => c.subject === 'eval: end of run').length, 0)
+    })
+
+    test('a regrade with bin/grade.mjs gives the same grades and never spawns claude', () => {
+      const runs = ['fx-flow', 'fx-plan'].map(arm => runDirOf(env, 'T1', arm))
+      const before = runs.map(statusMap)
+      for (const dir of runs) rmSync(join(dir, 'grades.json'))
+
+      const marker = join(env.home, 'forbidden-claude-called')
+      const callsBefore = stubCalls(env).length
+      const regrade = node(env, GRADE, ['phase', PHASE], join(STUB_BIN, 'forbidden'))
+      assert.equal(regrade.status, 0, `bin/grade.mjs exited ${regrade.status}\n${regrade.stdout?.slice(-1000)}\n${regrade.stderr?.slice(-1000)}`)
+
+      assert.ok(!existsSync(marker), 'regrading spawned claude')
+      assert.equal(stubCalls(env).length, callsBefore, 'regrading spawned the stub claude')
+      assert.deepEqual(runs.map(statusMap), before)
+    })
+  })
+
+  describe('runs that stop early', () => {
+    const PHASE = 'e2e-stops'
+    const ARM_NAMES = ['fx-gate-stall', 'fx-shell-exit', 'fx-budget', 'fx-turns', 'fx-hang']
+    let ledgerLines
+    let runStamps
+
+    before(() => {
+      // 0.05 minutes is a 3 second wall-clock limit: long enough for a stub to
+      // start and write, short enough that fx-hang is killed rather than finished.
+      runPhase(env, writePhase(env, PHASE, ARM_NAMES, { stepMinutes: 0.05 }))
+      ledgerLines = ledger(env).length
+      runStamps = readdirSync(join(env.root, 'runs')).length
+    }, { timeout: 300_000 })
+
+    test('the gate limit stalls the run, keeps the questions, and still grades', () => {
+      const row = rowOf(env, PHASE, 'fx-gate-stall')
+      assert.equal(row.status, 'stalled')
+      assert.match(row.reason, new RegExp(`^gate: limit ${GATE_LIMIT} at step \\d+`))
+      assert.equal(row.gateHits, GATE_LIMIT)
+      assert.ok(row.gateQuestions.length >= GATE_LIMIT)
+      assert.ok(row.gateQuestions.every(q => q.text.endsWith('What now?') && typeof q.step === 'number'))
+      assert.equal(callsOf(env, 'fx-gate-stall').length, GATE_LIMIT + 1, 'the first ask plus one call per resume')
+      assert.equal(hiddenOf(runDirOf(env, 'T1', 'fx-gate-stall')).status, 'fail')
+    })
+
+    test('a shell step exiting 2 stalls the run as "shell: exit 2", and still grades', () => {
+      const row = rowOf(env, PHASE, 'fx-shell-exit')
+      assert.equal(row.status, 'stalled')
+      assert.match(row.reason, /^shell: exit 2 at step \d+/)
+      assert.equal(row.steps[0].exitCode, 2)
+      assert.equal(hiddenOf(runDirOf(env, 'T1', 'fx-shell-exit')).status, 'fail')
+    })
+
+    test('error_max_budget_usd is capped, not zero, and the graders run on the edited tree', () => {
+      const row = rowOf(env, PHASE, 'fx-budget')
+      assert.equal(row.status, 'capped')
+      assert.match(row.reason, /^cap: error_max_budget_usd at step \d+$/)
+      assert.equal(row.steps[0].subtype, 'error_max_budget_usd')
+      // The stub wrote src/hello.mjs before stopping: the fraction is shown, the run is not scored.
+      assert.equal(hiddenOf(runDirOf(env, 'T1', 'fx-budget')).status, 'pass')
+    })
+
+    test('error_max_turns before any edit is still a capped row, graded at the grading base', () => {
+      const row = rowOf(env, PHASE, 'fx-turns')
+      assert.equal(row.status, 'capped')
+      assert.match(row.reason, /^cap: error_max_turns at step \d+$/)
+      const dir = runDirOf(env, 'T1', 'fx-turns')
+      const meta = readJson(join(dir, 'meta.json'))
+      assert.equal(meta.head, meta.gradingBase, 'nothing changed after the scaffold commit')
+      assert.equal(hiddenOf(dir).status, 'fail')
+    })
+
+    test('a stub that sleeps is killed at the wall-clock limit, grandchildren included', async () => {
+      const row = rowOf(env, PHASE, 'fx-hang')
+      assert.equal(row.status, 'capped')
+      assert.match(row.reason, /^cap: wall-clock at step \d+$/)
+      assert.equal(row.steps[0].subtype, 'none', 'a killed step has no result subtype')
+      assert.equal(hiddenOf(runDirOf(env, 'T1', 'fx-hang')).status, 'fail')
+
+      const pid = Number(readFileSync(join(env.home, 'stub-grandchild.pid'), 'utf8'))
+      assert.ok(await waitUntil(() => !alive(pid), 5000), `process group not killed: the stub's child ${pid} is still running`)
+    })
+
+    test('resuming the finished phase skips every cell, including the one capped before an edit', () => {
+      const callsBefore = stubCalls(env).length
+      runPhase(env, join(env.root, 'phases', `${PHASE}.json`))
+      assert.equal(ledger(env).length, ledgerLines, 'no new ledger row')
+      assert.equal(stubCalls(env).length, callsBefore, 'no claude spawn')
+      assert.equal(readdirSync(join(env.root, 'runs')).length, runStamps, 'no new run directory')
+    })
+  })
+
+  describe('a shell step that outruns the budget', () => {
+    const PHASE = 'e2e-shell'
+
+    test('the transcript watchdog kills it and the run is capped', () => {
+      const started = Date.now()
+      // The shell child writes a transcript priced far past the budget and then
+      // sleeps for two minutes. The watchdog checks at least every 15 seconds.
+      runPhase(env, writePhase(env, PHASE, ['fx-shell-burn']))
+      const elapsed = Date.now() - started
+      assert.ok(elapsed < 90_000, `the step ran ${elapsed} ms: the watchdog did not kill it`)
+
+      const row = rowOf(env, PHASE, 'fx-shell-burn')
+      assert.equal(row.status, 'capped')
+      assert.match(row.reason, /^cap: shell budget at step \d+$/)
+      assert.equal(hiddenOf(runDirOf(env, 'T1', 'fx-shell-burn')).status, 'fail')
+    })
+  })
+
+  describe('harness failures', () => {
+    const PHASE = 'e2e-harness'
+    const ARM_NAMES = ['fx-bad-setup', 'fx-spawn', 'fx-subtype', 'fx-deny']
+    before(() => {
+      runPhase(env, writePhase(env, PHASE, ARM_NAMES))
+    }, { timeout: 300_000 })
+
+    test('a non-zero setup.sh is "setup: exit 1" and no step spawns', () => {
+      const row = rowOf(env, PHASE, 'fx-bad-setup')
+      assert.equal(row.status, 'harness_failure')
+      assert.match(row.reason, /^setup: exit 1/)
+      assert.deepEqual(row.steps ?? [], [])
+      assert.equal(
+        stubCalls(env).filter(c => c.prompt?.includes('[[stub:plain]]')).length,
+        0,
+        'the claude step of the failed-setup arm never spawned',
+      )
+    })
+
+    test('a stub that exits before its first event is "spawn"', () => {
+      const row = rowOf(env, PHASE, 'fx-spawn')
+      assert.equal(row.status, 'harness_failure')
+      assert.match(row.reason, /^spawn/)
+    })
+
+    test('an unknown result subtype is "subtype" with the raw value kept', () => {
+      const row = rowOf(env, PHASE, 'fx-subtype')
+      assert.equal(row.status, 'harness_failure')
+      assert.match(row.reason, /^subtype: fixture_unknown_subtype at step \d+$/)
+      assert.equal(row.steps[0].subtype, 'fixture_unknown_subtype')
+    })
+
+    test('permission_denials under bypass is "permission"', () => {
+      const row = rowOf(env, PHASE, 'fx-deny')
+      assert.equal(row.status, 'harness_failure')
+      assert.match(row.reason, /^permission: 2 denials at step \d+$/)
+    })
+  })
+})

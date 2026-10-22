@@ -1,0 +1,26 @@
+{
+  "name": "interlock",
+  "source": {
+    "url": "https://github.com/renzrollon/interlock",
+    "sha": "eff18b682904753fca6b4dbe7885924846003a91"
+  },
+  "pins": { "interlock": "1.7.0" },
+  "load": { "method": "plugin-dir", "pathPrepend": "bin" },
+  "expectedPlugins": ["interlock"],
+  "expectedSkills": ["interlock:*"],
+  "bootstrapMarker": { "type": "text", "match": "^interlock preflight" },
+  "discover": {
+    "change": { "glob": "openspec/changes/*", "lastSegment": true }
+  },
+  "evidence": ["openspec/changes/*/tasks.md"],
+  "steps": [
+    { "kind": "claude", "prompt": "/interlock:spec {brief}", "flags": [], "resume": "none" },
+    {
+      "kind": "claude",
+      "prompt": "Resolve every needs_human row in decisions.md with your recommended answer and record it. Do not implement.",
+      "flags": [],
+      "resume": "last"
+    },
+    { "kind": "shell", "command": "interlock-run {change} --host claude" }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "task": "T4",
+  "snapshot": "baseline",
+  "commit": "4a65c70c8b8b270054231ea966c5c71b0c6db768",
+  "hidden": [
+    "test/board.test.mjs"
+  ],
+  "oracle": [
+    "src/board/render.mjs",
+    "src/board/state.mjs",
+    "src/board/wait.mjs",
+    "src/routes/board.mjs"
+  ],
+  "sha256": {
+    "src/board/render.mjs": "a916d1a5561433ade00fc9e0553db95f0bcf059e10f4e8c41f78c9ded9598ae1",
+    "src/board/state.mjs": "3cc3ef33baf72a3447e5afbd74f94d0489854fb06c3df3e301fab4468dc82255",
+    "src/board/wait.mjs": "a7ff1559e2f18cc80eff66058600f89a622679333c33f039669b1e0cc9258748",
+    "src/routes/board.mjs": "f9d5636223d5cfbf54e82406a7e3864857ea1d5dd6ee57058b50c7a9b640f5ae",
+    "test/board.test.mjs": "3c3ff8e1bd59264c521c0686aad1785f0f589b6be062e2256a72444f5d54e01f"
+  }
+}

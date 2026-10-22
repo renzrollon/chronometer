@@ -1,0 +1,37 @@
+{
+  "name": "pstack",
+  "source": {
+    "url": "https://github.com/cursor/plugins",
+    "sha": "d457567332aa6989e753ea289f30ea2bfbc80bc0"
+  },
+  "pins": {
+    "pstack": "0.15.28"
+  },
+  "load": {
+    "method": "plugin-dir",
+    "subpath": "harness/pstack/claude-code"
+  },
+  "expectedPlugins": [
+    "pstack"
+  ],
+  "expectedSkills": [
+    "pstack:*"
+  ],
+  "bootstrapMarker": {
+    "type": "tool_use",
+    "tool": "Read",
+    "match": "SKILL\\.md"
+  },
+  "discover": {},
+  "evidence": [
+    "{cfg}/projects/**/subagents/agent-*.jsonl"
+  ],
+  "steps": [
+    {
+      "kind": "claude",
+      "prompt": "/pstack:poteto-mode {brief} Be fully autonomous. Commit locally on this branch; no worktree, push or PR. no-comments encodings are pre-approved.",
+      "flags": [],
+      "resume": "none"
+    }
+  ]
+}

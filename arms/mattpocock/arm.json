@@ -1,0 +1,79 @@
+{
+  "name": "mattpocock",
+  "source": {
+    "url": "https://github.com/mattpocock/skills",
+    "sha": "49dd158d1076134a641b33efb035946536778336"
+  },
+  "load": {
+    "method": "plugin-dir"
+  },
+  "expectedPlugins": [
+    "mattpocock-skills"
+  ],
+  "expectedSkills": [
+    "mattpocock-skills:*"
+  ],
+  "bootstrapMarker": null,
+  "discover": {
+    "specFile": {
+      "glob": ".scratch/*/spec.md"
+    }
+  },
+  "evidence": [
+    ".scratch/*/spec.md",
+    ".scratch/*/issues/*.md"
+  ],
+  "steps": [
+    {
+      "kind": "claude",
+      "prompt": "/mattpocock-skills:grill-with-docs {brief}",
+      "flags": [
+        "--append-system-prompt",
+        "No human is available in this session and nobody will answer a question. Where a skill tells you to interview, quiz, grill or check with the user, answer each question yourself with your own recommended answer, state it in one line, and continue. Do not end a reply with a question."
+      ],
+      "resume": "none",
+      "repeatUntil": {
+        "glob": "GLOSSARY.md",
+        "max": 3,
+        "continuePrompt": "Use your recommended answers and continue."
+      }
+    },
+    {
+      "kind": "claude",
+      "prompt": "/mattpocock-skills:to-spec",
+      "flags": [
+        "--append-system-prompt",
+        "No human is available in this session and nobody will answer a question. Where a skill tells you to interview, quiz, grill or check with the user, answer each question yourself with your own recommended answer, state it in one line, and continue. Do not end a reply with a question."
+      ],
+      "resume": "last",
+      "repeatUntil": {
+        "glob": ".scratch/*/spec.md",
+        "max": 3,
+        "continuePrompt": "The seams match. Publish the spec now."
+      }
+    },
+    {
+      "kind": "claude",
+      "prompt": "/mattpocock-skills:to-tickets",
+      "flags": [
+        "--append-system-prompt",
+        "No human is available in this session and nobody will answer a question. Where a skill tells you to interview, quiz, grill or check with the user, answer each question yourself with your own recommended answer, state it in one line, and continue. Do not end a reply with a question."
+      ],
+      "resume": "last",
+      "repeatUntil": {
+        "glob": ".scratch/*/issues/*.md",
+        "max": 3,
+        "continuePrompt": "The breakdown is approved. Publish the tickets now."
+      }
+    },
+    {
+      "kind": "claude",
+      "prompt": "/mattpocock-skills:implement-spec {specFile}",
+      "flags": [
+        "--append-system-prompt",
+        "No human is available in this session and nobody will answer a question. Where a skill tells you to interview, quiz, grill or check with the user, answer each question yourself with your own recommended answer, state it in one line, and continue. Do not end a reply with a question."
+      ],
+      "resume": "none"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+# pstack
+
+`cursor/plugins` at `d457567332aa6989e753ea289f30ea2bfbc80bc0`, pstack v0.15.28, loaded as its Claude Code build.
+
+- **Source and mirror equivalence (D10).** The plan pins pstack at `e44668c`. That commit is v0.15.28 in the third-party standalone mirror `backnotprop/pstack` ("Mirror of cursor/plugins/pstack"), which has no `harness/pstack/claude-code` tree, so `--plugin-dir` cannot load it. The upstream commit `d457567` ("bump to 0.15.28") is the only one whose generated Claude Code build is that same version; the next upstream commit, `88d4751`, is 0.15.29. The upstream build is therefore used, and `setup.sh` fails unless `harness/pstack/claude-code/.claude-plugin/plugin.json` reports `0.15.28`.
+- **Load.** `--plugin-dir <clone>/harness/pstack/claude-code` (`load.subpath`). The whole tree is installed, not a trimmed copy, because pstack's skills reference each other by relative path. Claude Code prefixes plugin skills, so the entry point is `/pstack:poteto-mode`.
+- **One step.** `/pstack:poteto-mode {brief}` followed by the plan's autonomy grant: "Be fully autonomous. Commit locally on this branch; no worktree, push or PR. no-comments encodings are pre-approved." It never says "run until done": that phrase reroutes poteto-mode to its `/loop` autonomous-run playbook.
+- **Gates.** The two the plan lists are pre-answered in the arm-specific block: the `no-comments` encoding approval (the skill says unattended and eval runs need caller pre-approval) and the one `figure-it-out` checkpoint.
+- **Models.** Left as shipped. The default panel names Grok for code delegates, which maps to the session model on this runner; `~/.claude/rules/pstack-models.md` must not exist, which the run's fresh config directory guarantees.
+- **Evidence.** pstack writes no spec, plan or task file ("the best spec is code"); its state is the todo list and commits. The one thing its workflow leaves that can be checked before cleanup is the transcripts of the `poteto-agent` subagents the Feature playbook makes mandatory (step 4), so the evidence glob is `{cfg}/projects/**/subagents/agent-*.jsonl`. It is a proxy, not an artifact the workflow names. A run that skips delegation scores `workflow-complete: fail`, which never changes its status.
+- **Marker.** A `Read` of a `SKILL.md` within the first five assistant turns.

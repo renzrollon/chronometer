@@ -1,0 +1,596 @@
+#!/usr/bin/env node
+// The model judge (spec: judged-grading; design "Judge", D6, D22).
+//
+//   node bin/judge.mjs <phase-id | phases/<id>.json> [--judge-model M] [--friction] [--seed N]
+//                      [--force] [--dry-run] [--ledger FILE] [--runs-dir DIR] [--snapshot DIR]
+//                      [--timeout-minutes N] [--auth-var NAME]
+//
+// For every scored (`ok`) run of the phase it builds blind, stripped prompts with
+// lib/judge-prep.mjs: each pair of runs in one task and repetition, per dimension, in both
+// presentation orders; one absolute judgment per run; with --friction, one transcript read per run.
+// Every call is `claude -p --output-format json --model <judge> --strict-mcp-config --max-turns 1`
+// in an empty working directory, with a fresh config directory, no plugin directory and the clean
+// child environment of lib/env.mjs. The prompt goes in on stdin, because a diff can be longer than
+// one argument may be. A reply counts only through the last JSON block carrying the call's nonce.
+//
+// Output, next to the run's own files: `runs/<stamp>/<task>/<arm>/<rep>/judge.json`
+//
+//   { schema: 'chronometer.judge/1', runId, task, arm, rep, phase, judgeModel,
+//     excluded: null | { reason },                 judge-overlap, model-usage-unobserved, diff-unobserved
+//     absolute: { status: 'ok', scores, verdict } | { status: 'unobserved', reason, raw } | null,
+//     pairs: [ { dimension, runs: [x, y], winner: 'A' | 'B' | 'tie' | null, status, reason?,
+//                orders: { xy: {status, winner|reason, nonce, costUsd}, yx: {...} } } ],
+//                                                   A is the first-listed run `x`; the same pair is
+//                                                   stored in both runs' files
+//     friction: null | { status: 'ok', events } | { status: 'unobserved', reason, raw },
+//     cost: { absoluteUsd, frictionUsd, unobserved: [reason] },
+//     calls: [ { kind, dimension?, order?, nonce, costUsd, costReason? } ] }
+//
+// The judge's cost is each call's own result-envelope total_cost_usd. It is never priced from the
+// price table and never added to an arm's cost. A call with no cost in its envelope records the
+// reason and stays out of the totals, never zero. The batch total is written to
+// `results/judge-<phase>.json`.
+//
+// A run whose modelUsage includes the judge model is left out of every pair and absolute
+// judgment and listed with reason `judge-overlap`; the other runs are still judged. A run that is
+// not `ok` appears in no pair and gets no judge.json.
+//
+// Importing this module runs nothing.
+
+import { spawn } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+import { cleanChildEnv, loginShellArgv } from '../lib/env.mjs'
+import {
+  armScrubTerms,
+  combineOrders,
+  parseAbsoluteJudgment,
+  parseFrictionJudgment,
+  parseJudgeEnvelope,
+  parsePairJudgment,
+  prepareJudgeBatch
+} from '../lib/judge-prep.mjs'
+import { readRows } from '../lib/ledger.mjs'
+import { assertClaudeCli } from '../lib/phase.mjs'
+import { assertScratchRootOutside, protectedRoots, realish } from '../lib/scratch.mjs'
+import { createConfigDir } from '../lib/workdir.mjs'
+import { DIMENSIONS, loadBriefs, loadConventions } from '../judge/rubric.mjs'
+import { kettleRepoPath } from '../targets/kettle/materialize.mjs'
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+
+export const JUDGE_SCHEMA = 'chronometer.judge/1'
+export const DEFAULT_JUDGE_MODEL = 'claude-fable-5-1'
+export const DEFAULT_AUTH_VAR = 'CLAUDE_CODE_OAUTH_TOKEN'
+export const DEFAULT_TIMEOUT_MINUTES = 15
+/** The closed list of reasons a run is left out of judging, as judge.json records them. */
+export const EXCLUDE_REASONS = Object.freeze(['judge-overlap', 'model-usage-unobserved', 'diff-unobserved'])
+/** The friction read sends at most this many characters of transcript, the tail kept. */
+export const FRICTION_MAX_CHARS = 400_000
+
+// --- reading a stored run -------------------------------------------------------
+
+export const runIdOf = row => row.runId ?? `${row.task}-${row.arm}-${row.rep}`
+
+/** `runs/<stamp>/<task>/<arm>/<rep>`: the row's own `runDir`, else built from its stamp. */
+export function runDirOf(row, runsDir = join(ROOT, 'runs')) {
+  if (typeof row.runDir === 'string' && row.runDir) return isAbsolute(row.runDir) ? row.runDir : join(ROOT, row.runDir)
+  if (typeof row.stamp === 'string' && row.stamp) return join(runsDir, row.stamp, row.task, row.arm, String(row.rep))
+  return null
+}
+
+function tryRead(file) {
+  try {
+    return readFileSync(file, 'utf8')
+  } catch {
+    return null
+  }
+}
+
+function tryJson(file) {
+  const text = tryRead(file)
+  if (text === null) return null
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+/** Merge the per-model records of every step's result.json; null when no step recorded any. */
+function modelUsageFromSteps(dir) {
+  const steps = join(dir, 'steps')
+  if (!existsSync(steps)) return null
+  let usage = null
+  for (const entry of readdirSync(steps).sort()) {
+    const result = tryJson(join(steps, entry, 'result.json'))
+    if (result?.modelUsage && typeof result.modelUsage === 'object') usage = { ...(usage ?? {}), ...result.modelUsage }
+  }
+  return usage
+}
+
+function transcriptFiles(dir) {
+  const out = []
+  const walk = current => {
+    let entries
+    try {
+      entries = readdirSync(current, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries.sort((x, y) => (x.name < y.name ? -1 : 1))) {
+      const path = join(current, entry.name)
+      if (entry.isDirectory()) walk(path)
+      else if (entry.isFile() && entry.name.endsWith('.jsonl')) out.push(path)
+    }
+  }
+  walk(join(dir, 'transcripts'))
+  return out
+}
+
+function transcriptText(dir, max = FRICTION_MAX_CHARS) {
+  const files = transcriptFiles(dir)
+  if (files.length === 0) return null
+  const text = files.map(file => `# ${file.slice(join(dir, 'transcripts').length + 1)}\n${tryRead(file) ?? ''}`).join('\n')
+  return text.length > max ? `[transcript truncated to its last ${max} characters]\n${text.slice(-max)}` : text
+}
+
+/**
+ * A ledger row as prepareJudgeBatch reads it: `{ id, task, rep, arm, status, modelUsage, diff,
+ * transcript }`, plus the run's directory. A missing modelUsage or diff stays null, which the
+ * batch turns into an excluded reason; nothing is guessed. The transcript is read only when asked.
+ */
+export function loadRun(row, { runsDir, friction = false } = {}) {
+  const dir = runDirOf(row, runsDir)
+  const run = { id: runIdOf(row), task: row.task, rep: row.rep, arm: row.arm, status: row.status, dir, modelUsage: null, diff: null, transcript: null }
+  if (!dir || !existsSync(dir)) return run
+  run.modelUsage = row.modelUsage && typeof row.modelUsage === 'object' ? row.modelUsage : modelUsageFromSteps(dir)
+  run.diff = tryRead(join(dir, 'diff.patch'))
+  if (friction) run.transcript = transcriptText(dir)
+  return run
+}
+
+/** The stored judge.json of a run, or null. */
+export function readJudgeFile(dir) {
+  const parsed = dir ? tryJson(join(dir, 'judge.json')) : null
+  return parsed && parsed.schema === JUDGE_SCHEMA ? parsed : null
+}
+
+// --- the judge call -------------------------------------------------------------
+
+/**
+ * One isolated judge call. Returns `{ stdout, stderr, exitCode, timedOut, error }`; never rejects.
+ * The working directory is a new empty directory outside every protected root and the config
+ * directory is new, so nothing the judge could read or write belongs to a run or to this repository.
+ */
+export async function callJudge({ prompt, model, claudePath, parentEnv, authVar, timeoutMs, scratchBase = tmpdir(), roots }) {
+  let cfg = null
+  let cwd = null
+  try {
+    assertScratchRootOutside(scratchBase, roots)
+    mkdirSync(scratchBase, { recursive: true })
+    cwd = mkdtempSync(join(realish(scratchBase), 'chrono-judge-'))
+    assertScratchRootOutside(cwd, roots)
+    cfg = createConfigDir({ base: scratchBase })
+    const env = cleanChildEnv({ parentEnv, authVar, runEnv: { CLAUDE_CONFIG_DIR: cfg } })
+    const argv = loginShellArgv(claudePath, ['-p', '--output-format', 'json', '--model', model, '--strict-mcp-config', '--max-turns', '1'])
+    return await new Promise(resolvePromise => {
+      const state = { stdout: '', stderr: '', exitCode: null, timedOut: false, error: null }
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolvePromise(state)
+      }
+      let child
+      try {
+        child = spawn(argv[0], argv.slice(1), { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] })
+      } catch (error) {
+        state.error = error.message
+        resolvePromise(state)
+        return
+      }
+      const timer = setTimeout(() => {
+        state.timedOut = true
+        try {
+          process.kill(-child.pid, 'SIGKILL')
+        } catch {
+          child.kill('SIGKILL')
+        }
+      }, timeoutMs)
+      child.stdout.on('data', chunk => {
+        state.stdout += chunk.toString('utf8')
+      })
+      child.stderr.on('data', chunk => {
+        state.stderr = (state.stderr + chunk.toString('utf8')).slice(-8192)
+      })
+      child.on('error', error => {
+        state.error = error.message
+        finish()
+      })
+      child.on('close', code => {
+        state.exitCode = code
+        finish()
+      })
+      child.stdin.on('error', () => {})
+      child.stdin.end(prompt)
+    })
+  } catch (error) {
+    return { stdout: '', stderr: '', exitCode: null, timedOut: false, error: error.message }
+  } finally {
+    if (cfg) rmSync(cfg, { recursive: true, force: true })
+    if (cwd) rmSync(cwd, { recursive: true, force: true })
+  }
+}
+
+const unobserved = (reason, raw = null) => ({ status: 'unobserved', reason, raw })
+
+/**
+ * Turn one finished call into a parsed judgment plus its cost record. The cost is the envelope's
+ * own `total_cost_usd`; when the envelope has none the call is `costUsd: null` with the reason.
+ */
+export function interpretCall(call, prompt, parse) {
+  const envelope = parseJudgeEnvelope(call.stdout)
+  const cost = envelope.costUsd !== null
+    ? { costUsd: envelope.costUsd }
+    : { costUsd: null, costReason: call.timedOut || call.error ? 'no result envelope: the call did not finish' : 'result envelope carried no total_cost_usd' }
+  let judgment
+  if (call.timedOut) judgment = unobserved('the judge call hit its wall-clock limit', call.stdout.slice(-2000))
+  else if (call.error) judgment = unobserved(`the judge call failed to start: ${call.error}`)
+  else if (envelope.text === null) judgment = unobserved(envelope.reason ?? `the judge returned no result text (exit ${call.exitCode}, subtype ${envelope.subtype ?? 'none'})`, call.stdout.slice(-2000) || call.stderr)
+  else if (envelope.isError) judgment = unobserved(`the judge returned an error result (subtype ${envelope.subtype ?? 'none'})`, envelope.text)
+  else judgment = parse(envelope.text)
+  return { judgment, ...cost }
+}
+
+// --- one batch ------------------------------------------------------------------
+
+const orderCache = (existing, pair, dimension, order, judgeModel) => {
+  if (existing?.judgeModel !== judgeModel) return null
+  const hit = existing?.pairs?.find(p => p.dimension === dimension && p.runs[0] === pair[0] && p.runs[1] === pair[1])
+  const entry = hit?.orders?.[order]
+  return entry && entry.status === 'ok' ? entry : null
+}
+
+/**
+ * Judge a set of runs. `runs` are loadRun results; `call({prompt, nonce})` makes the model call
+ * and returns `{stdout, stderr, exitCode, timedOut, error}`. `existing` maps a run id to its stored
+ * judge.json, so a call already answered is not paid for again unless `force`.
+ *
+ * @returns {Promise<{ files: Map<string, object>, totals: object, excluded: object[] }>}
+ */
+export async function judgeBatch({
+  runs,
+  phaseId = null,
+  judgeModel,
+  conventions,
+  briefs,
+  dimensions = DIMENSIONS,
+  friction = false,
+  seed = null,
+  extraTerms = [],
+  call,
+  existing = new Map(),
+  force = false,
+  newNonce,
+  onProgress = () => {}
+}) {
+  const batch = prepareJudgeBatch({ runs, dimensions, conventions, briefs, judgeModel, friction, seed, extraTerms, ...(newNonce ? { newNonce } : {}) })
+  const byId = new Map(runs.map(run => [run.id, run]))
+  const files = new Map()
+  const fileFor = run => {
+    if (!files.has(run.id)) {
+      files.set(run.id, {
+        schema: JUDGE_SCHEMA,
+        runId: run.id,
+        task: run.task,
+        arm: run.arm,
+        rep: run.rep,
+        phase: phaseId,
+        judgeModel,
+        excluded: null,
+        absolute: null,
+        pairs: [],
+        friction: null,
+        cost: { absoluteUsd: null, frictionUsd: null, unobserved: [] },
+        calls: []
+      })
+    }
+    return files.get(run.id)
+  }
+
+  // Runs set aside, with their reason. An unscored run gets no file at all.
+  const excluded = batch.excluded.filter(entry => entry.reason !== 'unscored')
+  for (const entry of excluded) {
+    const run = byId.get(entry.id)
+    if (!run) continue
+    if (entry.reason === 'transcript-unobserved') {
+      const file = fileFor(run)
+      file.friction = unobserved('the run has no transcript to read')
+    } else {
+      fileFor(run).excluded = { reason: entry.reason }
+    }
+  }
+
+  const judged = new Set()
+  for (const pair of batch.pairs) for (const id of pair.runs) judged.add(id)
+  for (const prompt of batch.prompts) if (prompt.runId) judged.add(prompt.runId)
+  for (const id of judged) fileFor(byId.get(id))
+
+  // Pair records, created up front so a failed call still leaves its order recorded as unobserved.
+  const pairRecords = new Map()
+  const pairKey = (runsPair, dimension) => JSON.stringify([runsPair, dimension])
+  for (const pair of batch.pairs) {
+    for (const dimension of dimensions) {
+      const record = { dimension, task: pair.task, rep: pair.rep, runs: pair.runs, winner: null, status: 'unobserved', orders: {} }
+      pairRecords.set(pairKey(pair.runs, dimension), record)
+    }
+  }
+
+  const totals = { calls: 0, reused: 0 }
+
+  let index = 0
+  for (const prompt of batch.prompts) {
+    index += 1
+    onProgress({ index, total: batch.prompts.length, kind: prompt.kind, task: prompt.task })
+    if (prompt.kind === 'pair') {
+      const record = pairRecords.get(pairKey(prompt.runs, prompt.dimension))
+      const cached = force ? null : orderCache(existing.get(prompt.runs[0]), prompt.runs, prompt.dimension, prompt.order, judgeModel)
+      if (cached) {
+        record.orders[prompt.order] = cached
+        totals.reused += 1
+        continue
+      }
+      const outcome = interpretCall(await call({ prompt: prompt.prompt, nonce: prompt.nonce, kind: 'pair' }), prompt.prompt, text => parsePairJudgment(text, prompt.nonce))
+      totals.calls += 1
+      record.orders[prompt.order] =
+        outcome.judgment.status === 'ok'
+          ? { status: 'ok', winner: outcome.judgment.winner, nonce: prompt.nonce, costUsd: outcome.costUsd, ...(outcome.costReason ? { costReason: outcome.costReason } : {}) }
+          : { status: 'unobserved', reason: outcome.judgment.reason, raw: outcome.judgment.raw, nonce: prompt.nonce, costUsd: outcome.costUsd, ...(outcome.costReason ? { costReason: outcome.costReason } : {}) }
+    } else if (prompt.kind === 'absolute') {
+      const run = byId.get(prompt.runId)
+      const file = fileFor(run)
+      const stored = force ? null : existing.get(run.id)?.absolute
+      if (stored && stored.status === 'ok' && existing.get(run.id)?.judgeModel === judgeModel) {
+        file.absolute = stored
+        file.cost.absoluteUsd = existing.get(run.id).cost?.absoluteUsd ?? null
+        file.calls.push(...(existing.get(run.id).calls ?? []).filter(c => c.kind === 'absolute'))
+        totals.reused += 1
+        continue
+      }
+      const outcome = interpretCall(await call({ prompt: prompt.prompt, nonce: prompt.nonce, kind: 'absolute' }), prompt.prompt, text => parseAbsoluteJudgment(text, prompt.nonce, { dimensions }))
+      totals.calls += 1
+      file.absolute = outcome.judgment
+      file.cost.absoluteUsd = outcome.costUsd
+      file.calls.push({ kind: 'absolute', nonce: prompt.nonce, costUsd: outcome.costUsd, ...(outcome.costReason ? { costReason: outcome.costReason } : {}) })
+      if (outcome.costReason) file.cost.unobserved.push(`absolute: ${outcome.costReason}`)
+    } else if (prompt.kind === 'friction') {
+      const run = byId.get(prompt.runId)
+      const file = fileFor(run)
+      const stored = force ? null : existing.get(run.id)?.friction
+      if (stored && stored.status === 'ok' && existing.get(run.id)?.judgeModel === judgeModel) {
+        file.friction = stored
+        file.cost.frictionUsd = existing.get(run.id).cost?.frictionUsd ?? null
+        file.calls.push(...(existing.get(run.id).calls ?? []).filter(c => c.kind === 'friction'))
+        totals.reused += 1
+        continue
+      }
+      const outcome = interpretCall(await call({ prompt: prompt.prompt, nonce: prompt.nonce, kind: 'friction' }), prompt.prompt, text => parseFrictionJudgment(text, prompt.nonce))
+      totals.calls += 1
+      // Friction is stored apart from outcome scores: its own key, never folded into `absolute`.
+      file.friction = outcome.judgment
+      file.cost.frictionUsd = outcome.costUsd
+      file.calls.push({ kind: 'friction', nonce: prompt.nonce, costUsd: outcome.costUsd, ...(outcome.costReason ? { costReason: outcome.costReason } : {}) })
+      if (outcome.costReason) file.cost.unobserved.push(`friction: ${outcome.costReason}`)
+    }
+  }
+
+  // A rerun without --friction keeps the friction read an earlier run stored; it is never sent again.
+  if (!friction) {
+    for (const [id, file] of files) {
+      const stored = existing.get(id)
+      if (!stored?.friction || file.friction) continue
+      file.friction = stored.friction
+      file.cost.frictionUsd = stored.cost?.frictionUsd ?? null
+      file.calls.push(...(stored.calls ?? []).filter(c => c.kind === 'friction'))
+    }
+  }
+
+  // Fold the two orders of each pair. Different winners in the two orders, or the same label
+  // winning twice, is a tie; an order with no parsed winner leaves the pair unobserved.
+  for (const record of pairRecords.values()) {
+    const xy = record.orders.xy
+    const yx = record.orders.yx
+    const winner = xy?.status === 'ok' && yx?.status === 'ok' ? combineOrders(xy.winner, yx.winner) : null
+    record.winner = winner
+    record.status = winner ? 'ok' : 'unobserved'
+    if (!winner) record.reason = [xy, yx].map((o, i) => (o?.status === 'ok' ? null : `${i === 0 ? 'xy' : 'yx'}: ${o?.reason ?? 'not judged'}`)).filter(Boolean).join('; ')
+    for (const id of record.runs) fileFor(byId.get(id)).pairs.push(record)
+  }
+  for (const file of files.values()) {
+    file.pairs.sort((p, q) => (p.dimension + p.runs.join() < q.dimension + q.runs.join() ? -1 : 1))
+  }
+  return { files, totals, excluded }
+}
+
+/**
+ * The judge's total cost over a set of judge.json files: each run's absolute and friction calls,
+ * plus each pair's order calls once (a pair is stored in both runs' files). Calls with no
+ * envelope cost are counted, never priced.
+ */
+export function judgeCostOf(files) {
+  let usd = 0
+  let unobservedCalls = 0
+  const seen = new Set()
+  const add = value => {
+    if (typeof value === 'number') usd += value
+    else unobservedCalls += 1
+  }
+  for (const file of files) {
+    for (const call of file.calls ?? []) add(call.costUsd)
+    for (const pair of file.pairs ?? []) {
+      const key = JSON.stringify([pair.runs, pair.dimension])
+      if (seen.has(key)) continue
+      seen.add(key)
+      for (const order of Object.values(pair.orders ?? {})) add(order.costUsd)
+    }
+  }
+  return { usd, unobservedCalls }
+}
+
+// --- command line ---------------------------------------------------------------
+
+function parseArgs(argv) {
+  const options = { force: false, friction: false, dryRun: false }
+  const positional = []
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    const value = () => {
+      i += 1
+      if (i >= argv.length) throw new Error(`${arg} needs a value`)
+      return argv[i]
+    }
+    if (arg === '--friction') options.friction = true
+    else if (arg === '--force') options.force = true
+    else if (arg === '--dry-run') options.dryRun = true
+    else if (arg === '--judge-model') options.judgeModel = value()
+    else if (arg === '--seed') options.seed = value()
+    else if (arg === '--ledger') options.ledger = value()
+    else if (arg === '--runs-dir') options.runsDir = value()
+    else if (arg === '--snapshot') options.snapshot = value()
+    else if (arg === '--auth-var') options.authVar = value()
+    else if (arg === '--timeout-minutes') options.timeoutMinutes = Number(value())
+    else if (arg.startsWith('--')) throw new Error(`unknown option ${arg}`)
+    else positional.push(arg)
+  }
+  return { options, positional }
+}
+
+function loadPhase(arg) {
+  const file = arg.endsWith('.json') ? resolve(arg) : join(ROOT, 'phases', `${arg}.json`)
+  if (!existsSync(file)) throw new Error(`no phase file at ${file}`)
+  const phase = JSON.parse(readFileSync(file, 'utf8'))
+  if (typeof phase.id !== 'string') throw new Error(`${file} has no phase id`)
+  return phase
+}
+
+/** Armscrub terms for every catalog arm, so an arm absent from this phase's runs is scrubbed too. */
+function catalogScrubTerms(root = ROOT) {
+  const terms = new Set()
+  const armsDir = join(root, 'arms')
+  if (!existsSync(armsDir)) return []
+  for (const entry of readdirSync(armsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === '_shared') continue
+    const arm = tryJson(join(armsDir, entry.name, 'arm.json'))
+    if (arm) for (const term of armScrubTerms(arm)) terms.add(term)
+  }
+  return [...terms]
+}
+
+function writeJson(file, value) {
+  mkdirSync(dirname(file), { recursive: true })
+  const temp = `${file}.${process.pid}.tmp`
+  writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`)
+  renameSync(temp, file)
+}
+
+export async function main(argv, env = process.env) {
+  const { options, positional } = parseArgs(argv)
+  if (positional.length !== 1) {
+    console.error('usage: node bin/judge.mjs <phase-id|phase.json> [--judge-model M] [--friction] [--seed N] [--force] [--dry-run]')
+    return 2
+  }
+  const phase = loadPhase(positional[0])
+  const judgeModel = options.judgeModel ?? DEFAULT_JUDGE_MODEL
+  const authVar = options.authVar ?? phase.authVar ?? DEFAULT_AUTH_VAR
+  const runsDir = resolve(options.runsDir ?? join(ROOT, 'runs'))
+  const ledger = resolve(options.ledger ?? join(ROOT, 'results', 'runs.jsonl'))
+  const snapshot = resolve(options.snapshot ?? join(ROOT, '.cache', 'kettle', 'snapshots', 'baseline'))
+  const timeoutMs = (options.timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES) * 60_000
+
+  const rows = readRows(ledger).filter(row => row.phase === phase.id)
+  if (rows.length === 0) {
+    console.error(`${ledger} holds no rows for ${phase.id}; nothing to judge`)
+    return 1
+  }
+  const runs = rows.map(row => loadRun(row, { runsDir, friction: options.friction }))
+  const conventions = loadConventions(snapshot)
+  const briefs = loadBriefs()
+  const extraTerms = catalogScrubTerms()
+  const existing = new Map()
+  for (const run of runs) {
+    const stored = readJudgeFile(run.dir)
+    if (stored) existing.set(run.id, stored)
+  }
+
+  if (options.dryRun) {
+    const batch = prepareJudgeBatch({ runs, conventions, briefs, judgeModel, friction: options.friction, seed: options.seed ?? null, extraTerms })
+    const kinds = batch.prompts.reduce((acc, p) => ({ ...acc, [p.kind]: (acc[p.kind] ?? 0) + 1 }), {})
+    console.log(`dry run: ${batch.pairs.length} pairs, ${JSON.stringify(kinds)} calls, ${batch.excluded.length} runs set aside; nothing was sent`)
+    return 0
+  }
+  const claude = assertClaudeCli({ pathEnv: env.PATH, pin: phase.cli, env: { HOME: env.HOME ?? '' } })
+  cleanChildEnv({ parentEnv: env, authVar, runEnv: {} })
+  const roots = protectedRoots({ repoRoot: ROOT, kettleRepo: kettleRepoPath(env) })
+  const call = ({ prompt }) => callJudge({ prompt, model: judgeModel, claudePath: claude.path, parentEnv: env, authVar, timeoutMs, roots })
+
+  const { files, totals, excluded } = await judgeBatch({
+    runs,
+    phaseId: phase.id,
+    judgeModel,
+    conventions,
+    briefs,
+    friction: options.friction,
+    seed: options.seed ?? null,
+    extraTerms,
+    call,
+    existing,
+    force: options.force,
+    onProgress: ({ index, total, kind }) => process.stderr.write(`\rjudge ${index}/${total} (${kind})   `)
+  })
+  process.stderr.write('\n')
+
+  const byId = new Map(runs.map(run => [run.id, run]))
+  for (const [id, file] of files) {
+    const run = byId.get(id)
+    if (run?.dir && existsSync(run.dir)) writeJson(join(run.dir, 'judge.json'), file)
+  }
+  const cost = judgeCostOf(files.values())
+  const summary = {
+    schema: JUDGE_SCHEMA,
+    phase: phase.id,
+    judgeModel,
+    friction: options.friction,
+    judgedRuns: [...files.values()].filter(f => !f.excluded).length,
+    excluded: excluded.filter(e => EXCLUDE_REASONS.includes(e.reason)).map(e => ({ id: e.id, reason: e.reason })),
+    frictionUnobserved: excluded.filter(e => e.reason === 'transcript-unobserved').map(e => e.id),
+    calls: totals.calls,
+    reused: totals.reused,
+    costUsd: cost.usd,
+    costUnobservedCalls: cost.unobservedCalls,
+    note: 'cost is the sum of each judge call result envelope total_cost_usd; it is never priced from the price table and is not part of any arm cost'
+  }
+  writeJson(join(dirname(ledger), `judge-${phase.id}.json`), summary)
+  console.log(
+    `judged ${summary.judgedRuns} runs with ${judgeModel}: ${totals.calls} calls, ${totals.reused} reused, judge cost $${cost.usd.toFixed(4)}` +
+      (cost.unobservedCalls ? ` (${cost.unobservedCalls} calls had no envelope cost)` : '') +
+      (summary.excluded.length ? `; set aside: ${summary.excluded.map(e => `${e.id} (${e.reason})`).join(', ')}` : '')
+  )
+  return 0
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).then(
+    code => {
+      process.exitCode = code
+    },
+    error => {
+      console.error(error.message)
+      process.exitCode = 1
+    }
+  )
+}

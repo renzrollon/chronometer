@@ -1,0 +1,21 @@
+{
+  "task": "T3",
+  "snapshot": "baseline",
+  "commit": "4a65c70c8b8b270054231ea966c5c71b0c6db768",
+  "hidden": [
+    "test/idempotency.test.mjs"
+  ],
+  "oracle": [
+    "src/idempotency/fingerprint.mjs",
+    "src/idempotency/guard.mjs",
+    "src/idempotency/key.mjs",
+    "src/idempotency/store.mjs"
+  ],
+  "sha256": {
+    "src/idempotency/fingerprint.mjs": "166f2779d69ecc1932872025f5b7d37d5775f8a59178269fccff7a53926e8aa6",
+    "src/idempotency/guard.mjs": "7a83077e08b7cdd41a3df938805f22a6daca7c343db68480e63e1ba4ee33f768",
+    "src/idempotency/key.mjs": "994e87583a91e76956993e80c0ab62926189f61611712787ac47c0b635131591",
+    "src/idempotency/store.mjs": "12b824688e1386fc28470d186ae2d06274f683678f8f21a0bb77fbf5a524e17d",
+    "test/idempotency.test.mjs": "2df48ff18af5171414cbf057eecae082e04e4c8be5f4d56dead422374a39f88c"
+  }
+}

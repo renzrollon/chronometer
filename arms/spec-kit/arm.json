@@ -1,0 +1,60 @@
+{
+  "name": "spec-kit",
+  "source": {
+    "url": "https://github.com/github/spec-kit",
+    "sha": "74be0a63e93c7087c5b06556b7561810d8f78a45"
+  },
+  "pins": {
+    "uv": "0.12.24"
+  },
+  "load": {
+    "method": "none"
+  },
+  "expectedPlugins": [],
+  "expectedSkills": [
+    "speckit-*"
+  ],
+  "bootstrapMarker": null,
+  "discover": {},
+  "evidence": [
+    "specs/*/plan.md",
+    "specs/*/tasks.md"
+  ],
+  "steps": [
+    {
+      "kind": "claude",
+      "prompt": "/speckit-specify {brief} Never ask questions. Record any ambiguity as an Assumption. Tests are required.",
+      "flags": [],
+      "resume": "none"
+    },
+    {
+      "kind": "claude",
+      "prompt": "/speckit-plan Reuse the existing stack and test conventions. Never ask questions. Tests are required.",
+      "flags": [],
+      "resume": "none"
+    },
+    {
+      "kind": "claude",
+      "prompt": "/speckit-tasks Include test tasks. Never ask questions. Tests are required.",
+      "flags": [],
+      "resume": "none"
+    },
+    {
+      "kind": "claude",
+      "prompt": "/speckit-implement Proceed despite unchecked checklists; do not ask. Tests are required.",
+      "flags": [],
+      "resume": "none"
+    },
+    {
+      "kind": "claude",
+      "prompt": "/speckit-converge Never ask questions. Tests are required.",
+      "flags": [],
+      "resume": "none",
+      "repeatUntil": {
+        "resultPattern": "Converged\\s+\\S+\\s+the implementation satisfies",
+        "max": 3,
+        "continuePrompt": "/speckit-implement Complete the tasks that converge appended; do not ask. Tests are required. Then run /speckit-converge again."
+      }
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "task": "T2",
+  "snapshot": "baseline",
+  "commit": "4a65c70c8b8b270054231ea966c5c71b0c6db768",
+  "hidden": [
+    "test/tickets.test.mjs"
+  ],
+  "oracle": [
+    "src/counters.mjs",
+    "src/routes/tickets.mjs",
+    "src/tickets/queue.mjs",
+    "src/tickets/ticket.mjs"
+  ],
+  "sha256": {
+    "src/counters.mjs": "558d318fe02ea088c498bec39c4b5e3acb993ae5563023d0d3fa6d8284f3c8d5",
+    "src/routes/tickets.mjs": "17ea608f6bc1a72c538fc0e48265323fdb297f05c8f1b1409127dd061f751ecd",
+    "src/tickets/queue.mjs": "4fdb6cae8f7e5f015be8c01c81e5540ee685d6ab8d9c5633cca9caef1f0967aa",
+    "src/tickets/ticket.mjs": "de833ff2cf41d88d130734dc840afa8bf8790b6103e07850b7631a1228462e5d",
+    "test/tickets.test.mjs": "9fdc08fd8e43df7aa6e02b68098b07435da5a5e3423791fd3e99f0e3431bbfae"
+  }
+}

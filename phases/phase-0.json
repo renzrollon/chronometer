@@ -1,0 +1,26 @@
+{
+  "id": "phase-0",
+  "arms": [
+    "interlock",
+    "mattpocock",
+    "pstack",
+    "superpowers",
+    "spec-kit",
+    "vibe",
+    "plan-mode"
+  ],
+  "tasks": [
+    "T1"
+  ],
+  "repetitions": 1,
+  "model": "claude-opus-5-5",
+  "cli": "2.1.307",
+  "permissionMode": "bypassPermissions",
+  "authVar": "CLAUDE_CODE_OAUTH_TOKEN",
+  "workRoot": "/tmp/chronometer-work",
+  "ceilingUsd": null,
+  "stepBudgetUsd": null,
+  "stepMaxTurns": null,
+  "stepWallClockMinutes": null,
+  "gateRepeatLimit": 3
+}

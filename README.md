@@ -1,0 +1,228 @@
+# chronometer
+
+A workflow eval harness. It runs seven Claude Code workflows (the arms) on the same kettle tasks, one headless run at a time, and grades what each run produced. It measures the process (time, tokens, list-price cost, friction) and the outcome (hidden tests, the existing suite, integrity, scope, conventions, static deltas and judged quality).
+
+This guide is for the operator who runs a phase. The design lives in `openspec/changes/build-workflow-eval-harness/` (`design.md` and `specs/`).
+
+Nothing here spends money until you run a phase or a probe, and the driver will not start a phase until you have set its caps.
+
+## The runner
+
+### Contract (design D4, D24)
+
+Arm runs use `--permission-mode bypassPermissions`: the arms run package scripts and shell commands with no permission prompt. Run them only on a machine you can throw away:
+
+- a disposable Linux container, or a dedicated macOS user account that holds nothing else;
+- network egress limited to the Anthropic API. The external arms' `setup.sh` also clones the arm's pinned source from `github.com`, and spec-kit's setup has `uv` fetch spec-kit and its Python dependencies. While those arms set up, the allowlist must also cover those hosts, or the run ends `harness_failure` with reason `setup: ...`;
+- `CHRONOMETER_DISPOSABLE_RUNNER=1` exported in the environment. This marker declares the machine disposable. Without it the driver refuses every phase, and the graders that execute run code record `unobserved` (D29).
+
+This repository does not build or provision that runner.
+
+### Prerequisites and pins
+
+| Tool | Pin | Install | Used by |
+|---|---|---|---|
+| Claude Code | 2.1.307 | `npm install -g @anthropic-ai/claude-code@2.1.307`, then `export DISABLE_UPDATES=1` in the runner's profile | every arm run, probe and judge call. The driver refuses a phase when `claude --version` differs from the phase's `cli` pin, and every run asserts the pin again from `system/init`. |
+| Node.js | ≥ 22.13 | your platform's Node 22 LTS package, or `nvm install 22.13` | everything here. eslint 10.12.0 needs 22.13. |
+| git | any recent release | your platform's package | snapshots, work repositories, bundles and rebuilds |
+| uv | 0.12.24 | `curl -LsSf https://astral.sh/uv/0.12.24/install.sh \| sh` | spec-kit setup. It fails on any other version (`arms/spec-kit/arm.json` `pins.uv`). |
+| jscpd | 5.4.0 | `npm install -g jscpd@5.4.0` | the duplication delta |
+| knip | 6.40.0 | `npm install -g knip@6.40.0` | the unused-exports delta |
+| eslint | 10.12.0 | `npm install -g eslint@10.12.0` | the complexity delta, with `graders/eslint.config.mjs` |
+| OpenSpec CLI | not pinned by this change | `npm install -g @fission-ai/openspec` | the interlock arm. Its setup fails without `openspec` on `PATH`. |
+
+The static-tool pins live in `graders/static-tools.json`. A static tool that is missing, or that reports a version other than its pin, records `unobserved` with both versions. It never produces a number from the wrong version.
+
+The harness itself has no dependencies. There is no `npm install` step.
+
+### Environment variables
+
+| Variable | Meaning |
+|---|---|
+| `CLAUDE_CODE_OAUTH_TOKEN` | The authentication token. The variable's name is the phase's `authVar`. The driver refuses a phase when it is unset or empty. Only this variable reaches a run: `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, model overrides and every other parent variable are dropped. |
+| `CHRONOMETER_DISPOSABLE_RUNNER` | Must be `1` to run any phase, and to grade hidden fail-to-pass, pass-to-pass, own-suite and `knip`, because those execute run code. |
+| `KETTLE_REPO` | The local kettle checkout. Default: `~/IdeaProjects/kettle`. It must hold `demo-baseline` (`18a56de`) and `4a65c70`. Kettle source is read from it into `.cache/` and is never committed here. |
+| `CHRONOMETER_ROOT` | The harness root holding `arms/`, `tasks/`, `phases/`, `probes/`, `.cache/`, `runs/` and `results/`. Default: this repository. The tests point it at a throwaway root. |
+| `CHRONOMETER_WORK_ROOT` | Where `bin/grade.mjs` builds its checkouts when no phase names a work root. Default: `chronometer-grade` under the system temporary directory. |
+
+Every run also gets `CLAUDE_CONFIG_DIR` (a new, empty directory under the system temporary directory), `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `DISABLE_UPDATES=1` and `SUPERPOWERS_DISABLE_TELEMETRY=1`. You do not set these.
+
+## Run order
+
+Do these in order. Each step either refuses or leaves a record you should read before the next one.
+
+1. **Build the kettle inputs.**
+
+   ```sh
+   node targets/kettle/snapshot.mjs baseline     # the stripped demo-baseline tree
+   node targets/kettle/snapshot.mjs wiring       # T9 only
+   node bin/tasks.mjs validate
+   node bin/tasks.mjs materialize all            # hidden tests and oracle files, hash-verified
+   ```
+
+2. **Run the probes.** `node bin/probe.mjs all` runs the five probes and `builtin-skills`. It writes `probes/<probe>/<stamp>/verdict.json` and `probes/builtin-skills.json`. Read every verdict. If `plugin-slash` answers "no", change the affected arms' prompts now, before anything has run, so pre-registration still holds. The driver refuses `phase-0` while any verdict is missing or `unobserved`. It refuses every phase when `builtin-skills.json` was recorded on another CLI version.
+
+3. **Prove the tasks.**
+
+   ```sh
+   node bin/tasks.mjs oracle all     # each oracle passes its hidden tests on its snapshot
+   node bin/grade.mjs oracle all     # each synthetic oracle run passes hidden, pass-to-pass, integrity, scope and subjects
+   ```
+
+   The driver repeats both checks for every task in a phase. A passed oracle check is cached by content, so the repeat is cheap.
+
+4. **Set the caps** in `phases/phase-0.json` (see [Caps](#caps)) and run it:
+
+   ```sh
+   CHRONOMETER_DISPOSABLE_RUNNER=1 node bin/run.mjs phases/phase-0.json
+   ```
+
+5. **Read every phase-0 transcript.** Phase 0 is one run per cell, labelled `smoke`. For each run, check:
+   - `transcripts/`;
+   - the row's `outside_reads`, `gateQuestions` and `fired`;
+   - `audit.json`.
+
+   This is the human check behind the leakage audit (design "Risks").
+
+6. **Run phase-1, then phase-2**, the same way. Phase-1 has 4 tasks and is a pilot: its comparisons are labelled `underpowered`. Phase-2 has 8 tasks and carries the inferential claims (D32).
+
+## The driver
+
+`node bin/run.mjs <phase.json | phase id>` checks every precondition before the first spawn, in this order. It exits 1, writing no ledger row, at the first one that fails:
+
+1. The phase: its schema and caps, every named arm (its recipe files present and `arm.json` valid), every named task, and a `workRoot` that resolves outside the kettle checkout and this repository.
+2. `claude` on the child `PATH`, reporting the phase's CLI pin.
+3. The authentication variable.
+4. The bypass guard (`CHRONOMETER_DISPOSABLE_RUNNER=1`, and `permissionMode` `bypassPermissions`).
+5. The probe verdicts (phase-0 only), and `probes/builtin-skills.json` on the CLI pin.
+6. Every task's oracle check and oracle grade.
+7. The recipe freeze (see [Pre-registration and the recipe freeze](#pre-registration-and-the-recipe-freeze)).
+8. The ledger resume.
+
+It then runs the cells one at a time, task by task. Within a task it does one round per repetition, each round covering every arm and starting one arm later than the round before.
+
+### One run
+
+Each run:
+
+1. Unpacks the task's snapshot into a new directory under `workRoot`, runs `git init`, and commits `baseline` with git's global and system config disabled. The work directory has no remote and shares no objects with any other repository.
+2. Checks out the arm's work branch, if it declares one.
+3. Runs `setup.sh`. A clone goes beside the work directory, never inside it.
+4. Appends `CLAUDE.append.md` to `CLAUDE.md` and commits `scaffold: <arm>`. This commit is the grading base, so setup files and the autonomy block stay out of the graded diff.
+5. Runs the steps:
+   - A `claude` step is spawned as:
+
+     ```
+     claude -p --output-format stream-json --verbose --model <pin> --permission-mode <mode> --strict-mcp-config --max-budget-usd <step budget> --max-turns <turn cap>
+     ```
+
+     `<mode>` is the phase mode, or `plan` for a step that declares it.
+   - A `shell` step gets the same clean environment and config directory.
+   - `{brief}`, `{task}`, `{cfg}` and the arm's declared `discover` tokens are substituted. A token whose glob matches zero or several paths stalls the run.
+6. Continues a successful `claude` step by one rule:
+   - A step with `repeatUntil` resumes with its own `continuePrompt` until the predicate holds, at most `max` times.
+   - Any other step resumes with the shared answer ("No human is available. Take your own recommended answer, record it, and continue.") only when the tree and `HEAD` are unchanged and the result's last paragraph asks a question. This happens at most `gateRepeatLimit` times.
+7. At the end:
+   - commits a dirty tree as `eval: end of run`;
+   - writes `diff.patch`, `run.bundle` and `meta.json`;
+   - checks the workflow evidence;
+   - copies the transcripts;
+   - deletes the work directory, the clone and the config directory.
+8. Checks that the arm fired, audits leakage and autonomy, grades the run, appends the ledger row, and checks the phase ceiling.
+
+A stored run lives in `runs/<stamp>/<task>/<arm>/<rep>/`:
+
+| File | Content |
+|---|---|
+| `setup.log` | `setup.sh` output |
+| `steps/<i>/stream.jsonl` | a `claude` step's stream-json, its resumes appended in order. For a `shell` step, its stdout. |
+| `steps/<i>/result.json` | the step's last `result` event (`claude` steps) |
+| `steps/<i>/turns.json` | one entry per invocation of the step: the first spawn, then each gate or repeat resume |
+| `steps/<i>/shell.json`, `steps/<i>/stderr.log` | a `shell` step's exit and stderr |
+| `transcripts/` | every transcript from the run's config directory, subagents included |
+| `diff.patch` | `git diff <grading base>..HEAD` |
+| `run.bundle` | every ref, with the `baseline` commit as its only prerequisite |
+| `meta.json` | baseline, grading base and HEAD SHAs, every commit with its subject, remotes and worktrees |
+| `evidence.json` | the `workflow-complete` criterion |
+| `audit.json` | the fired check, the leakage audit (`outside_reads` included) and the `autonomy` criterion |
+| `grades.json` | the graders' criteria |
+
+`runs/`, `results/`, `.cache/` and `probes/*/` are gitignored. `diff.patch` and the bundle hold kettle-shaped code.
+
+### Outcomes
+
+Every run that starts ends with exactly one status and gets exactly one row in `results/runs.jsonl`. When several statuses apply, the run takes the first that applies, in this order: `contaminated`, `harness_failure`, `capped`, `stalled`, `ok`. Only `ok` runs are scored. The others are counted, and a capped or stalled run's hidden pass fraction is shown, but it is never a trial.
+
+| Status | Reason prefixes |
+|---|---|
+| `ok` | none |
+| `capped` | `cap`: `error_max_turns`, `error_max_budget_usd`, `wall-clock`, or `shell budget` |
+| `stalled` | `gate`, `repeat`, `discover`, `shell` (a non-zero exit) |
+| `harness_failure` | `spawn`, `setup`, `subtype`, `pin`, `fired`, `permission` |
+| `contaminated` | `leakage` |
+
+`workflow-complete` and `autonomy` are criteria, not statuses. A run that skipped its workflow, or tried to push, keeps its status. The report shows how often each happened.
+
+### Resume and interruption
+
+Rerun the same command to resume. Every cell that already has a row is skipped, whatever its status, so a cell that failed is never retried.
+
+If you stop the driver with Ctrl-C or SIGTERM, it kills the running step's process group, removes that run's work and config directories, and writes no row. The next start reruns that cell in a new run directory. The interrupted run's directory is left as it was.
+
+### Caps
+
+Every shipped phase sets these caps to `null` (D8). The driver lists every cap that is still null, zero or negative and refuses to start:
+
+| Key | Meaning |
+|---|---|
+| `ceilingUsd` | The phase ceiling. Before each run, the phase's spend so far is compared with it. Once the spend reaches the ceiling, no further run starts. The phase is then `partial`, and `results/<phase>.partial.json` records how many cells ran. Spend is the transcript recompute, with any model missing from the price table charged at the table's highest rates. |
+| `stepBudgetUsd` | `--max-budget-usd` on every `claude` spawn. For a `shell` step, a watchdog recomputes the step's transcript cost at least every 15 seconds and kills the step's process group at this budget. |
+| `stepMaxTurns` | `--max-turns` on every `claude` spawn. It does not apply to `shell` steps. |
+| `stepWallClockMinutes` | Each spawn's wall-clock limit. At the limit, the process group is killed and the run ends `capped`. |
+
+`gateRepeatLimit` (default 3) is the number of shared-answer resumes allowed per step. `workRoot` is where work directories and grading checkouts are built. It must resolve outside this repository and the kettle checkout.
+
+The ceiling only decides how many runs start, so you may raise it to finish a partial phase. The step caps shape every run. Change them only under a new phase id.
+
+## After a phase
+
+- **Regrade**: `node bin/grade.mjs phase <phase id>`. Every stored run is rebuilt from its snapshot and `run.bundle`, and every grader reruns. No `claude` process is spawned. A rebuilt `baseline` whose SHA differs from `meta.json` is refused, never graded against the wrong base. Off the runner, the graders that execute run code record `unobserved` with reason `executes run code: not a disposable runner`, and the diff-only graders still grade.
+- **Judge**: `node bin/judge.mjs <phase id>`.
+  - It runs a blind, both-order pairwise judgment per dimension, plus a 0–10 score and a merge verdict per scored run.
+  - The diffs are stripped and scrubbed first.
+  - The default judge model is `claude-fable-5-1`. A run whose `modelUsage` includes the judge model is left out as `judge-overlap`.
+  - Judge cost comes from the judge's own result envelope and is kept apart from arm cost.
+  - Pass `--friction` to send transcripts to the judge too. That is off by default.
+- **Calibration labels**: add human labels to `judge/calibration/labels.jsonl`, in the format in `judge/calibration/README.md`. A judged column without labels, or below 0.8 agreement, is `uncalibrated` and stays out of the headline table.
+- **Report**: `node bin/report.mjs <phase id>` writes `results/<phase id>/report.md` and one SVG per task. It includes:
+  - per-task and per-arm tables, with N and every exclusion count;
+  - static deltas keyed by tool version;
+  - task-level sign-flip tests against `vibe`, with Holm-adjusted p-values and the seed printed.
+
+  The same ledger and seed always give a byte-identical report. A partial phase is labelled `partial`, `phase-0` is labelled `smoke`, and both are kept out of trends.
+
+## Pre-registration and the recipe freeze
+
+Each arm's recipe is three files: `arm.json`, `setup.sh` and `CLAUDE.append.md`. It is committed before any run. That commit is the pre-registration. Each arm follows its own published instructions, and its `NOTES.md` records where the README and the eval plan disagree. `NOTES.md` is not part of the recipe.
+
+- Every external arm pins a full 40-character commit, and its `setup.sh` fails unless the clone's `HEAD` is that commit.
+- Every `CLAUDE.append.md` is the shared autonomy skeleton (`arms/_shared/autonomy.md`), followed by an arm-specific section that only pre-answers that arm's documented gates.
+- Every ledger row carries the arm's recipe hash (`recipeHash` in `lib/catalog.mjs`). Once a phase has a row for an arm, the driver refuses to add more rows for that arm under the same phase id if any recipe file has changed. To run an edited recipe, start a new phase id.
+- Recipe edits made because of a probe answer belong before phase-0, when nothing has run yet.
+- The model and CLI pins are asserted on every run, and a mismatch is a `harness_failure` with prefix `pin`. Change them only under a new phase id.
+
+## What is deliberately not built
+
+From the design's non-goals:
+
+- Running any phase or probe. That spends money and needs the runner.
+- The runner itself: no container image, provisioning or cron schedule (D24).
+- The strict Interlock arm (D7), the expense-bot target, and the three calibration-only kettle tasks (D9). T9 and T10 are defined but are in no shipped phase.
+- Phase 3 ablation switches: the same subagent model, Sonnet only, no `openspec/`, and a spec-phrased brief.
+- An OpenTelemetry collector (D23), and ccusage or claude-code-log cross-checks.
+- A judge from another vendor (D6).
+- The plan's §10 side findings, which concern the specflow repository.
+
+## Tests
+
+`npm test` runs `node --test "test/*.test.mjs"`. The driver end-to-end test puts a stub `claude` (`test/fixtures/bin/claude`) first on `PATH` and drives fixture phases with no model and no network. The kettle-dependent checks are skipped, with a reason, when `KETTLE_REPO` is absent.
