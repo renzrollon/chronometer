@@ -1,0 +1,1260 @@
+#!/usr/bin/env node
+// The run driver (specs: run-driver, run-isolation, arm-recipes, process-capture; design "Run
+// driver", D4, D8, D15, D19, D26, D27).
+//
+//   node bin/run.mjs <phase.json | phase id>
+//
+// Before the first spawn the driver checks every precondition, in the order design "Run driver"
+// fixes, and refuses (exit 1, no ledger row) at the first one that fails:
+//   1. the phase: schema and caps (D8), every named arm and task, and a work root outside the
+//      protected roots;
+//   2. `claude` on the child PATH, with `--version` equal to the phase's CLI pin;
+//   3. the authentication variable;
+//   4. the bypass guard (D4);
+//   5. the probe verdicts, for phase-0, and probes/builtin-skills.json recorded on the CLI pin;
+//   6. every task's oracle check and oracle grade;
+//   7. the recipe freeze;
+//   8. the ledger resume: every cell that already has a row is skipped, whatever its status.
+//
+// It then runs the pending cells one at a time (concurrency 1). One run:
+//   - a new work directory under the phase's workRoot, unpacked from the task's snapshot and
+//     committed as `baseline` (lib/workdir.mjs), and a new CLAUDE_CONFIG_DIR under the system
+//     temporary directory;
+//   - the arm's work branch, then its setup.sh (any clone goes to <work directory>.arm, passed as
+//     CHRONOMETER_ARM_DIR), then CLAUDE.append.md appended to CLAUDE.md and committed as
+//     `scaffold: <arm>`: that commit is the grading base;
+//   - the steps. A `claude` step spawns through lib/claude-p.mjs with the step's permission mode
+//     and the step caps; a `shell` step gets the same clean environment and config directory and a
+//     transcript-cost watchdog. Templates are substituted and discovery tokens resolved before the
+//     step that uses them. A successful `claude` step is continued by the repeat rule or the gate
+//     rule (lib/gate.mjs, D15);
+//   - one status and a closed-list reason (RUN_STATUS in lib/ledger.mjs) on every exit path.
+//
+// CHRONOMETER_ROOT names the harness root holding arms/, tasks/, phases/, probes/, .cache/, runs/
+// and results/ (default: this repository), as for bin/grade.mjs.
+//
+// An interrupt (SIGINT, SIGTERM) kills the running step's process group, removes the run's work,
+// clone and config directories, and exits without a ledger row, so a resume reruns that cell in a
+// new run directory.
+//
+// Phase keys. The canonical names are the ones lib/phase.mjs validates and the shipped phases
+// use (authVar, stepMaxTurns, stepWallClockMinutes). test/driver-e2e.test.mjs was written with
+// authVariable, stepTurns and stepMinutes; those are read as aliases of the canonical names, and
+// a file that sets both names of one key to different values is refused.
+//
+// Importing this module runs nothing.
+
+import { execFileSync, spawn } from 'node:child_process'
+import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, dirname, join, relative, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+import { BUILT_IN_TOKENS, discoverToken, recipeHash, substitute, templateTokens, validateArm } from '../lib/catalog.mjs'
+import { classifyStep, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode } from '../lib/claude-p.mjs'
+import { cleanChildEnv, gradingEnv } from '../lib/env.mjs'
+import { decideContinuation, evaluatePredicate } from '../lib/gate.mjs'
+import { checkFired, workflowComplete } from '../lib/fired.mjs'
+import { gradeOracle, gradeStoredRun, harnessRoot, loadTask, REPO_ROOT } from '../lib/grade-run.mjs'
+import { appendRow, assertRecipeFrozen, pendingCells, phaseSpend, readRows, resolveStatus } from '../lib/ledger.mjs'
+import { auditAutonomy, auditLeakage } from '../lib/leakage.mjs'
+import { assertAuth, assertBypassGuard, assertClaudeCli, assertValidPhase, executeMatrix, interleave } from '../lib/phase.mjs'
+import { MODEL_PRICES } from '../lib/prices.mjs'
+import { assertScratchRootOutside, protectedRoots, realish } from '../lib/scratch.mjs'
+import { envelopeFigure, parseStream, tallyStream } from '../lib/stream.mjs'
+import { reconcileCost, recomputeTranscripts } from '../lib/transcript.mjs'
+import { allocateRunDir, checkoutWorkBranch, createConfigDir, createWorkDir, git, initBaseline, writeBundle } from '../lib/workdir.mjs'
+import { kettleRepoPath } from '../targets/kettle/materialize.mjs'
+import { snapshotHash } from '../targets/kettle/snapshot.mjs'
+import { checkBuiltinSkills, probeGate } from './probe.mjs'
+import { oracleCheck, runOracleSuite } from './tasks.mjs'
+
+/** Alias → canonical phase key (see the header). */
+export const PHASE_KEY_ALIASES = Object.freeze({
+  authVariable: 'authVar',
+  stepTurns: 'stepMaxTurns',
+  stepMinutes: 'stepWallClockMinutes'
+})
+
+/** How often a shell step's transcript cost is recomputed against the step budget (spec: at least every 15 s). */
+export const SHELL_WATCHDOG_MS = 5_000
+
+/**
+ * Run variables every child gets besides CLAUDE_CONFIG_DIR. Superpowers' telemetry opt-out is
+ * set for every arm (arms/superpowers/NOTES.md), so no arm's environment differs from another's.
+ */
+const RUN_VARIABLES = Object.freeze({ SUPERPOWERS_DISABLE_TELEMETRY: '1' })
+
+/** A refusal: the message is printed as is and the driver exits 1 before any spawn. */
+export class Refusal extends Error {
+  constructor(step, message) {
+    super(`refused at precondition ${step}: ${message}`)
+    this.name = 'Refusal'
+    this.step = step
+  }
+}
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+/**
+ * The phase with its canonical keys. An alias is copied to its canonical key when that key is
+ * absent; both present with different values is refused, because which one the operator meant
+ * cannot be told.
+ */
+export function normalizePhase(raw) {
+  if (!isObject(raw)) throw new Error('a phase config must be a JSON object')
+  const phase = { ...raw }
+  for (const [alias, canonical] of Object.entries(PHASE_KEY_ALIASES)) {
+    if (!Object.hasOwn(raw, alias)) continue
+    if (Object.hasOwn(raw, canonical) && raw[canonical] !== raw[alias]) {
+      throw new Error(`the phase sets both ${canonical} (${JSON.stringify(raw[canonical])}) and its alias ${alias} (${JSON.stringify(raw[alias])}); keep ${canonical}`)
+    }
+    phase[canonical] = raw[alias]
+    delete phase[alias]
+  }
+  return phase
+}
+
+/** The phase file for an explicit path or an id (`<root>/phases/<id>.json`). */
+export function phasePathOf(root, arg) {
+  if (typeof arg !== 'string' || !arg) throw new Error('usage: node bin/run.mjs <phase.json | phase id>')
+  return arg.endsWith('.json') ? resolve(arg) : join(root, 'phases', `${arg}.json`)
+}
+
+function readPhaseFile(path) {
+  if (!existsSync(path)) throw new Error(`${path} does not exist`)
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'))
+  } catch (error) {
+    throw new Error(`${path} does not parse (${error.message})`)
+  }
+}
+
+/**
+ * Every root a run must stay out of: the kettle checkout, the harness root (with its .cache/ and
+ * runs/) and, when it differs, this repository. lib/scratch.mjs `protectedRoots` is the single
+ * definition; it is asked once per repository.
+ */
+export function runProtectedRoots({ root, env = process.env }) {
+  const kettleRepo = kettleRepoPath(env)
+  const roots = protectedRoots({ repoRoot: root, kettleRepo, env })
+  if (resolve(root) !== REPO_ROOT) roots.push(...protectedRoots({ repoRoot: REPO_ROOT, kettleRepo, env }))
+  return [...new Set(roots)]
+}
+
+// --- 1. the phase -----------------------------------------------------------------------------
+
+function loadArm(root, name) {
+  const dir = join(root, 'arms', name)
+  const problems = []
+  for (const file of ['arm.json', 'setup.sh', 'CLAUDE.append.md']) {
+    if (!existsSync(join(dir, file))) problems.push(`arms/${name}/${file} is missing`)
+  }
+  if (problems.length) return { problems }
+  let arm
+  try {
+    arm = JSON.parse(readFileSync(join(dir, 'arm.json'), 'utf8'))
+  } catch (error) {
+    return { problems: [`arms/${name}/arm.json does not parse (${error.message})`] }
+  }
+  return { dir, arm, problems: validateArm(arm, { name }) }
+}
+
+function checkPhase({ root, phasePath, env }) {
+  let phase
+  try {
+    phase = normalizePhase(readPhaseFile(phasePath))
+  } catch (error) {
+    throw new Refusal(1, error.message)
+  }
+  try {
+    assertValidPhase(phase)
+  } catch (error) {
+    throw new Refusal(1, error.message)
+  }
+  const problems = []
+  const arms = {}
+  for (const name of phase.arms) {
+    const loaded = loadArm(root, name)
+    problems.push(...loaded.problems)
+    if (!loaded.problems.length) arms[name] = { dir: loaded.dir, arm: loaded.arm }
+  }
+  for (const task of phase.tasks) {
+    for (const file of ['task.json', 'brief.md']) {
+      if (!existsSync(join(root, 'tasks', task, file))) problems.push(`tasks/${task}/${file} is missing; ${task} is not a defined task`)
+    }
+  }
+  try {
+    assertScratchRootOutside(phase.workRoot, runProtectedRoots({ root, env }))
+  } catch (error) {
+    problems.push(`workRoot: ${error.message}`)
+  }
+  if (problems.length) throw new Refusal(1, `phase ${phase.id}:\n  - ${problems.join('\n  - ')}`)
+  return { phase, arms }
+}
+
+// --- 5. probes ----------------------------------------------------------------------------------
+
+function checkProbes({ root, phase, log }) {
+  const probesDir = join(root, 'probes')
+  let verdicts
+  try {
+    ;({ verdicts } = probeGate({ probesDir, phase: phase.id }))
+  } catch (error) {
+    throw new Refusal(5, error.message)
+  }
+  for (const [id, verdict] of Object.entries(verdicts)) log(`probe ${id}: ${verdict.answer}`)
+  try {
+    return checkBuiltinSkills({ file: join(probesDir, 'builtin-skills.json'), cli: phase.cli }).skills
+  } catch (error) {
+    throw new Refusal(5, error.message)
+  }
+}
+
+// --- 6. oracle check and oracle grade -----------------------------------------------------------
+
+/**
+ * The manifest in the list form bin/tasks.mjs keys its cache on. A list-form task.json is passed
+ * through unchanged, so a pass `node bin/tasks.mjs oracle` recorded is reused here; a map-form
+ * one is rewritten into that form.
+ */
+function listFormManifest(loaded) {
+  const { manifest } = loaded
+  if (Array.isArray(manifest.hidden) && Array.isArray(manifest.oracle)) return { task: loaded.task, ...manifest }
+  const sha256 = {}
+  for (const key of ['hidden', 'oracle']) {
+    for (const [path, hash] of Object.entries(isObject(manifest[key]) ? manifest[key] : {})) sha256[path] = hash
+  }
+  return {
+    task: loaded.task,
+    snapshot: loaded.snapshotId,
+    commit: manifest.commit ?? manifest.sourceCommit ?? null,
+    hidden: loaded.hiddenPaths,
+    oracle: loaded.oraclePaths,
+    sha256
+  }
+}
+
+/** runOracleSuite reads hidden and oracle files from one directory; merge a split layout into one. */
+function withMaterializedDir(loaded, scratchBase, fn) {
+  if (loaded.hiddenDir === loaded.oracleDir) return fn(loaded.hiddenDir)
+  mkdirSync(scratchBase, { recursive: true })
+  const merged = mkdtempSync(join(realish(scratchBase), 'chrono-materialized-'))
+  try {
+    for (const [from, paths] of [[loaded.oracleDir, loaded.oraclePaths], [loaded.hiddenDir, loaded.hiddenPaths]]) {
+      for (const path of paths) {
+        mkdirSync(dirname(join(merged, path)), { recursive: true })
+        cpSync(join(from, path), join(merged, path))
+      }
+    }
+    return fn(merged)
+  } finally {
+    rmSync(merged, { recursive: true, force: true })
+  }
+}
+
+async function checkOracles({ root, phase, env, log }) {
+  const tasks = {}
+  const problems = []
+  // Driver scratch goes under the work root, which precondition 1 checked is outside every
+  // protected root.
+  const scratchBase = phase.workRoot
+  const kettleRepo = kettleRepoPath(env)
+  for (const task of phase.tasks) {
+    let loaded
+    try {
+      loaded = loadTask({ root, task })
+    } catch (error) {
+      problems.push(`${task}: ${error.message}`)
+      continue
+    }
+    const manifest = listFormManifest(loaded)
+    const check = await oracleCheck({
+      manifest,
+      snapshotHash: snapshotHash(loaded.snapshotDir),
+      cacheFile: join(root, '.cache', 'kettle', 'oracle-cache.json'),
+      run: async () =>
+        withMaterializedDir(loaded, scratchBase, materializedDir =>
+          runOracleSuite({ manifest, snapshotDir: loaded.snapshotDir, materializedDir, parentEnv: env, scratchBase, repoRoot: root, kettleRepo })
+        )
+    })
+    log(check.message)
+    if (!check.passed) {
+      // runOracleSuite's output leads with the failing test names and the command, then the
+      // tails of stdout and stderr, each already cut to its last 2000 characters.
+      problems.push(`${task}: the oracle check failed:\n${String(check.output ?? '').trimEnd()}`)
+      continue
+    }
+    let grade
+    try {
+      grade = gradeOracle({ root, task, workRoot: phase.workRoot, loaded, parentEnv: env })
+    } catch (error) {
+      problems.push(`${task}: the oracle grade could not run: ${error.message}`)
+      continue
+    }
+    if (!grade.ok) {
+      problems.push(`${task}: the oracle grade fails ${grade.failing.map(f => `${f.id} (${f.status}: ${f.detail})`).join('; ')}`)
+      continue
+    }
+    log(`${task}: oracle grade passes`)
+    tasks[task] = loaded
+  }
+  if (problems.length) throw new Refusal(6, `unsatisfiable tasks:\n  - ${problems.join('\n  - ')}`)
+  return tasks
+}
+
+// --- 7. recipe freeze -------------------------------------------------------------------------------
+
+async function checkRecipes({ phase, arms, rows }) {
+  const problems = []
+  for (const name of phase.arms) {
+    const hash = await recipeHash(arms[name].dir)
+    arms[name].hash = hash
+    try {
+      assertRecipeFrozen({ rows, phase: phase.id, arm: name, hash })
+    } catch (error) {
+      problems.push(error.message)
+    }
+  }
+  if (problems.length) throw new Refusal(7, problems.join('\n'))
+}
+
+// --- all preconditions ---------------------------------------------------------------------------------
+
+/**
+ * Every precondition, in order. Returns the run context; throws a Refusal naming the precondition
+ * that failed. Nothing here spawns `claude -p` or writes a ledger row.
+ */
+export async function preflight({ root = harnessRoot(), phasePath, env = process.env, log = console.log }) {
+  // 1. Phase schema, caps, arms, tasks and the work root.
+  const { phase, arms } = checkPhase({ root, phasePath, env })
+
+  // 2. claude on the child PATH (the clean child env carries the parent's PATH) at the pinned version.
+  let cli
+  try {
+    cli = assertClaudeCli({ pathEnv: env.PATH, pin: phase.cli, env: { HOME: env.HOME ?? '' } })
+  } catch (error) {
+    throw new Refusal(2, error.message)
+  }
+  log(`claude ${cli.version} at ${cli.path}`)
+
+  // 3. The one authentication variable.
+  try {
+    assertAuth(phase, env)
+  } catch (error) {
+    throw new Refusal(3, error.message)
+  }
+
+  // 4. The bypass guard.
+  try {
+    assertBypassGuard(phase, env)
+  } catch (error) {
+    throw new Refusal(4, error.message)
+  }
+
+  // 5. Probe verdicts (phase-0) and the built-in skill baseline on the CLI pin (every phase).
+  const builtinSkills = checkProbes({ root, phase, log })
+
+  // 6. Oracle check and oracle grade per task.
+  const tasks = await checkOracles({ root, phase, env, log })
+
+  // 7. Recipe freeze against this phase's earlier rows.
+  const ledgerFile = join(root, 'results', 'runs.jsonl')
+  let rows
+  try {
+    rows = readRows(ledgerFile)
+  } catch (error) {
+    throw new Refusal(7, error.message)
+  }
+  await checkRecipes({ phase, arms, rows })
+
+  // 8. Resume: the cells with no row in this phase, in interleaved order.
+  const cells = interleave({ tasks: phase.tasks, arms: phase.arms, repetitions: phase.repetitions })
+  const pending = pendingCells(cells, rows, phase.id)
+  const spentUsd = phaseSpend(rows, phase.id)
+  log(
+    `phase ${phase.id}: ${cells.length - pending.length} of ${cells.length} cells already have a row; ${pending.length} to run` +
+      (pending.length ? `, starting at ${pending[0].task}/${pending[0].arm}/${pending[0].rep}` : '') +
+      `; $${spentUsd.toFixed(2)} of the $${phase.ceilingUsd} ceiling spent`
+  )
+
+  return { root, env, phase, arms, tasks, builtinSkills, claudePath: cli.path, cliVersion: cli.version, ledgerFile, rows, cells, pending, spentUsd }
+}
+
+// --- interrupts -------------------------------------------------------------------------------------
+
+/** The directories of the run in progress, removed if the driver is interrupted. */
+const live = { dirs: [] }
+
+/**
+ * The pids of this process's direct children: from /proc where it exists (Linux), else from `ps`.
+ * Empty when neither can be read; the interrupt then still removes the run's directories.
+ */
+function childPids() {
+  const pids = []
+  if (existsSync('/proc/self/stat')) {
+    for (const name of readdirSync('/proc')) {
+      if (!/^\d+$/.test(name)) continue
+      try {
+        const stat = readFileSync(`/proc/${name}/stat`, 'utf8')
+        const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1])
+        if (ppid === process.pid) pids.push(Number(name))
+      } catch {
+        // the process ended while the table was read
+      }
+    }
+    return pids
+  }
+  try {
+    const table = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    for (const line of table.split('\n')) {
+      const [pid, ppid] = line.trim().split(/\s+/).map(Number)
+      if (ppid === process.pid && pid) pids.push(pid)
+    }
+  } catch {
+    // no process table available
+  }
+  return pids
+}
+
+/**
+ * Kill the process group of every direct child. Steps are spawned detached, each leading its own
+ * group, so a terminal's SIGINT never reaches them on its own.
+ */
+function killChildGroups() {
+  for (const pid of childPids()) killProcessGroup(pid)
+}
+
+function installInterruptHandlers(log) {
+  const stop = (signal, code) => {
+    log(`${signal}: stopping; the run in progress gets no ledger row and is rerun on resume`)
+    killChildGroups()
+    for (const dir of live.dirs) rmSync(dir, { recursive: true, force: true })
+    process.exit(code)
+  }
+  process.once('SIGINT', () => stop('SIGINT', 130))
+  process.once('SIGTERM', () => stop('SIGTERM', 143))
+}
+
+// --- one run: workdir, setup, scaffold ---------------------------------------------------------------
+
+/** `runs/<stamp>`: one per driver start, so a resumed driver never writes into an interrupted run's directory. */
+export function runStamp(date = new Date()) {
+  return date.toISOString().replace(/[:.]/g, '-')
+}
+
+const PLAIN_WORD = /^[A-Za-z0-9._/@%+=:,-]+$/
+/** A substituted value for a shell command, quoted unless it is a plain word. */
+export function shellWord(value) {
+  const text = String(value)
+  return PLAIN_WORD.test(text) ? text : `'${text.replace(/'/g, `'\\''`)}'`
+}
+
+/** The clone subdirectory the arm puts first on PATH (arm.json `load.pathPrepend`), or null. */
+function pathPrependOf(load) {
+  if (!load) return null
+  if (typeof load.pathPrepend === 'string') return load.pathPrepend
+  return load.method === 'path-prepend' ? 'bin' : null
+}
+
+/** `--plugin-dir <clone>[/<subpath>]` for a plugin-dir arm; nothing otherwise. */
+function loadFlags(load, cloneDir) {
+  if (load?.method !== 'plugin-dir') return []
+  return ['--plugin-dir', load.subpath ? join(cloneDir, load.subpath) : cloneDir]
+}
+
+/** The clean child environment of one run (lib/env.mjs), with the arm's clone bin/ first on PATH when it declares one. */
+function runChildEnv({ ctx, run }) {
+  const env = cleanChildEnv({ parentEnv: ctx.env, authVar: ctx.phase.authVar, runEnv: { CLAUDE_CONFIG_DIR: run.cfgDir, ...RUN_VARIABLES } })
+  const prepend = pathPrependOf(run.arm.load)
+  if (prepend) env.PATH = `${join(run.cloneDir, prepend)}${delimiter}${env.PATH ?? ''}`
+  return env
+}
+
+/** Wait for a detached child, killing its process group at `wallClockMs`. Resolves; never rejects. */
+function waitInGroup({ file, args, cwd, env, logFile, wallClockMs }) {
+  return new Promise(resolveRun => {
+    const fd = openSync(logFile, 'a')
+    let child
+    try {
+      child = spawn(file, args, { cwd, env, detached: true, stdio: ['ignore', fd, fd] })
+    } catch (error) {
+      closeSync(fd)
+      resolveRun({ exitCode: null, signal: null, timedOut: false, error: error.message })
+      return
+    }
+    let timedOut = false
+    let settled = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      killProcessGroup(child.pid)
+    }, wallClockMs)
+    const done = (exitCode, signal, error = null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      closeSync(fd)
+      // Nothing the script started in the background outlives it.
+      if (child.pid) killProcessGroup(child.pid)
+      resolveRun({ exitCode, signal, timedOut, error })
+    }
+    child.on('error', error => done(null, null, error.message))
+    child.on('exit', (code, signal) => done(code, signal))
+  })
+}
+
+/** Every path under `root` (directories included), relative, `/`-separated; `.git` and `node_modules` are not entered. */
+function listPaths(root) {
+  const out = []
+  const visit = rel => {
+    let entries
+    try {
+      entries = readdirSync(join(root, rel), { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const entry of entries) {
+      if (entry.name === '.git' || entry.name === 'node_modules') continue
+      const path = rel ? `${rel}/${entry.name}` : entry.name
+      out.push(path)
+      if (entry.isDirectory()) visit(path)
+    }
+  }
+  visit('')
+  return out
+}
+
+/** `git status` and HEAD together: the gate rule's "tree and HEAD unchanged". */
+function treeState(dir) {
+  return `${git(dir, ['rev-parse', 'HEAD'])}\n${git(dir, ['status', '--porcelain=v1', '--untracked-files=all'], { trim: false })}`
+}
+
+/** A run's transcript cost with unpriced models at the table's highest rates (D27), or 0 when none is recorded yet. */
+function ceilingCost(cfgDir) {
+  return recomputeTranscripts(cfgDir, { prices: MODEL_PRICES }).ceilingUsd ?? 0
+}
+
+/**
+ * Build the run's directories, run setup.sh and commit the scaffold. Returns false when the run
+ * ends here (`setup:`), with the outcome recorded on `run`.
+ */
+async function prepareRun({ ctx, run }) {
+  const { phase } = ctx
+  const fail = reason => {
+    run.outcomes.push({ status: 'harness_failure', reason })
+    return false
+  }
+  try {
+    run.cfgDir = createConfigDir({ base: tmpdir() })
+    run.vars.cfg = run.cfgDir
+    live.dirs.push(run.cfgDir)
+    run.workDir = createWorkDir({ base: phase.workRoot, protectedRoots: ctx.protectedRoots })
+    run.cloneDir = `${run.workDir}.arm`
+    live.dirs.push(run.workDir, run.cloneDir)
+    run.baseline = initBaseline({ snapshotDir: run.loaded.snapshotDir, workDir: run.workDir }).sha
+    if (run.arm.branch) run.branch = checkoutWorkBranch({ dir: run.workDir, branch: substitute(run.arm.branch, run.vars) })
+  } catch (error) {
+    return fail(`setup: the work directory could not be built: ${error.message}`)
+  }
+
+  const logFile = join(run.runDir, 'setup.log')
+  const setup = await waitInGroup({
+    file: '/bin/sh',
+    args: [join(run.armDir, 'setup.sh')],
+    cwd: run.workDir,
+    // The arm's own scaffold needs no token: the clean environment minus the auth variable.
+    env: gradingEnv({
+      parentEnv: ctx.env,
+      authVars: [phase.authVar],
+      runEnv: { CLAUDE_CONFIG_DIR: run.cfgDir, CHRONOMETER_ARM_DIR: run.cloneDir, ...RUN_VARIABLES }
+    }),
+    logFile,
+    wallClockMs: phase.stepWallClockMinutes * 60_000
+  })
+  run.setup = { exitCode: setup.exitCode, signal: setup.signal, timedOut: setup.timedOut, error: setup.error, log: 'setup.log' }
+  if (setup.error) return fail(`setup: setup.sh could not start: ${setup.error}`)
+  if (setup.timedOut) return fail(`setup: setup.sh still running at the ${phase.stepWallClockMinutes} minute wall-clock limit, killed`)
+  if (setup.exitCode !== 0) return fail(`setup: exit ${setup.exitCode ?? setup.signal}`)
+
+  try {
+    const claudeMd = join(run.workDir, 'CLAUDE.md')
+    const existing = existsSync(claudeMd) ? readFileSync(claudeMd, 'utf8') : ''
+    const separator = existing === '' ? '' : existing.endsWith('\n') ? '\n' : '\n\n'
+    writeFileSync(claudeMd, existing + separator + readFileSync(join(run.armDir, 'CLAUDE.append.md'), 'utf8'))
+    git(run.workDir, ['add', '-A'])
+    git(run.workDir, ['commit', '--quiet', '--allow-empty', '--no-verify', '--no-gpg-sign', '-m', `scaffold: ${run.armName}`])
+    run.gradingBase = git(run.workDir, ['rev-parse', 'HEAD'])
+    run.baseTree = new Set(git(run.workDir, ['ls-tree', '-r', '-t', '--name-only', '-z', run.gradingBase], { trim: false }).split('\0').filter(Boolean))
+  } catch (error) {
+    return fail(`setup: the scaffold commit failed: ${error.message}`)
+  }
+  return true
+}
+
+// --- one run: steps ------------------------------------------------------------------------------------
+
+/**
+ * Resolve the declared tokens a step uses (its prompt or command, and its repeatUntil) into
+ * `run.vars`. Returns null, or the `discover:` stall reason with the matched paths.
+ */
+async function resolveTokens({ run, step }) {
+  const texts = [step.kind === 'shell' ? step.command : step.prompt, step.repeatUntil?.continuePrompt, step.repeatUntil?.glob]
+  const wanted = new Set(texts.flatMap(text => templateTokens(text)).filter(token => !BUILT_IN_TOKENS.includes(token)))
+  for (const name of wanted) {
+    const spec = run.arm.discover?.[name]
+    if (!spec) return `discover: {${name}} is not declared in arm.json discover`
+    const found = await discoverToken({ name, spec, workDir: run.workDir, cfgDir: run.cfgDir, baseTree: run.baseTree })
+    if (!found.ok) return found.matches.length ? `${found.reason}: ${found.matches.join(', ')}` : found.reason
+    run.vars[name] = found.value
+  }
+  return null
+}
+
+/** Whether a repeatUntil predicate holds now. A `{cfg}/` glob is matched in the config directory. */
+function predicateMet({ run, repeatUntil, resultText }) {
+  if (typeof repeatUntil.glob !== 'string') return evaluatePredicate(repeatUntil, { resultText })
+  const glob = substitute(repeatUntil.glob.replace(/^\{cfg\}\//, '\0cfg/'), run.vars)
+  const inCfg = glob.startsWith('\0cfg/')
+  const paths = listPaths(inCfg ? run.cfgDir : run.workDir)
+  return evaluatePredicate({ ...repeatUntil, glob: inCfg ? glob.slice('\0cfg/'.length) : glob }, { resultText, paths })
+}
+
+/** One `claude -p` invocation of a step, its stream appended to the step's stream.jsonl. */
+async function invokeClaude({ ctx, run, step, stepDir, turn, prompt, sessionId, continueSession }) {
+  const turnDir = join(stepDir, `.turn-${turn}`)
+  const assertPins = !run.pinsChecked
+  const outcome = await runClaudeStep({
+    claudePath: ctx.claudePath,
+    cwd: run.workDir,
+    env: run.childEnv,
+    phase: ctx.phase,
+    step: { ...step, flags: [...loadFlags(run.arm.load, run.cloneDir), ...(Array.isArray(step.flags) ? step.flags : [])] },
+    prompt,
+    stepDir: turnDir,
+    sessionId,
+    continueSession,
+    assertPins
+  })
+  const streamFile = join(turnDir, 'stream.jsonl')
+  const text = existsSync(streamFile) ? readFileSync(streamFile, 'utf8') : ''
+  appendFileSync(join(stepDir, 'stream.jsonl'), text)
+  rmSync(turnDir, { recursive: true, force: true })
+  if (assertPins && outcome.init) run.pinsChecked = true
+  return { outcome, events: parseStream(text) }
+}
+
+/** The per-invocation record of a claude step (steps/<i>/turns.json). */
+function turnRecord({ turn, rule, outcome }) {
+  const result = outcome.result
+  const finite = value => (typeof value === 'number' && Number.isFinite(value) ? value : null)
+  return {
+    turn,
+    rule,
+    sessionId: outcome.sessionId,
+    subtype: result?.subtype ?? 'none',
+    exitCode: outcome.exitCode,
+    signal: outcome.signal ?? null,
+    timedOut: outcome.timedOut === true,
+    costUsd: finite(result?.total_cost_usd),
+    numTurns: finite(result?.num_turns),
+    durationMs: finite(result?.duration_ms),
+    durationApiMs: finite(result?.duration_api_ms),
+    permissionDenials: Array.isArray(result?.permission_denials) ? result.permission_denials.length : null,
+    stderrTail: outcome.exitCode === 0 ? null : outcome.stderrTail || null
+  }
+}
+
+/**
+ * Run one `claude` step with its continuation. Returns the outcomes it adds; any outcome other
+ * than ok ends the run's steps.
+ */
+async function runClaudeStepWithRules({ ctx, run, step, n, stepDir, prompt }) {
+  const outcomes = []
+  const turns = []
+  const before = treeState(run.workDir)
+  let sessionId = null
+  let continueSession = false
+  if (step.resume === 'last') {
+    sessionId = run.lastSessionId
+    continueSession = sessionId === null
+  } else if (step.resume === 'continue') {
+    continueSession = true
+  }
+  let repeatsDone = 0
+  let gatesDone = 0
+  let rule = null
+  let last = null
+  let nextPrompt = prompt
+  const events = []
+
+  for (let turn = 0; ; turn += 1) {
+    const { outcome, events: turnEvents } = await invokeClaude({ ctx, run, step, stepDir, turn, prompt: nextPrompt, sessionId, continueSession })
+    events.push(...turnEvents)
+    last = outcome
+    turns.push({ ...turnRecord({ turn, rule, outcome }), prompt: rule ? nextPrompt : '(the step prompt)' })
+    run.envelopeSteps.push({ kind: 'claude', resume: turn === 0 ? step.resume ?? 'none' : 'last', costUsd: turns.at(-1).costUsd })
+    if (outcome.sessionId) {
+      sessionId = outcome.sessionId
+      continueSession = false
+      run.lastSessionId = outcome.sessionId
+    }
+
+    const classified = classifyStep({ outcome, stepNumber: n })
+    if (classified.status !== 'ok') outcomes.push(classified)
+    if (outcome.pins && !outcome.pins.ok && outcome.init) outcomes.push({ status: outcome.pins.status, reason: outcome.pins.reason })
+    if (outcomes.length) break
+
+    const resultText = typeof outcome.result.result === 'string' ? outcome.result.result : ''
+    const decision = decideContinuation({
+      stepIndex: n,
+      step,
+      resultText,
+      treeChanged: treeState(run.workDir) !== before,
+      predicateMet: step.repeatUntil ? predicateMet({ run, repeatUntil: step.repeatUntil, resultText }) : undefined,
+      repeatsDone,
+      gatesDone,
+      gateLimit: ctx.phase.gateRepeatLimit
+    })
+    if (decision.action === 'next') break
+    if (decision.action === 'stalled') {
+      outcomes.push({ status: 'stalled', reason: decision.reason })
+      if (decision.reason.startsWith('gate:')) run.lastQuestion = { step: n, text: resultText }
+      break
+    }
+    rule = decision.rule
+    if (rule === 'gate') {
+      gatesDone += 1
+      run.gateQuestions.push({ step: n, text: resultText })
+    } else {
+      repeatsDone += 1
+    }
+    run.resumes.push({ step: n, rule, question: rule === 'gate' ? resultText : undefined })
+    nextPrompt = decision.prompt
+  }
+
+  if (last?.result) writeFileSync(join(stepDir, 'result.json'), JSON.stringify(last.result, null, 2) + '\n')
+  writeFileSync(join(stepDir, 'turns.json'), JSON.stringify(turns, null, 2) + '\n')
+  if (n === run.firstClaudeStep) run.firstStepEvents = events
+  run.steps.push({
+    index: n,
+    kind: 'claude',
+    resume: step.resume ?? 'none',
+    permissionMode: stepPermissionMode({ phase: ctx.phase, step }),
+    subtype: last?.result?.subtype ?? 'none',
+    exitCode: last?.exitCode ?? null,
+    sessionId: last?.sessionId ?? null,
+    invocations: turns.length,
+    gateHits: gatesDone,
+    repeats: repeatsDone,
+    costUsd: turns.at(-1)?.costUsd ?? null,
+    numTurns: turns.reduce((sum, t) => (t.numTurns === null || sum === null ? null : sum + t.numTurns), 0),
+    durationMs: turns.reduce((sum, t) => (t.durationMs === null || sum === null ? null : sum + t.durationMs), 0),
+    permissionDenials: turns.reduce((sum, t) => sum + (t.permissionDenials ?? 0), 0),
+    outcome: outcomes[0] ?? { status: 'ok', reason: null }
+  })
+  return outcomes
+}
+
+/** Run one `shell` step under the run's environment and the transcript watchdog. */
+async function runShellStepCapped({ ctx, run, n, stepDir, command }) {
+  const { phase } = ctx
+  const spentBefore = ceilingCost(run.cfgDir)
+  let spentUsd = 0
+  const outcome = await runShellStep({
+    command,
+    cwd: run.workDir,
+    env: run.childEnv,
+    wallClockMs: phase.stepWallClockMinutes * 60_000,
+    tickMs: SHELL_WATCHDOG_MS,
+    stepDir,
+    budgetExceeded: async () => {
+      spentUsd = ceilingCost(run.cfgDir) - spentBefore
+      return spentUsd >= phase.stepBudgetUsd
+    }
+  })
+  spentUsd = ceilingCost(run.cfgDir) - spentBefore
+  let classified = { status: 'ok', reason: null }
+  if (outcome.overBudget) classified = { status: 'capped', reason: `cap: shell budget at step ${n}` }
+  else if (outcome.timedOut) classified = { status: 'capped', reason: `cap: wall-clock at step ${n}` }
+  else if (outcome.spawnError) classified = { status: 'harness_failure', reason: `spawn: the shell step could not start: ${outcome.spawnError}` }
+  else if (outcome.exitCode !== 0) classified = { status: 'stalled', reason: `shell: exit ${outcome.exitCode ?? outcome.signal} at step ${n}` }
+  writeFileSync(join(stepDir, 'stderr.log'), outcome.stderrTail ?? '')
+  writeFileSync(
+    join(stepDir, 'shell.json'),
+    JSON.stringify({ command, exitCode: outcome.exitCode, signal: outcome.signal ?? null, timedOut: outcome.timedOut, overBudget: outcome.overBudget, spawnError: outcome.spawnError, transcriptCostUsd: spentUsd }, null, 2) + '\n'
+  )
+  run.steps.push({
+    index: n,
+    kind: 'shell',
+    permissionMode: phase.permissionMode,
+    subtype: 'none',
+    exitCode: outcome.exitCode,
+    signal: outcome.signal ?? null,
+    invocations: 1,
+    transcriptCostUsd: spentUsd,
+    turns: { status: 'n/a', reason: 'shell step: the turn cap does not apply' },
+    envelope: { status: 'unobserved', reason: 'shell step: no single result envelope' },
+    outcome: classified
+  })
+  return classified.status === 'ok' ? [] : [classified]
+}
+
+/** Every step in order, stopping at the first that ends the run. Returns nothing; outcomes go on `run`. */
+async function runSteps({ ctx, run }) {
+  run.childEnv = runChildEnv({ ctx, run })
+  run.stepsStartedMs = Date.now()
+  // The step whose system/init the fired check reads (0 when the arm has no claude step).
+  run.firstClaudeStep = run.arm.steps.findIndex(step => step.kind === 'claude') + 1
+  for (const [i, step] of run.arm.steps.entries()) {
+    const n = i + 1
+    const stepDir = join(run.runDir, 'steps', String(n))
+    mkdirSync(stepDir, { recursive: true })
+    let outcomes
+    try {
+      const stall = await resolveTokens({ run, step })
+      if (stall) {
+        run.outcomes.push({ status: 'stalled', reason: stall })
+        return
+      }
+      if (step.kind === 'shell') {
+        const command = String(step.command).replace(/(?<!\$)\{([A-Za-z][A-Za-z0-9]*)\}/g, (_, key) => {
+          if (!Object.hasOwn(run.vars, key)) throw new Error(`template token {${key}} has no value`)
+          return shellWord(run.vars[key])
+        })
+        outcomes = await runShellStepCapped({ ctx, run, n, stepDir, command })
+      } else {
+        outcomes = await runClaudeStepWithRules({ ctx, run, step, n, stepDir, prompt: substitute(step.prompt, run.vars) })
+      }
+    } catch (error) {
+      run.outcomes.push({ status: 'harness_failure', reason: `spawn: the driver could not run step ${n}: ${error.message}` })
+      return
+    }
+    if (outcomes.length) {
+      run.outcomes.push(...outcomes)
+      return
+    }
+  }
+}
+
+/** Run one cell up to the end of its steps. Every exit path leaves a closed-list outcome on `run`. */
+async function executeRun({ ctx, cell, stamp }) {
+  const { root } = ctx
+  const armEntry = ctx.arms[cell.arm]
+  const loaded = ctx.tasks[cell.task]
+  const run = {
+    cell,
+    stamp,
+    armName: cell.arm,
+    arm: armEntry.arm,
+    armDir: armEntry.dir,
+    recipeHash: armEntry.hash,
+    loaded,
+    startedAt: new Date().toISOString(),
+    startedMs: Date.now(),
+    runDir: allocateRunDir({ runsDir: join(root, 'runs'), stamp, task: cell.task, arm: cell.arm, rep: cell.rep }),
+    outcomes: [],
+    steps: [],
+    resumes: [],
+    gateQuestions: [],
+    lastQuestion: null,
+    envelopeSteps: [],
+    lastSessionId: null,
+    pinsChecked: false,
+    firstStepEvents: null,
+    vars: null
+  }
+  run.vars = { brief: readFileSync(join(root, 'tasks', cell.task, 'brief.md'), 'utf8').trim(), task: cell.task, cfg: null }
+  if (await prepareRun({ ctx, run })) await runSteps({ ctx, run })
+  run.endedMs = Date.now()
+  run.stepStatus = resolveStatus(run.outcomes)
+  return run
+}
+
+// --- the matrix ---------------------------------------------------------------------------------------
+
+/** Run one cell to its ledger row. Returns the run's spend for the phase ceiling. */
+async function runCell({ ctx, cell, stamp, log }) {
+  const run = await executeRun({ ctx, cell, stamp })
+  return finishRun({ ctx, run, log })
+}
+
+// --- end of run: capture --------------------------------------------------------------------------------
+
+export const END_OF_RUN_SUBJECT = 'eval: end of run'
+
+const nonEmptyLines = text => String(text ?? '').split('\n').map(line => line.trim()).filter(Boolean)
+
+/** Every commit of every ref, newest first, as `{ sha, subject }`. */
+function commitList(dir) {
+  return nonEmptyLines(git(dir, ['log', '--all', '--topo-order', '--format=%H%x09%s'])).map(line => {
+    const [sha, ...subject] = line.split('\t')
+    return { sha, subject: subject.join('\t') }
+  })
+}
+
+/** The worktree paths `git worktree list --porcelain` reports, the work directory first. */
+function worktreePaths(dir) {
+  return nonEmptyLines(git(dir, ['worktree', 'list', '--porcelain'])).filter(line => line.startsWith('worktree ')).map(line => line.slice('worktree '.length))
+}
+
+/**
+ * The end-of-run capture (spec: run-driver "End-of-run capture"), in order: the `eval: end of run`
+ * commit of a dirty tree, diff.patch, run.bundle, meta.json, the workflow evidence and the
+ * transcripts. The cleanup that follows is the caller's. A step that fails is recorded on
+ * `capture.problems`; the later steps still run where they can.
+ */
+function captureRun({ ctx, run }) {
+  const capture = { problems: [], endOfRunCommit: false, armCommits: null, meta: null, evidence: null }
+  const attempt = (what, fn) => {
+    try {
+      return fn()
+    } catch (error) {
+      capture.problems.push(`${what}: ${error.message}`)
+      return undefined
+    }
+  }
+  const dir = run.workDir
+
+  // 1. A dirty tree is committed by the driver, which records that the arm left it uncommitted.
+  attempt('end-of-run commit', () => {
+    capture.armCommits = Number(git(dir, ['rev-list', '--count', `${run.gradingBase}..HEAD`]))
+    if (git(dir, ['status', '--porcelain=v1', '--untracked-files=all']) !== '') {
+      git(dir, ['add', '-A'])
+      git(dir, ['commit', '--quiet', '--allow-empty', '--no-verify', '--no-gpg-sign', '-m', END_OF_RUN_SUBJECT])
+      capture.endOfRunCommit = true
+    }
+  })
+  const head = attempt('HEAD', () => git(dir, ['rev-parse', 'HEAD']))
+
+  // 2. The graded diff.
+  attempt('diff.patch', () => writeFileSync(join(run.runDir, 'diff.patch'), git(dir, ['diff', '--no-color', `${run.gradingBase}..HEAD`], { trim: false })))
+
+  // 3. Every ref, with the baseline commit as the only prerequisite.
+  const bundled = attempt('run.bundle', () => writeBundle({ dir, baseline: run.baseline, out: join(run.runDir, 'run.bundle') }))
+
+  // 4. meta.json, the single record of the grading base (design "Shared values").
+  if (head && bundled) {
+    attempt('meta.json', () => {
+      const meta = {
+        phase: ctx.phase.id,
+        task: run.cell.task,
+        arm: run.armName,
+        rep: run.cell.rep,
+        baseline: run.baseline,
+        gradingBase: run.gradingBase,
+        head,
+        branch: git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']),
+        commits: commitList(dir),
+        remotes: nonEmptyLines(git(dir, ['remote'])),
+        worktrees: worktreePaths(dir),
+        endOfRunCommit: capture.endOfRunCommit,
+        armCommits: capture.armCommits
+      }
+      writeFileSync(join(run.runDir, 'meta.json'), JSON.stringify(meta, null, 2) + '\n')
+      capture.meta = meta
+    })
+  } else {
+    capture.problems.push('meta.json: not written, because HEAD or run.bundle is missing; the run cannot be rebuilt or graded')
+  }
+
+  // 5. The arm's workflow evidence, before anything is deleted.
+  attempt('workflow evidence', () => {
+    const evidence = (run.arm.evidence ?? []).map(glob => glob.replaceAll('{task}', run.cell.task))
+    capture.evidence = workflowComplete({ evidence, workDir: dir, cfgDir: run.cfgDir })
+    writeFileSync(join(run.runDir, 'evidence.json'), JSON.stringify(capture.evidence, null, 2) + '\n')
+  })
+
+  // 6. Every transcript out of the config directory, and the recompute while it still exists.
+  attempt('transcripts', () => {
+    const from = join(run.cfgDir, 'projects')
+    const to = join(run.runDir, 'transcripts')
+    mkdirSync(to, { recursive: true })
+    if (existsSync(from)) cpSync(from, to, { recursive: true, filter: src => statSync(src).isDirectory() || src.endsWith('.jsonl') })
+  })
+  capture.recompute = attempt('transcript recompute', () => recomputeTranscripts(run.cfgDir, { prices: MODEL_PRICES })) ?? null
+
+  // 7. steps/<i>/stream.jsonl and result.json were written as each step ran.
+  return capture
+}
+
+/** Delete the work directory, the arm's clone and the config directory. */
+function cleanupRun(run) {
+  for (const dir of [run.workDir, run.cloneDir, run.cfgDir].filter(Boolean)) rmSync(dir, { recursive: true, force: true })
+  live.dirs = []
+}
+
+// --- after the run: audits, grading, the row -------------------------------------------------------------
+
+function jsonlFiles(dir) {
+  const out = []
+  if (!existsSync(dir)) return out
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const path = join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...jsonlFiles(path))
+    else if (entry.name.endsWith('.jsonl')) out.push(path)
+  }
+  return out
+}
+
+/** Every step's stream events, and every transcript's, from the run directory. */
+function runEvents(runDir) {
+  const read = files => files.flatMap(file => parseStream(readFileSync(file, 'utf8')))
+  const streams = read(jsonlFiles(join(runDir, 'steps')))
+  const transcripts = read(jsonlFiles(join(runDir, 'transcripts')))
+  return { streams, transcripts }
+}
+
+const TOKEN_KEYS = ['input', 'output', 'cacheRead', 'cacheCreation5m', 'cacheCreation1h']
+
+/** The run's scored cost and tokens from the transcript recompute (D27), each with its reason. */
+function costFigures({ recompute }) {
+  if (!recompute || recompute.scoredUsd === undefined) {
+    const reason = 'the transcript recompute could not run'
+    return { cost: { usd: null, status: 'unobserved', reason, perModel: {} }, tokens: { status: 'unobserved', reason } }
+  }
+  const tokens = Object.fromEntries(TOKEN_KEYS.map(key => [key, 0]))
+  for (const entry of Object.values(recompute.perModel)) for (const key of TOKEN_KEYS) tokens[key] += entry.tokens[key]
+  const perModel = Object.fromEntries(
+    Object.entries(recompute.perModel).map(([model, entry]) => [model, { usd: entry.usd, status: entry.status, ...(entry.reason ? { reason: entry.reason } : {}) }])
+  )
+  if (recompute.messages === 0) {
+    return { cost: { usd: null, status: 'unobserved', reason: recompute.reason, perModel }, tokens: { status: 'unobserved', reason: recompute.reason } }
+  }
+  const tokenFigure = { ...tokens, status: 'observed', reason: `transcript recompute over ${recompute.files} file(s), ${recompute.messages} message(s), deduplicated by message.id` }
+  if (recompute.unobserved.length) {
+    const names = recompute.unobserved.map(u => `${u.model} (${u.reason})`).join('; ')
+    return { cost: { usd: null, status: 'unobserved', reason: `not every model could be priced: ${names}`, pricedUsd: recompute.scoredUsd, perModel }, tokens: tokenFigure }
+  }
+  return { cost: { usd: recompute.scoredUsd, status: 'observed', reason: `list price (${MODEL_PRICES.id}) of the transcript recompute`, perModel }, tokens: tokenFigure }
+}
+
+/** Models the run used: the transcript recompute's, and each step's result-envelope modelUsage. */
+function modelUsageOf({ recompute, runDir, steps }) {
+  const usage = {}
+  for (const [model, entry] of Object.entries(recompute?.perModel ?? {})) usage[model] = { transcriptTokens: entry.tokens }
+  for (const step of steps) {
+    if (step.kind !== 'claude') continue
+    const file = join(runDir, 'steps', String(step.index), 'result.json')
+    if (!existsSync(file)) continue
+    const result = JSON.parse(readFileSync(file, 'utf8'))
+    for (const [model, entry] of Object.entries(result.modelUsage ?? {})) usage[model] = { ...(usage[model] ?? {}), envelope: entry }
+  }
+  return Object.keys(usage).length ? { modelUsage: usage, reason: null } : { modelUsage: null, reason: 'no transcript or result envelope named a model' }
+}
+
+/** The ledger's per-run grade fields, read from the graders' criteria. */
+function gradeFields(criteria) {
+  const byId = Object.fromEntries(criteria.map(c => [c.id, c]))
+  const hiddenCriterion = byId['hidden-fail-to-pass']
+  const hidden =
+    hiddenCriterion && typeof hiddenCriterion.total === 'number'
+      ? { passed: hiddenCriterion.passed, total: hiddenCriterion.total, pass: hiddenCriterion.status === 'pass', status: hiddenCriterion.status, reason: hiddenCriterion.detail }
+      : { status: hiddenCriterion?.status ?? 'unobserved', reason: hiddenCriterion?.detail ?? 'the hidden grader recorded nothing' }
+  const scope = byId.scope
+  const outOfScopeLines = typeof scope?.outOfScopeAdded === 'number' ? scope.outOfScopeAdded + scope.outOfScopeRemoved : null
+  const artifactBytes = typeof byId.artifacts?.bytes === 'number' ? byId.artifacts.bytes : null
+  const statics = ['duplication', 'unused-exports', 'complexity']
+    .map(id => byId[id])
+    .filter(c => c && c.status === 'pass' && typeof c.delta === 'number')
+    .map(c => ({ id: c.id, tool: c.tool, version: c.version, base: c.base, head: c.head, delta: c.delta }))
+  return { hidden, outOfScopeLines, artifactBytes, static: statics }
+}
+
+/**
+ * Everything after the steps (task 3.5): the capture and cleanup, then the fired check, leakage
+ * and autonomy, grading, the ledger row. Returns the run's spend for the ceiling check.
+ */
+async function finishRun({ ctx, run, log }) {
+  const { phase, root } = ctx
+  const cellName = `${run.cell.task}/${run.armName}/${run.cell.rep}`
+  let capture = null
+  try {
+    if (run.workDir && run.gradingBase) capture = captureRun({ ctx, run })
+  } finally {
+    cleanupRun(run)
+  }
+
+  // Proof the arm fired, from the first claude step's system/init and its first assistant turns.
+  let fired = { status: 'n/a', reason: 'no claude step ran' }
+  if (run.firstStepEvents) {
+    try {
+      fired = checkFired({ events: run.firstStepEvents, arm: run.arm, builtinSkills: ctx.builtinSkills })
+    } catch (error) {
+      fired = { status: 'harness_failure', reason: `fired: the check could not run: ${error.message}` }
+    }
+  }
+
+  // Leakage and autonomy over every tool call of every stream and transcript.
+  const { streams, transcripts } = runEvents(run.runDir)
+  const events = [...streams, ...transcripts]
+  let leakage
+  try {
+    leakage = auditLeakage({
+      events,
+      protectedRoots: ctx.protectedRoots,
+      workDir: run.workDir ?? run.runDir,
+      cloneDir: run.cloneDir,
+      cfgDir: run.cfgDir,
+      commits: capture?.meta ? capture.meta.commits.map(c => c.sha) : undefined
+    })
+  } catch (error) {
+    leakage = { status: 'contaminated', reason: `leakage: the audit could not run, so the run is not vouched for: ${error.message}`, calls: [], outside_reads: [] }
+  }
+  const autonomy = capture?.meta
+    ? auditAutonomy({ meta: capture.meta, events, workDir: run.workDir })
+    : { id: 'autonomy', status: 'unobserved', met: false, detail: 'meta.json was not written' }
+  writeFileSync(join(run.runDir, 'audit.json'), JSON.stringify({ fired, leakage, autonomy }, null, 2) + '\n')
+
+  const outcomes = [...run.outcomes]
+  if (fired.status === 'harness_failure') outcomes.push({ status: fired.status, reason: fired.reason })
+  if (leakage.status === 'contaminated') outcomes.push({ status: leakage.status, reason: leakage.reason })
+  const { status, reason } = resolveStatus(outcomes)
+
+  // Grading: every run with a stored capture is graded, a capped or stalled one included.
+  let criteria = []
+  let grading
+  if (capture?.meta) {
+    try {
+      const graded = gradeStoredRun({ root, runDir: run.runDir, task: run.cell.task, workRoot: phase.workRoot, loaded: run.loaded, parentEnv: ctx.env })
+      criteria = graded.criteria
+      grading = { status: 'graded', reason: null, tally: graded.tally }
+    } catch (error) {
+      grading = { status: 'unobserved', reason: `the run could not be graded: ${error.message}` }
+    }
+  } else {
+    grading = { status: 'unobserved', reason: run.gradingBase ? 'the capture did not write meta.json' : 'the run ended before its scaffold commit, so it has no grading base' }
+  }
+
+  // Cost: the transcript recompute is scored; the envelope figure is the cross-check (D27).
+  const recompute = capture?.recompute ?? null
+  const { cost, tokens } = costFigures({ recompute })
+  const envelope = envelopeFigure(run.envelopeSteps)
+  const costGap = reconcileCost({ recomputeUsd: cost.usd, envelopeUsd: envelope.usd })
+  let ceilingSpendUsd = recompute?.ceilingUsd ?? null
+  let ceilingSpendReason = 'transcript recompute, unpriced models at the price table’s highest rates'
+  if (ceilingSpendUsd === null) {
+    ceilingSpendUsd = envelope.usd ?? 0
+    ceilingSpendReason = envelope.usd === null ? 'no transcript and no envelope cost was recorded' : 'no transcripts were found, so the envelope figure stands in'
+  }
+  const { modelUsage, reason: modelUsageReason } = modelUsageOf({ recompute, runDir: run.runDir, steps: run.steps })
+  const tally = tallyStream(streams)
+  const lastClaude = [...run.steps].reverse().find(step => step.kind === 'claude')
+  const lastResultFile = lastClaude ? join(run.runDir, 'steps', String(lastClaude.index), 'result.json') : null
+  const finalResult = lastResultFile && existsSync(lastResultFile) ? JSON.parse(readFileSync(lastResultFile, 'utf8')).result ?? null : null
+
+  const criteriaMap = Object.fromEntries(criteria.map(c => [c.id, c.status]))
+  if (capture?.evidence) criteriaMap['workflow-complete'] = capture.evidence.status
+  criteriaMap.autonomy = autonomy.status
+  const stepsRan = run.steps.length > 0
+
+  const row = {
+    schema: 'chronometer.run/1',
+    phase: phase.id,
+    task: run.cell.task,
+    arm: run.armName,
+    rep: run.cell.rep,
+    runId: `${run.cell.task}-${run.armName}-${run.cell.rep}`,
+    stamp: run.stamp,
+    runDir: relative(root, run.runDir),
+    status,
+    reason,
+    recipeHash: run.recipeHash,
+    model: phase.model,
+    cli: phase.cli,
+    permissionMode: phase.permissionMode,
+    baseline: run.baseline ?? null,
+    gradingBase: run.gradingBase ?? null,
+    head: capture?.meta?.head ?? null,
+    branch: capture?.meta?.branch ?? null,
+    startedAt: run.startedAt,
+    wallMs: stepsRan ? run.endedMs - run.stepsStartedMs : null,
+    wall: stepsRan
+      ? { status: 'observed', reason: 'driver clock from the first step spawn to the end of the last step' }
+      : { status: 'unobserved', reason: 'no step ran' },
+    setup: run.setup ?? null,
+    steps: run.steps,
+    gateHits: run.resumes.filter(r => r.rule === 'gate').length,
+    repeats: run.resumes.filter(r => r.rule === 'repeat').length,
+    gateQuestions: run.gateQuestions,
+    lastQuestion: run.lastQuestion,
+    finalResult,
+    cost,
+    tokens,
+    envelope,
+    costGap,
+    ceilingSpendUsd,
+    ceilingSpendReason,
+    modelUsage,
+    modelUsageReason,
+    toolCalls: tally.tools,
+    subagents: tally.subagents,
+    permissionDenials: run.steps.reduce((sum, step) => sum + (step.permissionDenials ?? 0), 0),
+    permissionDeniedEvents: tally.permissionDenied,
+    apiRetries: tally.apiRetry,
+    fired,
+    leakage: { status: leakage.status, reason: leakage.reason, calls: leakage.calls, gitCheck: leakage.gitCheck ?? null },
+    outside_reads: leakage.outside_reads,
+    endOfRunCommit: capture?.endOfRunCommit ?? null,
+    armCommits: capture?.armCommits ?? null,
+    capture: capture ? { problems: capture.problems } : { problems: ['nothing was captured: the run ended before its scaffold commit'] },
+    grading,
+    criteria: criteriaMap,
+    ...gradeFields(criteria)
+  }
+  appendRow(ctx.ledgerFile, row)
+  log(`${cellName}: ${status}${reason ? ` (${reason})` : ''}; ${cost.usd === null ? 'cost unobserved' : `$${cost.usd.toFixed(2)}`}`)
+  return { spendUsd: ceilingSpendUsd }
+}
+
+/** results/<phase>.partial.json when the ceiling stopped the phase; removed once every cell has a row. */
+function recordPartial({ ctx, matrix }) {
+  const file = join(dirname(ctx.ledgerFile), `${ctx.phase.id}.partial.json`)
+  const completed = readRows(ctx.ledgerFile).filter(row => row.phase === ctx.phase.id).length
+  if (matrix.partial) {
+    const marker = { phase: ctx.phase.id, completed, planned: ctx.cells.length, spentUsd: matrix.spentUsd, ceilingUsd: ctx.phase.ceilingUsd, at: new Date().toISOString() }
+    writeFileSync(file, JSON.stringify(marker, null, 2) + '\n')
+  } else if (completed >= ctx.cells.length) {
+    rmSync(file, { force: true })
+  }
+}
+
+/** Run the command line. Returns the exit code; never calls process.exit. */
+export async function main(argv, { env = process.env, log = console.log } = {}) {
+  const root = harnessRoot(env)
+  let context
+  try {
+    context = await preflight({ root, phasePath: phasePathOf(root, argv[0]), env, log })
+  } catch (error) {
+    log(error.message)
+    return 1
+  }
+  const { phase } = context
+  if (context.pending.length === 0) {
+    log(`phase ${phase.id}: every cell has a row; nothing to run`)
+    return 0
+  }
+  installInterruptHandlers(log)
+  const ctx = { ...context, protectedRoots: runProtectedRoots({ root, env }) }
+  const stamp = runStamp()
+  const matrix = await executeMatrix({
+    cells: context.pending,
+    ceilingUsd: phase.ceilingUsd,
+    spentUsd: context.spentUsd,
+    runCell: cell => runCell({ ctx, cell, stamp, log })
+  })
+  recordPartial({ ctx, matrix })
+  log(`phase ${phase.id}: ${matrix.header}; $${matrix.spentUsd.toFixed(2)} of the $${phase.ceilingUsd} ceiling spent`)
+  return 0
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).then(
+    code => {
+      process.exitCode = code
+    },
+    error => {
+      console.error(error.stack ?? error.message)
+      process.exitCode = 1
+    }
+  )
+}

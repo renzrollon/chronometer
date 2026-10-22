@@ -44,7 +44,7 @@ In its own checkout, the grader SHALL copy the task's materialized hidden test f
 - **THEN** hidden fail-to-pass still runs `node --test` on the hidden files, and integrity fails
 
 ### Requirement: Pass-to-pass
-In its own checkout, the grader SHALL run `node --test` on every baseline test file the task does not replace, using the file's snapshot content, against the run tree. It SHALL record each failing test.
+In its own checkout, the grader SHALL run `node --test` on every baseline test file the task does not replace, using the file's snapshot content, against the run tree. It SHALL record each failing test. When the task replaces every baseline test file, it SHALL record `n/a` with that reason.
 
 #### Scenario: Regression in an untouched area
 - **WHEN** an arm on T3 breaks a `receipt` test

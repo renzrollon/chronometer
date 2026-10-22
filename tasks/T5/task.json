@@ -1,0 +1,21 @@
+{
+  "task": "T5",
+  "snapshot": "baseline",
+  "commit": "4a65c70c8b8b270054231ea966c5c71b0c6db768",
+  "hidden": [
+    "test/inventory.test.mjs"
+  ],
+  "oracle": [
+    "src/inventory.mjs",
+    "src/routes/inventory.mjs",
+    "src/stock/crossings.mjs",
+    "src/stock/sheet.mjs"
+  ],
+  "sha256": {
+    "src/inventory.mjs": "2e6401beb18cb9c2f2fc7081bcb0a34951ae3ea5fe2395d3c237f03d87b540c0",
+    "src/routes/inventory.mjs": "cd0a5e174590f1c42ad406fa3e2d4e636d9b863d774f488241c5dd34e7b65eb8",
+    "src/stock/crossings.mjs": "f98a5711cd42c6c4c0be8739ccf62715241a06dec521aea4030a585b62282f16",
+    "src/stock/sheet.mjs": "3df7cc09c4536f0f06b00dc825819d7468bec14a020c6510d2bfcd1d9b1717df",
+    "test/inventory.test.mjs": "84f7a98de43b4202b793bc1cffa59e232aedf0396c06c4b5868ee41274b211b7"
+  }
+}

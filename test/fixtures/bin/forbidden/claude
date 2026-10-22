@@ -1,0 +1,9 @@
+#!/usr/bin/env node
+// A `claude` that must never run. The regrade test puts it first on PATH:
+// regrading is graders-only, so any invocation leaves a marker the test fails on.
+import { appendFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+if (process.env.HOME) appendFileSync(join(process.env.HOME, 'forbidden-claude-called'), `${process.argv.slice(2).join(' ')}\n`)
+console.error('forbidden stub claude: regrading must not spawn claude')
+process.exit(99)

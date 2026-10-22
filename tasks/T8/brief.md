@@ -1,0 +1,13 @@
+# Stamp cards for the regulars, and a weekday happy hour
+
+I run Bramble Roasters. Two things for the opening, and they touch the same bit of the till, so they are one job.
+
+**Stamp cards.** I promised the regulars digital stamp cards. A card is the code BR- followed by exactly four digits (BR-0042), taken exactly as typed: no trimming, no changing case. Anything else is a mistake and is refused as a bad request wherever a card code is used. The till keeps a balance for each card, starting at nothing. A customer earns one stamp for every drink they buy, counting each unit (two flat whites are two stamps), and nothing for beans or food. At ten stamps a reward is due: the cheapest drink on the order is free, one unit of it, priced at what that unit actually cost on the order. If the order has more than one drink line, the cheapest unit wins, and the first line wins a tie. The free drink shows on the receipt and in the totals as its own negative line named "Loyalty reward", with VAT worked out the same way as a normal line (rounded half-up on the amount, then made negative). A reward on an order with no drink in it gives nothing. Spending a reward takes ten stamps off the card, and giving it back (when an order is cancelled) puts ten back. The free drink itself earns no stamp. A regular can ask the till for their card and get back the code, their stamp count, and whether a reward is due, and a card that has never been used simply has nothing. The receipt for an order with a card shows a stamp row: ten stars, one filled for each stamp held, then the balance out of ten. Past ten the ten stars stay full and the real count is printed.
+
+**Weekday happy hour.** To fill the window's quiet afternoons, from 14:00 up to but not including 16:00, Monday to Friday, Bristol time, the batch filter is half price. It must follow Bristol clock changes (the clocks go back on 25 October), so working in UTC is wrong for half the year. Which prices apply is decided by when the order was placed, not later. The discount is its own negative line on the order named "Happy hour", with the number of filters as its quantity and 145 pence off each, and it is included in the totals and printed on the receipt like any other line. VAT on it follows the same rule as the reward. Outside the window, or with no filter on the order, nothing changes.
+
+The happy hour must not stack with a loyalty reward: if an order carries a loyalty reward, it gets no happy-hour discount at all and its filters are charged at menu price. Everything priced today must price exactly as before when neither is asked for.
+
+Everything stays in memory, like the rest of the till.
+
+tests required, node:test, no sleeping, no ports

@@ -1,0 +1,7 @@
+src/inventory.mjs
+src/stock/**
+src/routes/inventory.mjs
+src/router.mjs
+test/**
+README.md
+CHANGELOG.md

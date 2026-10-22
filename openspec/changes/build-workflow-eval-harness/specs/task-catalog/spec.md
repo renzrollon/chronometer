@@ -70,8 +70,12 @@ The harness SHALL also build a synthetic run for each task, in three steps:
 2. add one commit, `feat: <task> oracle`, holding the oracle files and hidden tests;
 3. capture it like a real run, with `diff.patch`, `run.bundle` and `meta.json`.
 
-Grading that run SHALL pass hidden fail-to-pass, pass-to-pass, integrity, scope and the commit-subject check. The driver SHALL refuse a phase that includes a task whose oracle grade fails, naming the failing criteria.
+Grading that run SHALL pass hidden fail-to-pass, pass-to-pass, integrity, scope and the commit-subject check. Pass-to-pass MAY instead be `n/a` when the task's hidden tests replace every baseline test file, as T10's do; no other required criterion may be `n/a`. The driver SHALL refuse a phase that includes a task whose oracle grade fails, naming the failing criteria.
 
 #### Scenario: A wrong allowed glob is caught before any paid run
 - **WHEN** T4's `allowed.txt` omits `src/board/**`
 - **THEN** T4's oracle grade fails scope and lists the `src/board/` files, and the driver refuses any phase that includes T4
+
+#### Scenario: A task that replaces every baseline test file
+- **WHEN** T10's hidden set holds every baseline test file, so pass-to-pass has nothing left to run and records `n/a`
+- **THEN** T10's oracle grade still passes, with hidden fail-to-pass running every one of those files

@@ -1,0 +1,21 @@
+{
+  "name": "plan-mode",
+  "source": null,
+  "load": { "method": "none" },
+  "expectedPlugins": [],
+  "expectedSkills": [],
+  "bootstrapMarker": null,
+  "discover": {
+    "planFile": { "glob": "{cfg}/plans/*.md" }
+  },
+  "evidence": ["{cfg}/plans/*.md"],
+  "steps": [
+    { "kind": "claude", "prompt": "{brief}", "flags": [], "resume": "none", "permissionMode": "plan" },
+    {
+      "kind": "claude",
+      "prompt": "The plan at {planFile} is approved. Implement it now.",
+      "flags": [],
+      "resume": "last"
+    }
+  ]
+}
