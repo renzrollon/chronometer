@@ -1,0 +1,194 @@
+## Purpose
+
+Runs the arms × tasks × repetitions matrix one run at a time under explicit money and time caps and one fixed continuation policy. It records each run as an append-only ledger row that can be resumed after an interruption and regraded without new model calls.
+
+## ADDED Requirements
+
+### Requirement: Phase configuration with explicit caps
+A phase config SHALL name its id, arms, tasks, repetitions, session model, CLI version, permission mode, auth variable, work root, phase ceiling in USD, per-step budget in USD, per-step turn cap, per-step wall-clock limit in minutes, and gate repeat limit. The driver SHALL refuse to start a phase while any money, turn or wall-clock cap is null, zero or negative. It SHALL also refuse when no `claude` is on the child `PATH`, or when `claude --version` differs from the phase's CLI pin, naming the path or both versions.
+
+#### Scenario: Shipped phase configs refuse until caps are set
+- **WHEN** the operator runs a shipped phase config without editing it
+- **THEN** the driver exits non-zero and lists every cap that is still null
+
+#### Scenario: Missing CLI refuses the phase
+- **WHEN** no `claude` executable is on the child `PATH`
+- **THEN** the driver exits non-zero before the first run, names the `PATH` it searched, and writes no ledger row
+
+#### Scenario: Step caps reach the CLI
+- **WHEN** a `claude` step runs under a phase with a per-step budget of 5 and a turn cap of 200
+- **THEN** that `claude -p` invocation carries `--max-budget-usd 5 --max-turns 200`
+
+### Requirement: Interleaved order, concurrency one
+The driver SHALL run the matrix task by task. Within each task it SHALL cycle through every arm once per repetition round, rotating which arm goes first in each round. It SHALL never run two runs at the same time.
+
+#### Scenario: Order for two tasks, three arms, two repetitions
+- **WHEN** the matrix is T1, T3 × A, B, C × 2
+- **THEN** the run order is T1: A B C, B C A; then T3: A B C, B C A
+
+### Requirement: Phase ceiling
+Before each run, the driver SHALL compare the phase's spend so far with the ceiling. A run's spend SHALL be its transcript recompute (see `process-capture`), with any model missing from the price table charged at the table's highest rates. When the sum has reached the ceiling, the driver SHALL stop, mark the phase `partial`, and start no further runs.
+
+#### Scenario: Ceiling reached mid-phase
+- **WHEN** completed runs total $398 against a $400 ceiling and the next run would start
+- **THEN** the driver starts it. When the sum then reaches or passes $400, the driver stops before the following run and marks the phase `partial`.
+
+#### Scenario: Unpriced model counts at the highest rate
+- **WHEN** a run's transcripts name a model absent from the price table
+- **THEN** that model's tokens count toward the ceiling at the table's highest per-token rates, while the run's scored cost for that model stays `unobserved`
+
+### Requirement: Template substitution and path discovery
+The driver SHALL substitute `{brief}`, `{task}` and `{cfg}` from the run in every step's prompt and command. An arm MAY declare more tokens in `arm.json` `discover`. Each declared token is a glob rooted at the work tree, or at the run's config directory when the glob starts with `{cfg}/`, and is optionally marked to substitute the match's last path segment instead of its path. Before a step that uses a declared token, the driver SHALL match its glob against two sets: for work-tree globs, files and directories absent from the grading-base tree; for config globs, paths in the config directory. Exactly one match SHALL be substituted. Zero or several matches SHALL end the run `stalled` with reason `discover: {<token>} matched <n>` and the matched paths, skip the remaining steps, and still grade the tree. A template that uses an undeclared token SHALL fail catalog validation.
+
+#### Scenario: The new change directory names the Interlock shell step
+- **WHEN** the interlock arm's first step created `openspec/changes/add-sold-out/`, and the shell step's command is `interlock-run {change} --host claude` with `{change}` declared as the last segment of `openspec/changes/*`
+- **THEN** the driver runs `interlock-run add-sold-out --host claude`
+
+#### Scenario: No plan file stalls the run
+- **WHEN** the plan-mode arm's second step names `{planFile}` and nothing under `{cfg}/plans/` matches
+- **THEN** the run is `stalled` with reason `discover: {planFile} matched 0`, the second step never spawns, and the graders run on the tree
+
+#### Scenario: Two candidates stall the run
+- **WHEN** two new directories under `openspec/changes/` match `{change}`
+- **THEN** the run is `stalled` and the reason lists both paths
+
+### Requirement: Step continuation
+After each `claude` step that ends with `subtype: success`, the driver SHALL apply exactly one of two rules. Which rule applies depends on whether the step declares `repeatUntil`.
+
+- **Repeat rule (the step declares `repeatUntil`).** The predicate is a path glob or a pattern on the result text. While it is unmet, the driver SHALL resume the same session with the step's own `continuePrompt`, up to the step's `max` repeats. It resumes whether or not the tree changed and whether or not the result asks a question. Every resume SHALL count as one repeat. If the predicate is still unmet after `max` repeats, the run SHALL end `stalled` with reason `repeat: <predicate> unmet after <max>`.
+- **Gate rule (no `repeatUntil`).** The driver SHALL resume the session with the shared answer when both of these hold:
+  - the working tree and HEAD are unchanged since the step began;
+  - the result asks a question, meaning its last paragraph (the text after the final blank line, trailing whitespace removed) contains `?`.
+
+  The shared answer is: "No human is available. Take your own recommended answer, record it, and continue." The driver SHALL do this at most the phase's gate repeat limit times per step, then end the run `stalled` with reason `gate: limit <K> at step <n>`. Every resume SHALL count as one gate hit.
+
+#### Scenario: Question with no code is answered
+- **WHEN** a step without `repeatUntil` ends with `subtype: success`, no file changed, and a last paragraph that asks a question
+- **THEN** the driver resumes that session with the shared answer and increments the run's gate-hit count
+
+#### Scenario: A question in an earlier paragraph is not a gate
+- **WHEN** a step without `repeatUntil` leaves the tree unchanged, and its result has a `?` only before the final blank line
+- **THEN** the driver does not resume, and the next step runs
+
+#### Scenario: Working steps are not interrupted by the gate rule
+- **WHEN** a step without `repeatUntil` changed files and ends with a question
+- **THEN** the driver does not resume, and the next step runs
+
+#### Scenario: The repeat rule runs whatever the turn did
+- **WHEN** a step declares `repeatUntil` glob `docs/superpowers/plans/*` with max 3, and ends having written files, with no `?` in its result and no file matching the glob
+- **THEN** the driver resumes with the step's `continuePrompt` and counts a repeat, not a gate hit
+
+#### Scenario: Gate limit stalls the run
+- **WHEN** a step has been resumed the gate limit number of times and still ends with a question and no change
+- **THEN** the run is recorded as `stalled` with the gate-hit count and the last question, and grading still runs on whatever the tree holds
+
+#### Scenario: Repeat limit stalls the run
+- **WHEN** a step's predicate is still unmet after its `max` repeats
+- **THEN** the run is recorded as `stalled` with reason `repeat: <predicate> unmet after <max>`, and grading still runs
+
+### Requirement: Cap outcomes are reported as capped
+A run SHALL end `capped` when any of these happens:
+- a step's result `subtype` is `error_max_turns` or `error_max_budget_usd`;
+- a step reaches the per-step wall-clock limit;
+- a shell step reaches its budget.
+
+On a wall-clock or shell-budget cap, the driver SHALL kill the step's whole process group. The reason SHALL be `cap: <cause> at step <n>`. A capped run SHALL be written to the ledger and graded, even when the tree is still at the grading base. It SHALL be reported separately, never as a score of zero.
+
+#### Scenario: Budget cap
+- **WHEN** a step returns `error_max_budget_usd`
+- **THEN** the run row has status `capped`, reason `cap: error_max_budget_usd at step <n>`, and the graders still run on the tree
+
+#### Scenario: Cap before the first edit is still a row
+- **WHEN** the first step returns `error_max_turns` before any file changed
+- **THEN** the ledger holds a `capped` row for that cell, and a resumed phase skips the cell
+
+#### Scenario: A hung step is killed
+- **WHEN** a step is still running at the per-step wall-clock limit
+- **THEN** the driver kills its process group and records `capped` with reason `cap: wall-clock at step <n>`
+
+### Requirement: Shell steps are capped by their transcripts
+A `shell` step SHALL receive the run's clean environment and config directory. While it runs, the driver SHALL recompute, at least every 15 seconds, the cost of the transcripts written to the config directory since the step began, charging unpriced models at the price table's highest rates. When that cost reaches the per-step budget, the driver SHALL kill the step's process group and end the run `capped`. The turn cap SHALL NOT apply to a shell step; its turn criterion is `n/a` with that reason. A non-zero exit SHALL end the run `stalled` with reason `shell: exit <code> at step <n>`.
+
+#### Scenario: interlock-run is stopped at the step budget
+- **WHEN** the interlock arm's shell step has spent the per-step budget, according to its transcripts
+- **THEN** the driver kills `interlock-run` and its children, and the run is `capped` with reason `cap: shell budget at step <n>`
+
+#### Scenario: Shell failure is named
+- **WHEN** a shell step exits with code 2
+- **THEN** the run is `stalled` with reason `shell: exit 2 at step <n>`, and the graders run on the tree
+
+### Requirement: Run outcomes
+Every run the driver starts SHALL end with exactly one status and a reason. The reason's prefix SHALL come from that status's closed list. When more than one status applies, the run SHALL take the first that applies, in this order: `contaminated`, `harness_failure`, `capped`, `stalled`, `ok`. Only `ok` runs are scored.
+
+| Status | Reason prefixes | Scored |
+|---|---|---|
+| `ok` | none | yes |
+| `capped` | `cap` | no |
+| `stalled` | `gate`, `repeat`, `discover`, `shell` | no |
+| `harness_failure` | `spawn`, `setup`, `subtype`, `pin`, `fired`, `permission` | no |
+| `contaminated` | `leakage` | no |
+
+The `harness_failure` prefixes mean:
+- `spawn`: `claude` failed to start, or exited before its first stream event or without a `result` event;
+- `setup`: `setup.sh` or the scaffold commit exited non-zero;
+- `subtype`: a result subtype other than `success` and the two cap subtypes;
+- `pin`: a model or CLI mismatch;
+- `fired`: the proof that the arm fired failed;
+- `permission`: a step that ran under `bypassPermissions` reported non-zero `permission_denials`.
+
+For every step, the row SHALL record the raw result subtype (or `none`), the exit code, and the permission mode the step ran under.
+
+#### Scenario: Setup failure is a named harness failure
+- **WHEN** an arm's `setup.sh` exits with code 1
+- **THEN** no step spawns, and the row is `harness_failure` with reason `setup: exit 1`
+
+#### Scenario: Denials under bypass exclude the run
+- **WHEN** a step that ran under `bypassPermissions` reports two `permission_denials`
+- **THEN** the run is `harness_failure` with reason `permission: 2 denials at step <n>`, and it stays out of scored aggregates
+
+#### Scenario: Unknown subtype is not guessed
+- **WHEN** a step's result `subtype` is a value the driver does not know
+- **THEN** the run is `harness_failure` with reason `subtype: <raw value> at step <n>`
+
+### Requirement: End-of-run capture
+When a run's steps finish, the driver SHALL do the following, in order:
+1. if the tree is dirty, commit it as `eval: end of run` and record that the arm did not commit;
+2. write `git diff <scaffold>..HEAD` to `diff.patch`;
+3. write `run.bundle`, holding every ref, with the `baseline` commit as its only prerequisite;
+4. write `meta.json` with:
+   - the baseline SHA, the grading base and HEAD;
+   - every commit's SHA and subject from `git log --all`;
+   - the `git remote` and `git worktree list` output;
+5. evaluate the arm's workflow evidence (see `process-capture`);
+6. copy every transcript out of the run's config directory;
+7. keep `stream.jsonl` and `result.json` for each step;
+8. delete the work directory and the config directory.
+
+#### Scenario: Run directory survives cleanup
+- **WHEN** a run finishes
+- **THEN** `runs/<stamp>/<task>/<arm>/<n>/` holds `diff.patch`, `run.bundle`, `steps/<i>/stream.jsonl`, `steps/<i>/result.json`, `transcripts/` and `meta.json`. It holds no kettle content beyond what the diff and the bundle carry after the `baseline` commit.
+
+#### Scenario: A stored run can be checked out again
+- **WHEN** a grader rebuilds a stored run
+- **THEN** it does the following:
+  - rebuilds the `baseline` commit from the task's snapshot;
+  - refuses, naming both SHAs, if that commit differs from the one in `meta.json`;
+  - fetches `run.bundle` into it;
+  - checks out the recorded HEAD.
+
+### Requirement: Run ledger
+The driver SHALL append one JSON row to `results/runs.jsonl` for every run it starts, with:
+- phase, task, arm and repetition;
+- status and reason (see Run outcomes);
+- recipe hashes and grading base;
+- every captured value, each paired with its reason.
+
+A run cut short by the driver's own exit has no row. On resume, that cell SHALL run again in a new run directory.
+
+#### Scenario: Resume after interruption
+- **WHEN** the driver is restarted on a phase whose ledger already holds rows for some cells
+- **THEN** it skips every cell that already has a row, whatever that row's status, and continues with the first cell that has none
+
+#### Scenario: Regrade needs no model call
+- **WHEN** the operator regrades a stored phase
+- **THEN** the graders rerun from each stored run's bundle, `meta.json` and run directory, and no `claude` process is spawned
