@@ -95,7 +95,7 @@ export function outcomeFields(run) {
 
 /** pass, or fail with the reason, from a test run whose outcomes have been read. */
 export function verdict(run, fields) {
-  if (run.error) return { status: STATUS.FAIL, why: `the test command failed to start: ${run.error}` }
+  if (run.error) return { status: STATUS.FAIL, why: `the test command did not complete: ${run.error}` }
   if (fields.total === 0) {
     return { status: STATUS.FAIL, why: `no test outcome was reported (exit ${run.exitCode})` }
   }

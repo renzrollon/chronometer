@@ -126,6 +126,8 @@ const ARMS = {
   'fx-spawn': { steps: [claudeStep('die-early')] },
   'fx-subtype': { steps: [claudeStep('weird-subtype')] },
   'fx-deny': { steps: [claudeStep('deny')] },
+  'fx-api-error': { steps: [claudeStep('api-error')] },
+  'fx-usage-limit': { steps: [claudeStep('usage-limit')] },
 }
 
 function writeTree(base, files) {
@@ -154,7 +156,7 @@ function writeArm(root, name, spec) {
   // The setup file lands in the scaffold commit, so it must stay out of diff.patch.
   const setup = spec.setupExit
     ? `#!/bin/sh\necho "fixture setup failing on purpose" >&2\nexit ${spec.setupExit}\n`
-    : `#!/bin/sh\nset -e\necho "arm=${name} branch=$(git rev-parse --abbrev-ref HEAD)" > fixture-setup.txt\n`
+    : `#!/bin/sh\nset -e\n[ -n "${'$'}{CHRONOMETER_TASK:-}" ] || { echo "CHRONOMETER_TASK is not set" >&2; exit 7; }\necho "arm=${name} task=${'$'}CHRONOMETER_TASK branch=$(git rev-parse --abbrev-ref HEAD)" > fixture-setup.txt\n`
   writeFileSync(join(dir, 'setup.sh'), setup, { mode: 0o755 })
   writeFileSync(join(dir, 'CLAUDE.append.md'), `${AUTONOMY}\n<!-- arm-specific -->\nFixture arm ${name}.\n`)
 }
@@ -443,6 +445,7 @@ describe('driver end to end', { timeout: 600_000 }, () => {
         assert.equal(call.headSubject, `scaffold: ${arm}`, `${arm}: step 1 starts on the scaffold commit`)
         assert.equal(call.porcelain, '', `${arm}: the scaffold commit leaves the tree clean`)
         assert.ok(call.tracked.includes('fixture-setup.txt'), `${arm}: setup file is in the scaffold commit`)
+        assert.equal(call.setupTask, 'T1', `${arm}: setup.sh received CHRONOMETER_TASK`)
         assert.ok(call.claudeMdHasAutonomy, `${arm}: CLAUDE.append.md was appended to CLAUDE.md`)
 
         const patch = readFileSync(join(runDirOf(env, 'T1', arm), 'diff.patch'), 'utf8')
@@ -620,7 +623,7 @@ describe('driver end to end', { timeout: 600_000 }, () => {
 
   describe('harness failures', () => {
     const PHASE = 'e2e-harness'
-    const ARM_NAMES = ['fx-bad-setup', 'fx-spawn', 'fx-subtype', 'fx-deny']
+    const ARM_NAMES = ['fx-bad-setup', 'fx-spawn', 'fx-subtype', 'fx-deny', 'fx-api-error']
     before(() => {
       runPhase(env, writePhase(env, PHASE, ARM_NAMES))
     }, { timeout: 300_000 })
@@ -654,6 +657,32 @@ describe('driver end to end', { timeout: 600_000 }, () => {
       const row = rowOf(env, PHASE, 'fx-deny')
       assert.equal(row.status, 'harness_failure')
       assert.match(row.reason, /^permission: 2 denials at step \d+$/)
+    })
+
+    test('a success result that carries is_error is "subtype", never a scored ok row', () => {
+      const row = rowOf(env, PHASE, 'fx-api-error')
+      assert.equal(row.status, 'harness_failure')
+      assert.match(row.reason, /^subtype: success with is_error at step \d+ \(api_error_status 401\)$/)
+      assert.equal(row.steps[0].subtype, 'success')
+    })
+  })
+
+  describe('a usage limit', () => {
+    const PHASE = 'e2e-usage-limit'
+
+    test('stops the phase with exit 75 and no row, and the cell runs again on resume', () => {
+      const phasePath = writePhase(env, PHASE, ['fx-usage-limit'])
+      const first = node(env, RUN, [phasePath])
+      assert.equal(first.status, 75, `stdout: ${first.stdout?.slice(-1500)}\nstderr: ${first.stderr?.slice(-1500)}`)
+      assert.match(first.stdout, /usage limit at T1\/fx-usage-limit\/1 step 1: Claude AI usage limit reached/)
+      assert.equal(ledger(env).filter(r => r.phase === PHASE).length, 0, 'no ledger row')
+      const callsAfterFirst = callsOf(env, 'fx-usage-limit').length
+      assert.ok(callsAfterFirst >= 1)
+
+      const second = node(env, RUN, [phasePath])
+      assert.equal(second.status, 75)
+      assert.ok(callsOf(env, 'fx-usage-limit').length > callsAfterFirst, 'the cell was spawned again, not skipped')
+      assert.equal(ledger(env).filter(r => r.phase === PHASE).length, 0)
     })
   })
 })

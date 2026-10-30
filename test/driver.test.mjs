@@ -610,6 +610,34 @@ test('RUN_STATUS is the one status vocabulary: statuses, reason prefixes, scored
   assert.deepEqual(RUN_STATUS.precedence, ['contaminated', 'harness_failure', 'capped', 'stalled', 'ok'])
 })
 
+test('classifyStep: a success result that carries is_error is a subtype harness failure, with the api status when given', async () => {
+  const { classifyStep } = await load('../lib/claude-p.mjs')
+  const base = { init: { model: 'claude-opus-5-5' }, permissionMode: 'bypassPermissions', exitCode: 0 }
+  const ok = classifyStep({ outcome: { ...base, result: { subtype: 'success', is_error: false, permission_denials: [] } }, stepNumber: 1 })
+  assert.deepEqual(ok, { status: 'ok', reason: null })
+  const bare = classifyStep({ outcome: { ...base, result: { subtype: 'success', is_error: true, result: 'Invalid API key' } }, stepNumber: 2 })
+  assert.deepEqual(bare, { status: 'harness_failure', reason: 'subtype: success with is_error at step 2' })
+  const withStatus = classifyStep({
+    outcome: { ...base, result: { subtype: 'success', is_error: true, api_error_status: 401, result: 'Invalid API key' } },
+    stepNumber: 3
+  })
+  assert.deepEqual(withStatus, { status: 'harness_failure', reason: 'subtype: success with is_error at step 3 (api_error_status 401)' })
+  // a cap subtype still wins over is_error, which the CLI sets on every error subtype
+  const capped = classifyStep({ outcome: { ...base, result: { subtype: 'error_max_turns', is_error: true } }, stepNumber: 4 })
+  assert.equal(capped.status, 'capped')
+})
+
+test('isUsageLimit: a 429 or the limit wording on an is_error result, nothing else', async () => {
+  const { isUsageLimit } = await load('../lib/claude-p.mjs')
+  assert.equal(isUsageLimit({ subtype: 'success', is_error: true, api_error_status: 429, result: '' }), true)
+  assert.equal(isUsageLimit({ subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1767225600' }), true)
+  assert.equal(isUsageLimit({ subtype: 'success', is_error: true, result: "You've hit your limit · resets 3pm" }), true)
+  assert.equal(isUsageLimit({ subtype: 'success', is_error: true, api_error_status: 401, result: 'Invalid API key' }), false)
+  // the wording alone, on a result that is not an error, is the model's own text
+  assert.equal(isUsageLimit({ subtype: 'success', is_error: false, result: 'I hit your limit of 3 retries' }), false)
+  assert.equal(isUsageLimit(null), false)
+})
+
 test('a reason prefix is the text before the first colon', async () => {
   const { reasonPrefix } = await load('../lib/ledger.mjs')
   assert.equal(reasonPrefix('gate: limit 3 at step 2'), 'gate')
