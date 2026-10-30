@@ -1,0 +1,361 @@
+#!/usr/bin/env node
+// List, then remove, the scratch the harness leaves behind (spec: runner-lifecycle "Harness
+// leftovers are listed before anything is removed", "Cleanup scope", "Cleanup never reaches outside
+// its patterns", "Cleanup refuses while the harness is running"; design D12, D20).
+//
+//   node bin/clean.mjs [--state] [--yes] [phase id | phase.json]
+//
+// Without --yes it lists every matching path with its size and deletes nothing. --state adds the
+// harness's own state (.cache, runs, results, probe outputs); without it those are never touched.
+//
+// What matches is a fixed table (SCANS below), looked for directly under each root and never
+// deeper. A candidate's location is `join(realish(root), name)`: the root is resolved, the entry's
+// own name is not, so a symlink is judged by where it sits and removed as a link, never through it.
+// A location inside a protected root (kettle, the harness) is refused. `lstat` decides how a
+// candidate goes: unlink for a link or a file, a recursive remove for a directory.
+//
+// Before any deletion (--yes only), `ps -A -o uid=,args=` is read, else /proc on Linux; a running
+// harness command owned by this user, or no way to list processes, refuses the whole run.
+//
+// CHRONOMETER_ROOT names the harness root (default: this repository). Exit 0 when the run ends as
+// asked, 1 when something was refused or a deletion failed, 2 on a command line it cannot use.
+//
+// Importing this module runs nothing.
+
+import { lstatSync, readFileSync, readdirSync, rmSync, rmdirSync, unlinkSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+import { harnessRoot } from '../lib/grade-run.mjs'
+import { isInside, realish } from '../lib/scratch.mjs'
+import { normalizePhase, phasePathOf, runProtectedRoots } from './run.mjs'
+
+const USAGE = 'usage: node bin/clean.mjs [--state] [--yes] [phase id | phase.json]'
+
+/** Harness commands whose presence means a run is live. */
+export const GUARDED_COMMANDS = Object.freeze(['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs'])
+
+/** Patterns under each phase's work root. `*` matches any run of characters within one name. */
+export const WORK_ROOT_PATTERNS = Object.freeze(['work-*', 'work-*.arm', 'chrono-materialized-*', 'chrono-oracle-*', 'doctor-*'])
+/** Patterns under the system temporary directory. */
+export const TMP_PATTERNS = Object.freeze(['chrono-cfg-*', 'chrono-judge-*', 'chrono-oracle-*', 'chronometer-grade', 'chronometer-probes'])
+
+const globToRegExp = pattern => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`)
+
+// --- measuring ------------------------------------------------------------------------------
+
+/** Bytes under a path by a walk that never follows a link; null when any part could not be read. */
+export function sizeOf(path) {
+  let total = 0
+  const walk = current => {
+    const stat = lstatSync(current)
+    total += stat.size
+    if (!stat.isDirectory()) return
+    for (const entry of readdirSync(current)) walk(join(current, entry))
+  }
+  try {
+    walk(path)
+    return total
+  } catch {
+    return null
+  }
+}
+
+export function formatSize(bytes) {
+  if (bytes === null) return 'size unobserved'
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
+  let value = bytes
+  let unit = 0
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024
+    unit += 1
+  }
+  return unit === 0 ? `${value} B` : `${value.toFixed(1)} ${units[unit]}`
+}
+
+// --- the running-command guard (D20) ---------------------------------------------------------
+
+/** The harness command a process line names, or null. `args` is the whole command line. */
+export function guardedCommandIn(args) {
+  const tokens = args.split(/\s+/).filter(Boolean)
+  return GUARDED_COMMANDS.find(command => tokens.some(token => token === command || token.endsWith(`/${command}`))) ?? null
+}
+
+/** `{ uid, args }` per line of `ps -A -o uid=,args=` output. */
+export function parsePs(text) {
+  return text
+    .split('\n')
+    .map(line => line.match(/^\s*(\d+)\s+(.*)$/))
+    .filter(Boolean)
+    .map(match => ({ uid: Number(match[1]), args: match[2] }))
+}
+
+function psProcesses() {
+  const run = spawnSync('ps', ['-A', '-o', 'uid=,args='], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 })
+  if (run.error || run.status !== 0 || typeof run.stdout !== 'string') return null
+  const processes = parsePs(run.stdout)
+  return processes.length > 0 ? processes : null
+}
+
+function procProcesses(procRoot) {
+  let names
+  try {
+    names = readdirSync(procRoot).filter(name => /^\d+$/.test(name))
+  } catch {
+    return null
+  }
+  const processes = []
+  for (const pid of names) {
+    try {
+      const status = readFileSync(join(procRoot, pid, 'status'), 'utf8')
+      const uid = status.match(/^Uid:\s+(\d+)/m)
+      if (!uid) continue
+      const args = readFileSync(join(procRoot, pid, 'cmdline'), 'utf8').split('\0').join(' ').trim()
+      processes.push({ uid: Number(uid[1]), args })
+    } catch {
+      // the process ended, or belongs to a user whose files this one cannot read
+    }
+  }
+  return processes.length > 0 ? processes : null
+}
+
+/**
+ * Whether deletion may go ahead. `{ ok: true }`, or `{ ok: false, reason }` naming the running
+ * command or why processes could not be listed. `listProcesses` and `procRoot` are injectable.
+ */
+export function checkNothingRunning({ uid = process.getuid?.(), listProcesses = psProcesses, procRoot = '/proc' } = {}) {
+  const processes = listProcesses() ?? procProcesses(procRoot)
+  if (processes === null) {
+    return { ok: false, reason: 'unobserved: neither `ps -A -o uid=,args=` nor /proc could list the running processes, so a live run cannot be ruled out' }
+  }
+  for (const process_ of processes) {
+    if (process_.uid !== uid) continue
+    const command = guardedCommandIn(process_.args)
+    if (command) return { ok: false, reason: `${command} is running (${process_.args})` }
+  }
+  return { ok: true }
+}
+
+// --- what is there -----------------------------------------------------------------------------
+
+/**
+ * The scans for a run: where to look, which names match, and whether a candidate must be a directory.
+ * `state` marks the harness's own entries, which may sit inside the harness root.
+ */
+export function buildScans({ workRoots, tmp, root, includeState }) {
+  const scans = []
+  for (const workRoot of workRoots) scans.push({ root: workRoot, label: 'work root', patterns: WORK_ROOT_PATTERNS.map(p => ({ match: globToRegExp(p) })), workRoot: true })
+  scans.push({ root: tmp, label: 'system temporary directory', patterns: TMP_PATTERNS.map(p => ({ match: globToRegExp(p) })) })
+  if (includeState) {
+    scans.push({ root, label: 'harness state', patterns: ['.cache', 'runs', 'results'].map(name => ({ match: globToRegExp(name) })), state: true })
+    scans.push({ root: join(root, 'probes'), label: 'harness state', patterns: [{ match: /^.+$/, dirsOnly: true }, { match: globToRegExp('builtin-skills.json') }], state: true })
+  }
+  return scans
+}
+
+/** The protected roots a candidate is judged against; the harness's own state entries are exempt from the harness root. */
+function protectedFor(scan, { root, env }) {
+  const roots = runProtectedRoots({ root, env })
+  if (!scan.state) return roots
+  const base = realish(root)
+  const harness = new Set([base, join(base, '.cache'), join(base, 'runs')])
+  return roots.filter(path => !harness.has(path))
+}
+
+/**
+ * Candidates of one scan, directly under its root. Each is
+ * `{ path, name, scan, refused }`, `refused` naming the protected root it touches or null.
+ * `unreadable` is set when the root exists but could not be listed.
+ */
+export function findCandidates(scan, { root, env }) {
+  const base = realish(scan.root)
+  let entries
+  try {
+    entries = readdirSync(base, { withFileTypes: true })
+  } catch (error) {
+    return { candidates: [], unreadable: error.code === 'ENOENT' || error.code === 'ENOTDIR' ? null : `${base}: ${error.message}`, base }
+  }
+  const protectedRoots = protectedFor(scan, { root, env })
+  const candidates = []
+  for (const entry of entries.sort((x, y) => (x.name < y.name ? -1 : 1))) {
+    const hit = scan.patterns.some(pattern => pattern.match.test(entry.name) && (!pattern.dirsOnly || entry.isDirectory()))
+    if (!hit) continue
+    const path = join(base, entry.name)
+    const touched = protectedRoots.find(guarded => isInside(path, guarded) || isInside(guarded, path)) ?? null
+    candidates.push({ path, name: entry.name, scan, refused: touched ? `it touches the protected root ${touched}` : null })
+  }
+  return { candidates, unreadable: null, base }
+}
+
+/** The work roots in scope: the phase's, or every distinct one named under `<root>/phases/`. Problems come back as `notes`. */
+export function workRootsOf({ root, phaseArg }) {
+  if (phaseArg !== null) {
+    const path = phasePathOf(root, phaseArg)
+    let parsed
+    try {
+      parsed = normalizePhase(JSON.parse(readFileSync(path, 'utf8')))
+    } catch (error) {
+      throw new Error(`cannot use phase ${phaseArg}: ${error.code === 'ENOENT' ? `${path} does not exist` : error.message}`)
+    }
+    if (typeof parsed.workRoot !== 'string' || !parsed.workRoot.trim()) throw new Error(`cannot use phase ${phaseArg}: ${path} names no workRoot`)
+    return { roots: [parsed.workRoot], notes: [] }
+  }
+  const roots = []
+  const notes = []
+  const dir = join(root, 'phases')
+  let files = []
+  try {
+    files = readdirSync(dir).filter(name => name.endsWith('.json')).sort()
+  } catch (error) {
+    notes.push(`unobserved: ${dir} could not be read (${error.message}), so no work root is in scope`)
+  }
+  for (const file of files) {
+    try {
+      const parsed = normalizePhase(JSON.parse(readFileSync(join(dir, file), 'utf8')))
+      if (typeof parsed.workRoot === 'string' && parsed.workRoot.trim()) roots.push(parsed.workRoot)
+    } catch (error) {
+      notes.push(`unobserved: phases/${file} was skipped (${error.message})`)
+    }
+  }
+  return { roots, notes }
+}
+
+/**
+ * A work root that holds nothing but candidates (or nothing at all) goes with them. It is listed
+ * like any candidate. The system temporary directory, a link, and a protected location never are.
+ */
+function emptiedWorkRoot({ scan, found, tmpReal, root, env }) {
+  const given = resolve(scan.root)
+  const real = found.base
+  if (real === tmpReal) return null
+  try {
+    if (!lstatSync(given).isDirectory()) return null
+    const names = new Set(found.candidates.filter(c => !c.refused).map(c => c.name))
+    const all = readdirSync(real)
+    if (!all.every(name => names.has(name))) return null
+  } catch {
+    return null
+  }
+  const touched = protectedFor(scan, { root, env }).find(guarded => isInside(real, guarded) || isInside(guarded, real))
+  return touched ? null : { path: real, name: real, scan, refused: null, emptyRoot: true }
+}
+
+/** Everything the run would list, in order, with sizes. */
+export function plan({ root, env, phaseArg, includeState }) {
+  const { roots: given, notes } = workRootsOf({ root, phaseArg })
+  const seen = new Set()
+  const workRoots = []
+  for (const workRoot of given) {
+    const key = realish(workRoot)
+    if (seen.has(key)) continue
+    seen.add(key)
+    workRoots.push(workRoot)
+  }
+  const tmp = tmpdir()
+  const tmpReal = realish(tmp)
+  const scans = buildScans({ workRoots, tmp, root, includeState })
+  const listed = new Set()
+  const entries = []
+  const parents = []
+  for (const scan of scans) {
+    const found = findCandidates(scan, { root, env })
+    if (found.unreadable) notes.push(`unobserved: ${found.unreadable}`)
+    for (const candidate of found.candidates) {
+      if (listed.has(candidate.path)) continue
+      listed.add(candidate.path)
+      entries.push({ ...candidate, size: candidate.refused ? null : sizeOf(candidate.path) })
+    }
+    if (scan.workRoot) {
+      const parent = emptiedWorkRoot({ scan, found, tmpReal, root, env })
+      if (parent && !listed.has(parent.path)) {
+        listed.add(parent.path)
+        parents.push({ ...parent, size: 0 })
+      }
+    }
+  }
+  return { entries: [...entries, ...parents], notes, workRoots, tmp: tmpReal }
+}
+
+// --- removing ----------------------------------------------------------------------------------
+
+/** Remove one listed path as `lstat` finds it. Returns null on success, else the error message. */
+export function removeOne(entry) {
+  try {
+    const stat = lstatSync(entry.path)
+    if (entry.emptyRoot) rmdirSync(entry.path)
+    else if (stat.isDirectory()) rmSync(entry.path, { recursive: true })
+    else unlinkSync(entry.path)
+    return null
+  } catch (error) {
+    return error.message
+  }
+}
+
+function parseArgs(argv) {
+  const options = { state: false, yes: false, phase: null }
+  for (const arg of argv) {
+    if (arg === '--state') options.state = true
+    else if (arg === '--yes') options.yes = true
+    else if (arg.startsWith('-')) throw new Error(`unknown option ${arg}`)
+    else if (options.phase === null) options.phase = arg
+    else throw new Error('only one phase may be given')
+  }
+  return options
+}
+
+/** Run the command line. Returns the exit code; never calls process.exit. */
+export function main(argv, { env = process.env, log = console.log, warn = console.error, listProcesses = psProcesses, procRoot = '/proc' } = {}) {
+  let options
+  try {
+    options = parseArgs(argv)
+  } catch (error) {
+    warn(`${error.message}\n${USAGE}`)
+    return 2
+  }
+  const root = harnessRoot(env)
+  let found
+  try {
+    found = plan({ root, env, phaseArg: options.phase, includeState: options.state })
+  } catch (error) {
+    warn(error.message)
+    return 2
+  }
+
+  log(`harness root: ${root}`)
+  log(`work roots: ${found.workRoots.length > 0 ? found.workRoots.join(', ') : 'none in scope'}; system temporary directory: ${found.tmp}`)
+  for (const note of found.notes) warn(note)
+  const removable = found.entries.filter(entry => !entry.refused)
+  const refused = found.entries.filter(entry => entry.refused)
+  if (found.entries.length === 0) log('nothing to clean')
+  for (const entry of removable) log(`${formatSize(entry.size).padStart(14)}  ${entry.path}${entry.emptyRoot ? '  (empty work root)' : ''}`)
+  for (const entry of refused) warn(`refused ${entry.path}: ${entry.refused}`)
+
+  if (!options.yes) {
+    log(removable.length > 0 ? `nothing was deleted: ${removable.length} path${removable.length === 1 ? '' : 's'} listed; pass --yes to delete them` : 'nothing was deleted')
+    return refused.length > 0 ? 1 : 0
+  }
+  if (removable.length === 0) return refused.length > 0 ? 1 : 0
+
+  const guard = checkNothingRunning({ listProcesses, procRoot })
+  if (!guard.ok) {
+    warn(`nothing was deleted: ${guard.reason}`)
+    return 1
+  }
+  let failed = 0
+  for (const entry of removable) {
+    const problem = removeOne(entry)
+    if (problem === null) log(`removed ${entry.path}`)
+    else {
+      failed += 1
+      warn(`FAILED ${entry.path}: ${problem}`)
+    }
+  }
+  log(`removed ${removable.length - failed} of ${removable.length}`)
+  return failed > 0 || refused.length > 0 ? 1 : 0
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = main(process.argv.slice(2))
+}

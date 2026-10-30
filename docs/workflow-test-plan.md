@@ -1,350 +1,104 @@
 # Workflow test plan
 
-§1 has everything needed to run the plan-mode arm and get a process score and an outcome score for it, compared against `vibe`. Follow it top to bottom. Nothing in it asks you to choose.
+Setup, run order, reading the results and cleanup are in [`docs/operator-guide.md`](operator-guide.md). Follow it top to bottom to run the plan-mode arm and get a process score and an outcome score for it, compared against `vibe`. This file holds what is specific to plan-mode (§1) and the reference behind the guide.
 
-§2 to §6 are reference: what the runner must satisfy, what each other arm does, and what to check after a run. You don't need them to finish §1.
+§2 to §6 are reference: what the runner must satisfy, what each other arm does, and what to check after a run. You don't need them to finish the guide.
 
-Read with `README.md` (the operator runbook) and `openspec/changes/build-workflow-eval-harness/design.md` (the decisions). Line numbers are as of commit `15314bf` plus the 2026-10-22 review's fixes.
+Read with `README.md` (the reference for the driver, outcomes and caps) and `openspec/changes/build-workflow-eval-harness/design.md` (the decisions). Line numbers are as of commit `15314bf` plus the 2026-10-22 review's fixes.
 
-## 1. Run plan-mode, start to finish
-
-### What you get
-
-| | Process (how the arm worked) | Outcome (what it produced) |
-|---|---|---|
-| **Per run** | cost, wall-clock minutes, whether step 1 really ran in plan mode and step 2 in bypass, gate resumes, permission denials, and friction events with one line of detail each (permission fights, repeated failed commands, rereads of the same file) | hidden tests passed out of total, plus pass/fail with a reason for pass-to-pass, integrity, scope, conventions, own suite, workflow-complete and autonomy; judge scores 0 to 10 on language, architecture, qa, technical-lead and domain, and a merge verdict |
-| **Per arm** (`report.md`) | median cost and Δ cost against vibe, pass^k, tool calls, subagents, permission denials, autonomy failures, workflow-complete rate | pass@1 and Δ hidden pass rate against vibe, per-task table, static deltas (duplication, unused exports, complexity), mean judge scores and pairwise wins-ties-losses against vibe |
+## 1. Run plan-mode: the plan-mode checks
 
 The tasks are kettle T1, T3, T5 and T8. The work-repo-a and work-repo-b tasks in `docs/task-requirements.md` §7 cannot run yet, because they need the harness changes in its §8.
 
-### Your Max subscription pays for it
+Every shared step lives in the guide. This table maps the steps that other parts of this file refer to:
 
-The token from step 1 is a Claude subscription token, so every run, probe and judge call counts against your Max plan's usage limits, not an API bill.
-
-**Cost figures.** Every "cost" and "$" figure in this section and in the report is a list-price estimate computed from token counts (`lib/prices.mjs`): what the run would cost on the API. It is still the process measure that compares arms. The phase files' dollar caps apply to that estimate, so they work as usage caps.
-
-**Usage limits.** Max has a 5-hour window and a weekly limit, and 24 Opus runs can reach either.
-- When a step hits a limit, the driver prints `usage limit at …`, writes no row for that run, and exits with code 75. Start the same command again after the limit resets: finished runs are skipped, and the stopped run starts over.
-- The judge reuses every answer it already has, so after a limit you rerun the same judge command too.
-
-| Part | Estimated cost (list price) | Time |
+| Step | What | Where |
 |---|---|---|
-| Steps 1 to 6 (setup and checks) | no model calls | about 30 minutes |
-| Step 7 (probes) | under $3 | |
-| Step 8 (smoke) | one run, stops at $30 | 10 to 40 minutes |
-| Step 9 (comparison) | 24 runs, stops at $250; expect $75 to $200 | 2 to 6 hours, plus any wait for a limit to reset |
-| Step 10 (judge) | roughly $10 to $40 | |
+| 1 | Get a long-lived token | guide, "What you need" |
+| 2 to 4 | Create the runner account, install the tools, get the code, set the token | guide §1 and §2 |
+| 5 | Check the runner | guide §3: `node bin/doctor.mjs phases/plan-mode-smoke.json` |
+| 6 | Build and prove the tasks | guide §3 |
+| 7 | Probes | guide §4, plus the check below |
+| 8 | Smoke run: one plan-mode run on T1 | guide §4, plus the gate below |
+| 9 | Comparison run: `plan-mode-vs-vibe`, 24 runs | guide §4 |
+| 10 | Judge and report | guide §4 |
+| 11 and 12 | Bring the results back, read the scores | guide §5 |
+| 13 | Delete the runner account | guide §6 |
 
-### Where it runs: a separate macOS account
+### Step 7. The probe check
 
-The arms run with `bypassPermissions` and execute code they wrote, so they never run in your own account. They run in a second, standard macOS account called `chronorunner`, created in step 2 and deleted in step 13.
-
-Why that is enough here:
-- Your home folder is closed to other accounts (`/Users/caro` is `drwx------`), so nothing running as `chronorunner` can read or change your repositories, keys or settings.
-- The account is not an administrator, so it cannot use `sudo`.
-- It holds only a copy of chronometer and kettle.
-- Its network is open. That is acceptable because the only private code it holds is kettle, which has no public copy.
-
-You need no Docker and no virtual machine.
-
-### How to read the blocks
-
-- **`mac$`**: run in a Terminal window as yourself.
-- **`runner$`**: run in a second Terminal window logged in as `chronorunner`. Step 3 opens that window.
-- Paste each block whole. Keep both windows open until step 13.
-
-### Step 1. Get a long-lived token
-
-```sh
-mac$ claude setup-token
-```
-
-A browser opens. Sign in with the account that has the Max plan and approve. The command prints a token starting `sk-ant-oat01-`.
-
-Keep it in your password manager. Step 4 and every later `runner$` window needs it. The token lasts a year.
-
-### Step 2. Create the runner account
-
-```sh
-mac$ read -s 'PW?Password for the new chronorunner account: ' && echo \
-       && sudo sysadminctl -addUser chronorunner -fullName "Chronometer runner" -password "$PW" \
-       && sudo createhomedir -c -u chronorunner > /dev/null; unset PW
-```
-
-1. Type a new password for `chronorunner`. It is not echoed.
-2. Then `sudo` asks for your own Mac password.
-
-The account is a standard account, not an administrator.
-
-### Step 3. Open the runner window and install the tools
-
-Open a second Terminal window (Cmd-N) and log in as the new account with the password from step 2:
-
-```sh
-su - chronorunner
-```
-
-If zsh shows a configuration menu on this first login, press `q`.
-
-Then install Node 22 and the pinned tools into the account's home folder:
-
-```sh
-runner$ mkdir -p ~/opt && curl -fsSL https://nodejs.org/dist/v22.20.0/node-v22.20.0-darwin-arm64.tar.gz | tar -xz -C ~/opt
-runner$ cat > ~/.zprofile <<'EOF'
-export PATH="$HOME/.npm-global/bin:$HOME/opt/node-v22.20.0-darwin-arm64/bin:$HOME/.local/bin:$PATH"
-export DISABLE_UPDATES=1
-export CHRONOMETER_DISPOSABLE_RUNNER=1
-EOF
-runner$ source ~/.zprofile && npm config set prefix ~/.npm-global
-runner$ npm install -g @anthropic-ai/claude-code@2.1.307 jscpd@5.4.0 knip@6.40.0 eslint@10.12.0 @fission-ai/openspec
-runner$ curl -LsSf https://astral.sh/uv/0.12.24/install.sh | UV_NO_MODIFY_PATH=1 sh
-```
-
-`~/.zprofile` puts the account's own `claude` 2.1.307 ahead of Homebrew's older copy. Homebrew's comes first otherwise, because `/opt/homebrew/bin` is in `/etc/paths.d`. The token is deliberately not in `~/.zprofile`: the graders run arm-written code through login shells, and a token in the profile would reach that code.
-
-### Step 4. Copy the code in and set the token
-
-In your own window, pack chronometer and kettle:
-
-```sh
-mac$ cd ~/IdeaProjects && COPYFILE_DISABLE=1 tar --no-xattrs \
-       --exclude 'kettle/takes' --exclude 'chronometer/.cache' \
-       --exclude 'chronometer/runs' --exclude 'chronometer/results' \
-       -czf /tmp/chronometer-transfer.tgz chronometer kettle && chmod 644 /tmp/chronometer-transfer.tgz
-```
-
-This takes your current chronometer working tree, uncommitted changes included, and kettle's git history. It leaves out kettle's 474 MB `takes/` recordings and chronometer's `.cache/`, `runs/` and `results/`. Step 6 rebuilds `.cache/`.
-
-In the runner window, unpack it. Paste your token in place of `PASTE-TOKEN-HERE`:
-
-```sh
-runner$ mkdir -p ~/IdeaProjects && tar -xzf /tmp/chronometer-transfer.tgz -C ~/IdeaProjects && cd ~/IdeaProjects/chronometer
-runner$ export CLAUDE_CODE_OAUTH_TOKEN='PASTE-TOKEN-HERE'
-```
-
-Back in your window, remove the transfer file:
-
-```sh
-mac$ rm /tmp/chronometer-transfer.tgz
-```
-
-If you close the runner window later, reopen it with `su - chronorunner`, `cd ~/IdeaProjects/chronometer` and the `export` line.
-
-### Step 5. Check the runner
-
-```sh
-runner$ id -un; node --version; which claude; claude --version
-runner$ echo "updates=$DISABLE_UPDATES marker=$CHRONOMETER_DISPOSABLE_RUNNER token=${CLAUDE_CODE_OAUTH_TOKEN:+set}"
-runner$ env | grep -E '^(ANTHROPIC_|CLAUDE_)' | cut -d= -f1
-runner$ git -C ~/IdeaProjects/kettle rev-parse --short demo-baseline 4a65c70
-runner$ ls /Users/caro 2>&1 | head -1
-```
-
-Expected, line by line:
-1. `chronorunner`
-2. `v22.20.0`
-3. `/Users/chronorunner/.npm-global/bin/claude`
-4. `2.1.307 (Claude Code)`
-5. `updates=1 marker=1 token=set`
-6. `CLAUDE_CODE_OAUTH_TOKEN` and nothing else
-7. `18a56de`, then `4a65c70`
-8. `ls: /Users/caro: Permission denied`
-
-The last line proves the runner cannot see your files. Any other output: see "When a step fails" at the end of §1.
-
-### Step 6. Build and prove the tasks
-
-No model calls are made in this step.
-
-```sh
-runner$ node targets/kettle/snapshot.mjs baseline && node targets/kettle/snapshot.mjs wiring \
-        && node bin/tasks.mjs validate && node bin/tasks.mjs materialize all \
-        && node bin/tasks.mjs oracle all && node bin/grade.mjs oracle all \
-        && npm test 2>&1 | tail -8
-```
-
-Expected: the chain runs through, and the test summary at the end shows `fail 0`.
-
-### Step 7. Probes
-
-These make model calls, under $3 at list price.
-
-```sh
-runner$ node bin/probe.mjs builtin-skills --max-budget-usd 1 --max-turns 2
-runner$ node bin/probe.mjs exit-plan-mode --max-budget-usd 2 --max-turns 10
-runner$ cat probes/exit-plan-mode/*/verdict.json
-```
-
-Expected:
-- Both commands exit without an error, and `probes/builtin-skills.json` exists.
-- In the printed verdict, `answer` starts with `denial:` or `no denial:`.
-- The evidence includes a `plan-files` line that names a `plans/….md` file.
+After `node bin/probe.mjs builtin-skills --max-budget-usd 1 --max-turns 2` and `node bin/probe.mjs exit-plan-mode --max-budget-usd 2 --max-turns 10`, read `probes/exit-plan-mode/*/verdict.json`:
+- `answer` starts with `denial:` or `no denial:`;
+- the evidence includes a `plan-files` line that names a `plans/….md` file;
+- "continued for N more assistant turns" shows an N well below 10.
 
 Any other answer: see "When a step fails" at the end of §1.
 
-### Step 8. Smoke run: one plan-mode run on T1
+### Step 8. The smoke gate
 
 ```sh
 runner$ caffeinate -i node bin/run.mjs phases/plan-mode-smoke.json
+runner$ node bin/summary.mjs plan-mode-smoke
 ```
 
-`caffeinate -i` keeps the Mac awake while the command runs. `phases/plan-mode-smoke.json` holds the caps:
-- $10 and 200 turns per step;
-- 45 minutes per step;
-- $30 for the whole phase.
-
-The driver first checks the runner, the tasks and the probes, then runs. Its last line looks like `T1/plan-mode/1: ok; $4.12`.
-
-Print what the run did:
-
-```sh
-runner$ node -e 'const rows=require("fs").readFileSync("results/runs.jsonl","utf8").trim().split("\n").map(JSON.parse).filter(r=>r.phase===process.argv[1]);for(const r of rows){const h=r.hidden&&typeof r.hidden.total==="number"?r.hidden.passed+"/"+r.hidden.total:"unobserved";console.log(r.runId+": "+r.status+(r.reason?" ("+r.reason+")":""));console.log("  outcome: hidden tests "+h+"; "+Object.entries(r.criteria).map(([k,v])=>k+"="+v).join(" "));console.log("  process: "+(r.cost&&typeof r.cost.usd==="number"?"$"+r.cost.usd.toFixed(2):"cost unobserved")+", "+(r.wallMs===null?"wall unobserved":Math.round(r.wallMs/60000)+" min")+", steps "+(r.steps.map(s=>s.permissionMode).join(" -> ")||"none")+", gate resumes "+r.gateHits+", permission denials "+r.permissionDenials)}' plan-mode-smoke
-```
-
-Go on to step 9 only when all three hold:
+`phases/plan-mode-smoke.json` holds the caps: $10 and 200 turns per step, 45 minutes per step, $30 for the whole phase. Go on to the comparison run (step 9) only when all three hold:
 - the status is `ok`;
 - `steps plan -> bypassPermissions` appears;
 - the hidden tests show a number out of 9.
 
 Anything else: see "When a step fails" at the end of §1.
 
-### Step 9. Comparison run: plan-mode and vibe
+### Step 10. Per-run lines
 
-This is 24 runs: two arms on T1, T3, T5 and T8, three runs each, with the same per-step caps as step 8 and a stop at $250.
-
-```sh
-runner$ caffeinate -i node bin/run.mjs phases/plan-mode-vs-vibe.json
-```
-
-It prints one line per finished run and takes 2 to 6 hours. Keep the runner window open.
-
-If it stops with `usage limit at …`, if you press Ctrl-C, or if the window closes:
-1. Wait for the limit to reset, if that was the cause.
-2. Reopen the runner window as in step 4, if it closed.
-3. Run the same command. Finished runs are skipped, and the stopped one starts over.
-
-If the driver says the ceiling was reached, the phase is partial. Go on to step 10 and add `--partial` to the report command.
-
-### Step 10. Judge and report
+After the judge and the report, print the per-run process, outcome, judge and friction lines for the comparison:
 
 ```sh
-runner$ caffeinate -i node bin/judge.mjs plan-mode-vs-vibe --friction
-runner$ node bin/report.mjs plan-mode-vs-vibe
+runner$ node bin/summary.mjs plan-mode-vs-vibe
 ```
 
-If the judge prints `usage limit` errors or `unobserved` answers, rerun the same judge command after the limit resets. It asks again only for what is missing.
-
-Print the per-run process and outcome lines, using the same command as step 8 with the new phase id:
-
-```sh
-runner$ node -e 'const rows=require("fs").readFileSync("results/runs.jsonl","utf8").trim().split("\n").map(JSON.parse).filter(r=>r.phase===process.argv[1]);for(const r of rows){const h=r.hidden&&typeof r.hidden.total==="number"?r.hidden.passed+"/"+r.hidden.total:"unobserved";console.log(r.runId+": "+r.status+(r.reason?" ("+r.reason+")":""));console.log("  outcome: hidden tests "+h+"; "+Object.entries(r.criteria).map(([k,v])=>k+"="+v).join(" "));console.log("  process: "+(r.cost&&typeof r.cost.usd==="number"?"$"+r.cost.usd.toFixed(2):"cost unobserved")+", "+(r.wallMs===null?"wall unobserved":Math.round(r.wallMs/60000)+" min")+", steps "+(r.steps.map(s=>s.permissionMode).join(" -> ")||"none")+", gate resumes "+r.gateHits+", permission denials "+r.permissionDenials)}' plan-mode-vs-vibe
-```
-
-Print the judge's scores, verdict and friction events per run:
-
-```sh
-runner$ node -e 'const fs=require("fs");const rows=fs.readFileSync("results/runs.jsonl","utf8").trim().split("\n").map(JSON.parse).filter(r=>r.phase===process.argv[1]);for(const r of rows){const f=r.runDir+"/judge.json";if(!fs.existsSync(f)){console.log(r.runId+": not judged ("+r.status+")");continue}const j=JSON.parse(fs.readFileSync(f,"utf8"));const a=j.absolute;console.log(r.runId+": "+(a&&a.status==="ok"?Object.entries(a.scores).map(([k,v])=>k+" "+v).join(", ")+"; verdict "+a.verdict:"score unobserved"+(a&&a.reason?" ("+a.reason+")":"")));for(const e of (j.friction&&j.friction.events)||[])console.log("  friction "+e.kind+": "+e.detail)}' plan-mode-vs-vibe
-```
-
-### Step 11. Bring the results to your account
-
-In the runner window, pack the results:
-
-```sh
-runner$ tar -czf /tmp/chronometer-results.tgz runs results probes && chmod 644 /tmp/chronometer-results.tgz
-```
-
-In your own window, unpack and open them:
-
-```sh
-mac$ cd ~/IdeaProjects/chronometer && tar -xzf /tmp/chronometer-results.tgz && open results/plan-mode-vs-vibe/report.md
-```
-
-Back in the runner window, remove the file:
-
-```sh
-runner$ rm /tmp/chronometer-results.tgz
-```
-
-`runs/`, `results/` and `probes/*/` are gitignored.
-
-### Step 12. Read the scores
-
-**Process**, in `report.md`:
-- the **Headline** columns *Median cost (USD)* and *Δ cost vs vibe* (list-price estimates, see above);
-- the **Per-arm** table *Consistency and process*: pass^k, tool calls, subagents, permission denials, autonomy failures and workflow-complete rate.
-
-Per run, the step 10 lines show cost, minutes, the two step modes, gate resumes and friction events.
-
-**Outcome**, in `report.md`:
-- the **Headline** columns *pass@1* and *Δ hidden vs vibe*;
-- the **Per-task** table;
-- **Static deltas**;
-- **Judged**: the mean 0 to 10 score per dimension, merge verdicts, and pairwise wins-ties-losses against vibe.
-
-Per run, the step 10 lines show hidden tests and every criterion. The reason behind each criterion is in that run's `grades.json` (its `runDir` is printed in `results/runs.jsonl`).
-
-Two labels you will see, both expected for this run:
-- **`underpowered`** on the vibe comparison. With 4 tasks the smallest possible p-value is 0.125, so read Δ as an effect size with its interval, not as significance (design D32).
-- **`uncalibrated`** on every judged column. The scores still print in the Judged section; they stay out of the headline until human labels exist (`judge/calibration/README.md`).
-
-### Step 13. Delete the runner account
-
-Close the runner window (`exit`), then in your own window:
-
-```sh
-mac$ sudo sysadminctl -deleteUser chronorunner && sudo rm -rf /tmp/chronometer-work
-```
-
-This removes the account, its home folder (the code copy, the tools, every work tree) and the shared work directory. The results are in your own chronometer folder from step 11. To run again later, start from step 2; the step 1 token still works.
+It replaces the two inline scripts the earlier version of this plan used. A run that was not judged prints `not judged (<status>)`, and a missing value prints `unobserved` with its reason.
 
 ### When a step fails
 
-Whenever this table says "paste it into Claude", the fix gets its own phase id, so no finished row is ever overwritten.
+The guide's "When a step fails" is keyed by doctor row id and covers the account, tools, profile, token and network. These rows are specific to plan-mode. Whenever the fix is a change to the harness or to an arm's recipe, it gets its own phase id, so no finished row is ever overwritten.
 
 | Where | What you see | What it means | Do this |
 |---|---|---|---|
-| Step 2 | `sysadminctl` reports an error | the account was not created | paste the output into Claude |
-| Step 3 | `curl` fails for the Node download | the Node URL or the network failed | paste the output into Claude |
-| Step 5 | `which claude` is not under `/Users/chronorunner/.npm-global/bin` | `~/.zprofile` did not load | run `source ~/.zprofile` and repeat step 5; if it persists, close the window, `su - chronorunner` again |
-| Step 5 | `claude --version` is not `2.1.307` | npm installed another version | `npm install -g @anthropic-ai/claude-code@2.1.307`, then step 5 |
-| Step 5 | `token=` is empty | the runner window lost step 4's `export` | run the `export` line again |
-| Step 5 | an `ANTHROPIC_*` variable is listed | something in the account's environment set it | `unset` it, and remove it from `~/.zprofile` if it is there |
-| Step 5 | `ls /Users/caro` lists files | your home folder is readable by other accounts | stop; in your own window run `chmod 700 /Users/caro`, then step 5 again |
-| Step 6 | any command fails, or `fail` is not 0 | the harness or the kettle copy is broken; nothing was spent | paste the output into Claude |
-| Step 7 | `answer` is `never called`, or no `plan-files` line names a file | plan mode under `-p` does not behave as the recipe assumes | stop and paste `verdict.json` into Claude; the recipe changes before step 8 |
+| Step 6 | any command fails, or `fail` is not 0 | the harness or the kettle copy is broken; nothing was spent | report the output |
+| Step 7 | `answer` is `never called`, or no `plan-files` line names a file | plan mode under `-p` does not behave as the recipe assumes | stop and report `verdict.json`; the recipe changes before step 8 |
 | Step 7 | `continued for N more assistant turns` with N close to 10 | a denied `ExitPlanMode` makes the model loop | same as the row above |
-| Step 8 | `stalled (discover: {planFile} matched 0)` or `matched 2` | the plan file was not where the recipe looks, or there were two | paste the row from the step 8 command into Claude |
-| Step 8 | `capped (…)` | step 1 hit 200 turns or $10 (estimate) | paste the row into Claude |
-| Step 8 | `harness_failure (permission…)` | the move from plan mode to bypass did not carry over | paste the row into Claude |
-| Steps 7 to 10 | `usage limit at …` and exit code 75 | your Max plan's window or weekly limit was reached; no row was written | wait for the reset, then rerun the same command |
-| Steps 7 to 10 | `harness_failure (subtype: success with is_error …)` or an authentication error | the token expired or the API refused | repeat step 1, `export` the new token in the runner window, then rerun the failed command |
-| Step 8 | `harness_failure (pin…)` | the CLI updated itself | the step 5 row about `claude --version`, then rerun step 8 |
+| Step 8 | `stalled (discover: {planFile} matched 0)` or `matched 2` | the plan file was not where the recipe looks, or there were two | report the row from `node bin/summary.mjs plan-mode-smoke` |
+| Step 8 | `capped (…)` | step 1 hit 200 turns or $10 (estimate) | report the row |
+| Step 8 | `harness_failure (permission…)` | the move from plan mode to bypass did not carry over | report the row |
+| Step 8 | `harness_failure (pin…)` | the CLI updated itself | the doctor's `tool.claude` and `env.updates-off` rows, then rerun step 8 |
+| Steps 7 to 10 | `usage limit at …` and exit code 75 | your plan's window or weekly limit was reached; no row was written | wait for the reset, then rerun the same command |
+| Steps 7 to 10 | `harness_failure (subtype: success with is_error …)` or an authentication error | the token expired or the API refused | make a new token, `export` it in the runner window, then rerun the failed command |
 | Step 9 | some runs are `stalled` or `capped` | a finding, not a breakage: the report counts them separately and never scores them | carry on to step 10 |
 | Step 9 | the driver stops with the ceiling reached | the $250 estimate cap was hit | step 10 with `--partial` on the report command |
 
 ## 2. What the runner must satisfy
 
-§1 steps 1 to 5 build a runner that meets every row. This table says what each row protects, for the other arms and for anyone building a different runner.
+The guide (§1 to §3) builds a runner that meets every row, and `node bin/doctor.mjs` checks them. The doctor row id is beside each requirement. This table says what each row protects, for the other arms and for anyone building a different runner. The doctor also reports `phase.config`, `phase.probes` and `phase.builtin-skills` for the phase you give it.
 
-| # | Requirement | Check | Expected | Why |
-|---|---|---|---|---|
-| 1 | A disposable machine | `ls /Users/<you>` as the runner | `Permission denied`: §1's separate standard account, deleted in step 13 | every arm runs under `bypassPermissions` and executes arm-written code (D4, D29) |
-| 2 | Not root | `id -u` | non-zero | Claude Code refuses `--permission-mode bypassPermissions` as root unless `IS_SANDBOX=1`, and the driver does not pass that variable |
-| 3 | A clean login profile | `env \| grep -E '^(ANTHROPIC_\|CLAUDE_)'` | only the token | every child is spawned through a login shell (`lib/env.mjs` `loginShellArgv`), so profile exports re-enter the "clean" environment |
-| 4 | Node | `node --version` | ≥ 22.13 | `package.json` engines says `>=22`; eslint 10.12.0 needs 22.13 |
-| 5 | git | `git --version` | any recent | snapshots, bundles, rebuilds |
-| 6 | Claude Code at the pin | `claude --version` | `2.1.307` exactly | `phases/*.json` `cli`; the driver refuses any other, and every run re-asserts it from `system/init` |
-| 7 | Auto-update off | `echo $DISABLE_UPDATES` | `1` | a self-update mid-phase breaks the pin |
-| 8 | The token | `echo ${CLAUDE_CODE_OAUTH_TOKEN:+set}` | `set` | `authVar`; the only variable that reaches a run (`lib/env.mjs` `cleanChildEnv`) |
-| 9 | The disposable marker | `echo $CHRONOMETER_DISPOSABLE_RUNNER` | `1` | the driver refuses without it; it also gates the four graders that execute run code |
-| 10 | uv at the pin | `uv --version` | `0.12.24` exactly | `arms/spec-kit/setup.sh:47` fails on any other version |
-| 11 | jscpd, knip, eslint | `--version` each | `5.4.0`, `6.40.0`, `10.12.0` | the static deltas; any other version records `unobserved` |
-| 12 | OpenSpec CLI | `command -v openspec` | a path | `arms/interlock/setup.sh:59` |
-| 13 | Network | — | open egress from the runner account | the API for every arm; `github.com` for the interlock, mattpocock, pstack, superpowers and spec-kit clones; `pypi.org` and `files.pythonhosted.org` for spec-kit. Proxy variables are dropped from the child environment, so egress must be direct |
-| 14 | The kettle checkout | `git -C ~/IdeaProjects/kettle rev-parse --short demo-baseline 4a65c70` | `18a56de`, `4a65c70` | tasks are cut from these; kettle source is read into `.cache/` and never committed |
-| 15 | `workRoot` | `/tmp/chronometer-work` (created on the first run) | writable, outside the harness and the kettle checkout | the driver's first precondition |
-| 16 | The token's plan | — | a `claude setup-token` token, which draws on the subscription (Max) | a usage limit stops the phase with exit 75 and no row (`bin/run.mjs` `UsageLimitStop`); costs are list-price estimates |
+| # | Requirement | Doctor row | Check | Expected | Why |
+|---|---|---|---|---|---|
+| 1 | A disposable machine | `account.other-homes` | `ls /Users/<you>` as the runner | `Permission denied`: the guide's separate standard account, deleted in guide §6 | every arm runs under `bypassPermissions` and executes arm-written code (D4, D29) |
+| 2 | Not root | `account.not-root` | `id -u` | non-zero | Claude Code refuses `--permission-mode bypassPermissions` as root unless `IS_SANDBOX=1`, and the driver does not pass that variable |
+| 3 | A clean login profile | `env.login-clean` | `env \| grep -E '^(ANTHROPIC_\|CLAUDE_)'` | only the token | every child is spawned through a login shell (`lib/env.mjs` `loginShellArgv`), so profile exports re-enter the "clean" environment |
+| 4 | Node | `tool.node` | `node --version` | ≥ 22.13 | `package.json` `engines.node` is `>=22.13`, the floor eslint 10.12.0 needs |
+| 5 | git | `tool.git` | `git --version` | any recent | snapshots, bundles, rebuilds |
+| 6 | Claude Code at the pin | `tool.claude` | `claude --version` | `2.1.307` exactly | `phases/*.json` `cli`; the driver refuses any other, and every run re-asserts it from `system/init` |
+| 7 | Auto-update off | `env.updates-off` | `echo $DISABLE_UPDATES` | `1` | a self-update mid-phase breaks the pin |
+| 8 | The token | `env.auth` | `echo ${CLAUDE_CODE_OAUTH_TOKEN:+set}` | `set` | `authVar`; the only variable that reaches a run (`lib/env.mjs` `cleanChildEnv`) |
+| 9 | The disposable marker | `env.disposable-marker` | `echo $CHRONOMETER_DISPOSABLE_RUNNER` | `1` | the driver refuses without it; it also gates the four graders that execute run code |
+| 10 | uv at the pin | `tool.uv` | `uv --version` | `0.12.24` exactly | `arms/spec-kit/setup.sh:47` fails on any other version |
+| 11 | jscpd, knip, eslint | `tool.jscpd`, `tool.knip`, `tool.eslint` | `--version` each | `5.4.0`, `6.40.0`, `10.12.0` | the static deltas; any other version records `unobserved` |
+| 12 | OpenSpec CLI | `tool.openspec` | `openspec --version` | `1.15.0` exactly | `arms/interlock/arm.json` `pins.openspec`; `arms/interlock/setup.sh` fails on any other version |
+| 13 | Network | `net.api`, `net.github`, `net.pypi` | — | open egress from the runner account | the API for every arm; `github.com` for the interlock, mattpocock, pstack, superpowers and spec-kit clones; `pypi.org` and `files.pythonhosted.org` for spec-kit. Proxy variables are dropped from the child environment, so egress must be direct |
+| 14 | The kettle checkout | `target.kettle` | `git -C ~/IdeaProjects/kettle rev-parse --short demo-baseline 4a65c70` | `18a56de`, `4a65c70` | tasks are cut from these; kettle source is read into `.cache/` and never committed |
+| 15 | `workRoot` | `work-root` | `/tmp/chronometer-work` (created on the first run) | writable, outside the harness and the kettle checkout | the driver's first precondition |
+| 16 | The token's plan | — | — | a `claude setup-token` token, which draws on the subscription (Max) | a usage limit stops the phase with exit 75 and no row (`bin/run.mjs` `UsageLimitStop`); costs are list-price estimates |
+| 17 | No stored git credential | `account.forge-credentials` | none of `~/.git-credentials`, `~/.config/gh/hosts.yml` or a private key under `~/.ssh` | none found (the macOS keychain is not checked) | an arm under bypass could fetch kettle's answer commit from the git host with a stored credential; the leakage audit only runs after the fact |
 
 ## 3. Probes
 

@@ -4,7 +4,7 @@
     "url": "https://github.com/renzrollon/interlock",
     "sha": "eff18b682904753fca6b4dbe7885924846003a91"
   },
-  "pins": { "interlock": "1.7.0" },
+  "pins": { "interlock": "1.7.0", "openspec": "1.15.0" },
   "load": { "method": "plugin-dir", "pathPrepend": "bin" },
   "expectedPlugins": ["interlock"],
   "expectedSkills": ["interlock:*"],
