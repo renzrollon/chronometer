@@ -20,6 +20,10 @@
 //   die-early     exits 3 before printing anything
 //   weird-subtype ends with a subtype the driver has no rule for
 //   deny          writes src/hello.mjs, ends `success` with two permission_denials
+//   api-error     touches nothing, ends `success` with is_error true and an
+//                 api_error_status, the CLI's shape for a rejected token
+//   usage-limit   touches nothing, ends `success` with is_error true, api_error_status
+//                 429 and the CLI's "usage limit reached" text
 //
 // Every invocation appends one JSON line to $HOME/stub-calls.jsonl (argv, cwd,
 // config dir, branch, scaffold facts), so a test reads what the driver sent
@@ -68,9 +72,12 @@ const commit = message =>
 // ---- the call log, written first so a stub that dies still leaves a record
 const setupFile = join(cwd, 'fixture-setup.txt')
 const claudeMd = existsSync(join(cwd, 'CLAUDE.md')) ? readFileSync(join(cwd, 'CLAUDE.md'), 'utf8') : ''
-const arm = existsSync(setupFile) ? /arm=(\S+)/.exec(readFileSync(setupFile, 'utf8'))?.[1] ?? null : null
+const setupText = existsSync(setupFile) ? readFileSync(setupFile, 'utf8') : ''
+const arm = /arm=(\S+)/.exec(setupText)?.[1] ?? null
+const setupTask = /task=(\S+)/.exec(setupText)?.[1] ?? null
 const call = {
   arm,
+  setupTask,
   argv,
   prompt,
   cwd,
@@ -195,6 +202,12 @@ function finish() {
       subtype = 'fixture_unknown_subtype'
       text = ''
       break
+    case 'api-error':
+      text = 'Invalid API key · Please run /login'
+      break
+    case 'usage-limit':
+      text = 'Claude AI usage limit reached|1767225600'
+      break
     case 'deny':
       writeHello()
       denials = [
@@ -223,11 +236,13 @@ function finish() {
   mkdirSync(dir, { recursive: true })
   appendFileSync(join(dir, `${sessionId}.jsonl`), JSON.stringify({ ...assistant, cwd, sessionId }) + '\n')
 
-  const isError = subtype !== 'success'
+  const isError = subtype !== 'success' || state.scenario === 'api-error' || state.scenario === 'usage-limit'
   emit({
     type: 'result',
     subtype,
     is_error: isError,
+    ...(state.scenario === 'api-error' ? { api_error_status: 401 } : {}),
+    ...(state.scenario === 'usage-limit' ? { api_error_status: 429 } : {}),
     duration_ms: 1200,
     duration_api_ms: 900,
     num_turns: turn + 1,

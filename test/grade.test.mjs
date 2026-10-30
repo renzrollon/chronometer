@@ -51,7 +51,7 @@ import { parseUnifiedDiff } from '../lib/diff.mjs'
 import { matchGlob, matchesAny, parseGlobList } from '../lib/globs.mjs'
 import { ARTIFACT_GLOBS, isArtifactPath } from '../lib/artifact-paths.mjs'
 import { createWorkdir, rebuildRun, writeBundle } from '../lib/workdir.mjs'
-import { testArgv } from '../graders/hidden.mjs'
+import { outcomeFields, testArgv, verdict } from '../graders/hidden.mjs'
 import { gradeRun, oracleFailures } from '../lib/grade-run.mjs'
 
 // --- scaffolding -------------------------------------------------------------
@@ -385,6 +385,13 @@ describe('shell()', () => {
     )
     assert.notEqual(run.exitCode, 0)
     assert.match(run.stdout, /(^|\n)(# fail 1|ℹ fail 1)\s*(\n|$)/)
+  })
+
+  it('kills a command that outruns its timeout and says so, so a hung suite reads fail', () => {
+    const run = shell('sleep 5', { cwd: ROOT, timeoutMs: 200 })
+    assert.equal(run.exitCode, null)
+    assert.match(run.error, /^timed out after 200 ms and was killed \(SIGKILL\)$/)
+    assert.equal(verdict({ ...run, tests: [], skipped: 0, todo: 0 }, outcomeFields({ tests: [] })).status, STATUS.FAIL)
   })
 })
 

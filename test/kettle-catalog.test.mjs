@@ -816,6 +816,25 @@ test('shipped phase configs ship null caps, including the wall-clock limit, and 
   }
 })
 
+test('the plan-mode runbook phases (docs/workflow-test-plan.md §1) validate with their caps set', async () => {
+  const { validatePhase } = await load('../lib/phase.mjs')
+  const shapes = {
+    'plan-mode-smoke': { arms: ['plan-mode'], tasks: ['T1'], repetitions: 1 },
+    'plan-mode-vs-vibe': { arms: ['vibe', 'plan-mode'], tasks: ['T1', 'T3', 'T5', 'T8'], repetitions: 3 }
+  }
+  for (const [id, shape] of Object.entries(shapes)) {
+    const phase = readJson(join(ROOT, 'phases', `${id}.json`))
+    assert.equal(phase.id, id)
+    assert.deepEqual(validatePhase(phase).errors, [], `${id} validates`)
+    assert.equal(phase.model, 'claude-opus-5-5')
+    assert.equal(phase.cli, '2.1.307')
+    assert.equal(phase.permissionMode, 'bypassPermissions')
+    assert.deepEqual(phase.arms, shape.arms)
+    assert.deepEqual(phase.tasks, shape.tasks)
+    assert.equal(phase.repetitions, shape.repetitions)
+  }
+})
+
 test('shipped phase configs pin the model, the CLI, the auth variable and the matrix', () => {
   for (const [id, shape] of Object.entries(PHASES)) {
     const phase = readJson(join(ROOT, 'phases', `${id}.json`))
