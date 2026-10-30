@@ -55,8 +55,15 @@ HEAD_SHA=$(git -C "$CLONE" rev-parse HEAD)
 [ "$HEAD_SHA" = "$PIN_COMMIT" ] || fail "pin mismatch: $CLONE is at $HEAD_SHA, arm.json pins $SHA ($PIN_COMMIT)"
 git -C "$CLONE" remote remove origin
 
-# Interlock drives the openspec CLI; /interlock:spec stops at its first command without it.
-command -v openspec >/dev/null 2>&1 || fail "the openspec CLI is not on PATH (npm install -g @fission-ai/openspec); /interlock:spec needs it"
+# Interlock drives the openspec CLI; /interlock:spec stops at its first command without it. The
+# version is pinned (arm.json pins.openspec, design D3) the way spec-kit pins uv: any other fails.
+WANT_OPENSPEC=$(field pins.openspec)
+[ -n "$WANT_OPENSPEC" ] || fail "pins.openspec is missing in $ARM_JSON"
+command -v openspec >/dev/null 2>&1 \
+  || fail "the openspec CLI is not on PATH; arm.json pins openspec $WANT_OPENSPEC (npm install -g @fission-ai/openspec@$WANT_OPENSPEC); /interlock:spec needs it"
+OPENSPEC_VERSION=$(openspec --version 2>/dev/null | head -n 1 | tr -d '[:space:]')
+[ "$OPENSPEC_VERSION" = "$WANT_OPENSPEC" ] \
+  || fail "openspec is ${OPENSPEC_VERSION:-(no version printed)}, but arm.json pins $WANT_OPENSPEC (npm install -g @fission-ai/openspec@$WANT_OPENSPEC)"
 
 mkdir -p .claude/testing
 cat > .claude/testing/profile.json <<'JSON'
