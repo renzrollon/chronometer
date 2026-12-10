@@ -78,6 +78,7 @@ const sha256 = text => createHash('sha256').update(text).digest('hex')
 // ---------------------------------------------------------------- fixtures
 
 const BRIEF = 'Add a hello() that returns the greeting.\n\ntests required, node:test, no sleeping, no ports\n'
+const CONTRACT = 'Module `src/hello.mjs` exports `hello()`.\n'
 const SNAPSHOT = {
   'package.json': JSON.stringify({ name: 'fixture-target', private: true, type: 'module', scripts: { test: 'node --test test/' } }, null, 2) + '\n',
   'CLAUDE.md': '# Fixture target\n\nNode, zero dependencies.\n',
@@ -172,7 +173,7 @@ function buildRoot(base) {
   const task = join(root, 'tasks', 'T1')
   mkdirSync(task, { recursive: true })
   writeFileSync(join(task, 'brief.md'), BRIEF)
-  writeFileSync(join(task, 'contract.md'), 'Module `src/hello.mjs` exports `hello()`.\n')
+  writeFileSync(join(task, 'contract.md'), CONTRACT)
   writeFileSync(join(task, 'allowed.txt'), 'src/hello.mjs\ntest/**\nREADME.md\nCHANGELOG.md\n')
   const hashes = files => Object.fromEntries(Object.entries(files).map(([path, text]) => [path, sha256(text)]))
   writeFileSync(
@@ -418,6 +419,8 @@ describe('driver end to end', { timeout: 600_000 }, () => {
 
       assert.match(ask.prompt, /\[\[stub:gate\]\]/)
       assert.equal(flagValue(ask.argv, '--resume'), undefined)
+      // {brief} is the brief followed by the contract: the hidden tests import what the contract names.
+      assert.ok(ask.prompt.endsWith(`${BRIEF.trim()}\n\n${CONTRACT.trim()}`), `the prompt ends with brief then contract: ${JSON.stringify(ask.prompt)}`)
 
       // The step changed nothing and ended with a question in its last paragraph.
       assert.ok(answer.argv.includes('--resume') || answer.argv.includes('--continue'))

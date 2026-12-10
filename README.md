@@ -2,7 +2,7 @@
 
 A workflow eval harness. It runs seven Claude Code workflows (the arms) on the same kettle tasks, one headless run at a time, and grades what each run produced. It measures the process (time, tokens, list-price cost, friction) and the outcome (hidden tests, the existing suite, integrity, scope, conventions, static deltas and judged quality).
 
-This README is the reference for the operator who runs a phase. To set up a runner and run one, follow [`docs/operator-guide.md`](docs/operator-guide.md) from an empty account to a deleted one. The design lives in `openspec/changes/build-workflow-eval-harness/` (`design.md` and `specs/`).
+This README is the reference for the operator who runs a phase. To set up a runner and run one, follow [`docs/operator-guide.md`](docs/operator-guide.md) from an empty account to a deleted one. The design lives in `openspec/changes/archive/2026-12-10-build-workflow-eval-harness/` (`design.md`); the current specs are in `openspec/specs/`.
 
 Nothing here spends money until you run a phase or a probe, and the driver will not start a phase until you have set its caps.
 
@@ -123,7 +123,7 @@ Each run:
 
      `<mode>` is the phase mode, or `plan` for a step that declares it.
    - A `shell` step gets the same clean environment and config directory.
-   - `{brief}`, `{task}`, `{cfg}` and the arm's declared `discover` tokens are substituted. A token whose glob matches zero or several paths stalls the run.
+   - `{brief}`, `{task}`, `{cfg}` and the arm's declared `discover` tokens are substituted. `{brief}` is the task's `brief.md` followed by its `contract.md`, so every arm sees the module paths and export names the hidden tests import. A token whose glob matches zero or several paths stalls the run.
 6. Continues a successful `claude` step by one rule:
    - A step with `repeatUntil` resumes with its own `continuePrompt` until the predicate holds, at most `max` times.
    - Any other step resumes with the shared answer ("No human is available. Take your own recommended answer, record it, and continue.") only when the tree and `HEAD` are unchanged and the result's last paragraph asks a question. This happens at most `gateRepeatLimit` times.

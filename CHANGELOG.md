@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix `bin/run.mjs`: the `{brief}` token is now the task's `brief.md` followed by its `contract.md`. The driver sent only the brief, so every arm had to guess the module paths and export names the hidden tests import, and `hidden-fail-to-pass` would have failed on naming rather than behaviour. No phase had run.
+- Add T4, the pickup board, to `phases/plan-mode-vs-vibe.json`, so the comparison covers the catalog's one HTML page. 30 runs instead of 24; the ceiling scales from $250 to $310.
 - Add repository skeleton for the workflow eval harness: package manifest, ignore rules, contributor rules.
 - Add canonical artifact path list and glob matcher.
 - Add `docs/operator-guide.md`: one path from an empty macOS account or Linux user to a finished plan-mode comparison and back to a deleted account, with every pin the code enforces named. `README.md` and `docs/workflow-test-plan.md` now link to it instead of carrying their own install steps.
