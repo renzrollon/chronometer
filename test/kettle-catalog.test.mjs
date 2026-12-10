@@ -820,7 +820,8 @@ test('the plan-mode runbook phases (docs/workflow-test-plan.md §1) validate wit
   const { validatePhase } = await load('../lib/phase.mjs')
   const shapes = {
     'plan-mode-smoke': { arms: ['plan-mode'], tasks: ['T1'], repetitions: 1 },
-    'plan-mode-vs-vibe': { arms: ['vibe', 'plan-mode'], tasks: ['T1', 'T3', 'T5', 'T8'], repetitions: 3 }
+    // T4 is the pickup board, the catalog's one HTML page, so the comparison covers a UI task.
+    'plan-mode-vs-vibe': { arms: ['vibe', 'plan-mode'], tasks: ['T1', 'T3', 'T4', 'T5', 'T8'], repetitions: 3 }
   }
   for (const [id, shape] of Object.entries(shapes)) {
     const phase = readJson(join(ROOT, 'phases', `${id}.json`))

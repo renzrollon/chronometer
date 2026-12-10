@@ -2,7 +2,7 @@
 
 This guide takes you from an empty macOS account or Linux user to a finished plan-mode comparison and back to an empty machine. Follow sections 1 to 6 in order. Nothing in it asks you to choose.
 
-The worked example is `phases/plan-mode-smoke.json` (one run), then `phases/plan-mode-vs-vibe.json` (24 runs). They are the only shipped phases whose caps are set. `README.md` is the reference for the driver, the outcomes, the caps and pre-registration. `docs/workflow-test-plan.md` holds the plan-mode checks and the per-arm reference.
+The worked example is `phases/plan-mode-smoke.json` (one run), then `phases/plan-mode-vs-vibe.json` (30 runs). They are the only shipped phases whose caps are set. `README.md` is the reference for the driver, the outcomes, the caps and pre-registration. `docs/workflow-test-plan.md` holds the plan-mode checks and the per-arm reference.
 
 Blocks marked `operator$` run on your own machine. Blocks marked `runner$` run as the runner account. Every home path is written `~`, `$HOME` or `<placeholder>`.
 
@@ -26,10 +26,10 @@ Every cost and `$` figure in this guide and in the report is a list-price estima
 | Sections 1 to 3 (code, tools, readiness, tasks) | no model calls | about 30 minutes |
 | Probes (section 4) | under $3 | a few minutes |
 | `plan-mode-smoke` | one run, stops at $30 | 10 to 40 minutes |
-| `plan-mode-vs-vibe` | 24 runs, stops at $250; expect $75 to $200 | 2 to 6 hours, plus any wait for a limit to reset |
+| `plan-mode-vs-vibe` | 30 runs, stops at $310; expect $95 to $250 | 3 to 8 hours, plus any wait for a limit to reset |
 | Judge | roughly $10 to $40 | 15 to 60 minutes |
 
-A 5-hour window and a weekly limit apply, and 24 Opus runs can reach either. See "Run a phase" for what happens at a limit.
+A 5-hour window and a weekly limit apply, and 30 Opus runs can reach either. See "Run a phase" for what happens at a limit.
 
 ## 1. Get the code
 
@@ -246,13 +246,13 @@ runner$ node bin/summary.mjs plan-mode-smoke
 
 Go on only when the status is `ok`, `steps plan -> bypassPermissions` appears, and the hidden tests show a number out of 9. Anything else: see "When a step fails".
 
-**Comparison phase.** 24 runs: two arms (plan-mode and `vibe`) on T1, T3, T5 and T8, three runs each, with the same per-step caps and a stop at $250.
+**Comparison phase.** 30 runs: two arms (plan-mode and `vibe`) on T1, T3, T4, T5 and T8, three runs each, with the same per-step caps and a stop at $310. T4 is the pickup board, an HTML page the TV by the door refreshes; it is the catalog's one UI task.
 
 ```sh
 runner$ caffeinate -i node bin/run.mjs phases/plan-mode-vs-vibe.json
 ```
 
-It prints one line per finished run and takes 2 to 6 hours. Keep the runner window open. If the driver says the ceiling was reached, the phase is partial: add `--partial` to the report command below.
+It prints one line per finished run and takes 3 to 8 hours. Keep the runner window open. If the driver says the ceiling was reached, the phase is partial: add `--partial` to the report command below.
 
 **Resume, usage limit and interruption.** Rerun the same command to resume: every cell that already has a row is skipped, whatever its status, so a failed cell is never retried. This holds when:
 - the driver stops with `usage limit at …`: it writes no row for that run and exits with code 75. Wait for the limit to reset, then run the same command; the stopped run starts over;
@@ -473,7 +473,7 @@ The table is keyed by doctor row id, then by the driver's own outcomes. Whenever
 | `usage limit at …`, exit code 75 | the plan's window or weekly limit was reached; no row was written | wait for the reset, then rerun the same command |
 | `harness_failure (subtype: success with is_error …)` or an authentication error | the token expired or the API refused | make a new token, export it in the runner window, rerun |
 | some comparison runs are `stalled` or `capped` | a finding, not a breakage: the report counts them separately and never scores them | carry on to judge and report |
-| the driver stops with the ceiling reached | the $250 estimate cap was hit | run the report with `--partial` |
+| the driver stops with the ceiling reached | the $310 estimate cap was hit | run the report with `--partial` |
 
 ## Other target repositories
 

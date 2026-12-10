@@ -4,11 +4,11 @@ Setup, run order, reading the results and cleanup are in [`docs/operator-guide.m
 
 §2 to §6 are reference: what the runner must satisfy, what each other arm does, and what to check after a run. You don't need them to finish the guide.
 
-Read with `README.md` (the reference for the driver, outcomes and caps) and `openspec/changes/build-workflow-eval-harness/design.md` (the decisions). Line numbers are as of commit `15314bf` plus the 2026-10-22 review's fixes.
+Read with `README.md` (the reference for the driver, outcomes and caps) and `openspec/changes/archive/2026-12-10-build-workflow-eval-harness/design.md` (the decisions). Line numbers are as of commit `15314bf` plus the 2026-10-22 review's fixes.
 
 ## 1. Run plan-mode: the plan-mode checks
 
-The tasks are kettle T1, T3, T5 and T8. The work-repo-a and work-repo-b tasks in `docs/task-requirements.md` §7 cannot run yet, because they need the harness changes in its §8.
+The tasks are kettle T1, T3, T4, T5 and T8. T4 is the pickup board, the catalog's one HTML page, so the comparison covers a UI task. The work-repo-a and work-repo-b tasks in `docs/task-requirements.md` §7 cannot run yet, because they need the harness changes in its §8.
 
 Every shared step lives in the guide. This table maps the steps that other parts of this file refer to:
 
@@ -20,7 +20,7 @@ Every shared step lives in the guide. This table maps the steps that other parts
 | 6 | Build and prove the tasks | guide §3 |
 | 7 | Probes | guide §4, plus the check below |
 | 8 | Smoke run: one plan-mode run on T1 | guide §4, plus the gate below |
-| 9 | Comparison run: `plan-mode-vs-vibe`, 24 runs | guide §4 |
+| 9 | Comparison run: `plan-mode-vs-vibe`, 30 runs | guide §4 |
 | 10 | Judge and report | guide §4 |
 | 11 and 12 | Bring the results back, read the scores | guide §5 |
 | 13 | Delete the runner account | guide §6 |
@@ -74,7 +74,7 @@ The guide's "When a step fails" is keyed by doctor row id and covers the account
 | Steps 7 to 10 | `usage limit at …` and exit code 75 | your plan's window or weekly limit was reached; no row was written | wait for the reset, then rerun the same command |
 | Steps 7 to 10 | `harness_failure (subtype: success with is_error …)` or an authentication error | the token expired or the API refused | make a new token, `export` it in the runner window, then rerun the failed command |
 | Step 9 | some runs are `stalled` or `capped` | a finding, not a breakage: the report counts them separately and never scores them | carry on to step 10 |
-| Step 9 | the driver stops with the ceiling reached | the $250 estimate cap was hit | step 10 with `--partial` on the report command |
+| Step 9 | the driver stops with the ceiling reached | the $310 estimate cap was hit | step 10 with `--partial` on the report command |
 
 ## 2. What the runner must satisfy
 
@@ -150,7 +150,7 @@ Shared after-run checks, for every arm. The row is the last line of `results/run
 Recipe (`arms/plan-mode/arm.json`):
 
 1. `setup.sh` is `exit 0`. The scaffold commit appends the autonomy block plus "Plan approval: do not ask for it. End the planning turn with the plan written; it is approved outside this session."
-2. Step 1: `claude -p --output-format stream-json --verbose --model claude-opus-5-5 --permission-mode plan --strict-mcp-config --max-budget-usd B --max-turns N "<tasks/T1/brief.md>"`. Gate rule: a turn that ends with `?` and changes no file is resumed with the shared answer, still in plan mode, at most 3 times.
+2. Step 1: `claude -p --output-format stream-json --verbose --model claude-opus-5-5 --permission-mode plan --strict-mcp-config --max-budget-usd B --max-turns N "<tasks/T1/brief.md, then tasks/T1/contract.md>"`. Gate rule: a turn that ends with `?` and changes no file is resumed with the shared answer, still in plan mode, at most 3 times.
 3. Discovery: `{planFile}` is the single match of `plans/*.md` under the run's `CLAUDE_CONFIG_DIR` (one level deep). 0 or ≥ 2 matches end the run `stalled: discover`.
 4. Step 2: `--resume <session id> --permission-mode bypassPermissions "The plan at <absolute path> is approved. Implement it now."` Gate rule again, under bypass; any permission denial here is `harness_failure: permission`.
 5. Evidence: the same glob, so `workflow-complete` proves a plan was written, not that it was implemented. The `fired` check is vacuous for this arm (no plugin, no marker).

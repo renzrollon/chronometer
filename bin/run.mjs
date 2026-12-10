@@ -883,7 +883,10 @@ async function executeRun({ ctx, cell, stamp }) {
     firstStepEvents: null,
     vars: null
   }
-  run.vars = { brief: readFileSync(join(root, 'tasks', cell.task, 'brief.md'), 'utf8').trim(), task: cell.task, cfg: null }
+  // `{brief}` is the owner's brief followed by the contract. The hidden tests import the module paths
+  // and export names the contract fixes, so an arm that never saw it would fail them on naming alone.
+  const taskText = file => readFileSync(join(root, 'tasks', cell.task, file), 'utf8').trim()
+  run.vars = { brief: `${taskText('brief.md')}\n\n${taskText('contract.md')}`, task: cell.task, cfg: null }
   if (await prepareRun({ ctx, run })) await runSteps({ ctx, run })
   run.endedMs = Date.now()
   run.stepStatus = resolveStatus(run.outcomes)
