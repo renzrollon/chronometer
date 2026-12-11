@@ -48,7 +48,8 @@ import {
   statSync,
   realpathSync,
   cpSync,
-  rmSync
+  rmSync,
+  chmodSync
 } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir, homedir } from 'node:os'
@@ -482,7 +483,7 @@ test('a failed oracle check is never cached as a pass', async () => {
 
 const ARMS = ['interlock', 'mattpocock', 'pstack', 'superpowers', 'spec-kit', 'vibe', 'plan-mode']
 const EXTERNAL = {
-  interlock: ['https://github.com/renzrollon/interlock', 'eff18b682904753fca6b4dbe7885924846003a91'],
+  interlock: ['https://github.com/renzrollon/interlock', 'f7b29006eebaca82cd9e694186deef3be1562854'],
   mattpocock: ['https://github.com/mattpocock/skills', '49dd158d1076134a641b33efb035946536778336'],
   pstack: ['https://github.com/cursor/plugins', 'd457567332aa6989e753ea289f30ea2bfbc80bc0'],
   superpowers: ['https://github.com/obra/superpowers', '2ce8aa15d05bd57213e6f746f953aafb7ded7a8b'],
@@ -652,6 +653,146 @@ test('a null source.url makes that arm setup.sh exit non-zero and name the field
       cleanup(holder, work)
     }
   }
+})
+
+test('the shipped interlock recipe loads the clone cli/, declares no marker, and pins the current releases', () => {
+  const arm = readArm('interlock')
+  assert.equal(arm.load.pathPrepend, 'cli', 'v1.24.0 ships its CLIs under cli/')
+  assert.equal(arm.bootstrapMarker, null, 'the preflight line is hook output; expectedPlugins proves the load')
+  assert.equal(arm.pins.interlock, '1.24.0')
+  assert.equal(arm.pins.openspec, '2.3.0')
+})
+
+// The interlock setup.sh checks (arm-recipes: Arm-specific recipe facts). Each case builds a throwaway
+// git source, points a copy of the arm at it, and runs setup with a test-written `node` first on PATH,
+// so no case depends on the Node that runs the tests.
+
+const INTERLOCK_NODE_FLOOR = 'v22.20.0'
+
+/** A throwaway git repository holding `files` ({ path: body | { body, mode } }); returns { dir, commit }. */
+function makeSource(files) {
+  const dir = tmp('src')
+  for (const [rel, spec] of Object.entries(files)) {
+    const { body, mode } = typeof spec === 'string' ? { body: spec, mode: 0o644 } : spec
+    put(dir, rel, body)
+    chmodSync(join(dir, rel), mode)
+  }
+  git(dir, 'init', '--quiet')
+  git(dir, 'add', '-A')
+  git(dir, 'commit', '--quiet', '-m', 'fixture')
+  return { dir, commit: git(dir, 'rev-parse', 'HEAD') }
+}
+
+const INTERLOCK_FILES = { 'cli/interlock-run': { body: '#!/bin/sh\nexit 0\n', mode: 0o755 } }
+
+/**
+ * Run the interlock arm's setup.sh against `source`, with a stub `node` that answers `--version` with
+ * `nodeVersion` (an empty string prints nothing) and runs the real node for anything else. `stubs` adds
+ * files to the stub directory, which comes first on PATH. `editArm` changes the arm copy before the run.
+ */
+function runInterlockSetup({ source, nodeVersion = INTERLOCK_NODE_FLOOR, stubs = {}, editArm = () => {} }) {
+  const holder = tmp('arm')
+  const work = tmp('work')
+  const stubDir = tmp('stub')
+  const cloneParent = tmp('clone')
+  try {
+    const copy = join(holder, 'interlock')
+    cpSync(join(ROOT, 'arms', 'interlock'), copy, { recursive: true })
+    const arm = readJson(join(copy, 'arm.json'))
+    arm.source = { url: source.dir, sha: source.commit }
+    editArm(arm)
+    writeFileSync(join(copy, 'arm.json'), JSON.stringify(arm, null, 2))
+    const versionLine = nodeVersion === '' ? ':' : `printf '%s\\n' '${nodeVersion}'`
+    put(
+      stubDir,
+      'node',
+      `#!/bin/sh\nif [ "\${1:-}" = "--version" ]; then ${versionLine}; exit 0; fi\nexec '${process.execPath}' "$@"\n`
+    )
+    chmodSync(join(stubDir, 'node'), 0o755)
+    for (const [name, body] of Object.entries(stubs)) {
+      put(stubDir, name, body)
+      chmodSync(join(stubDir, name), 0o755)
+    }
+    const run = spawnSync('sh', [join(copy, 'setup.sh')], {
+      cwd: work,
+      encoding: 'utf8',
+      env: {
+        PATH: [stubDir, join(ROOT, 'test', 'fixtures', 'bin'), '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+        HOME: work,
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_CONFIG_SYSTEM: '/dev/null',
+        GIT_CONFIG_NOSYSTEM: '1',
+        CHRONOMETER_ARM_DIR: join(cloneParent, 'clone'),
+        CHRONOMETER_TASK: 'T1'
+      }
+    })
+    return { status: run.status, output: `${run.stdout}${run.stderr}` }
+  } finally {
+    cleanup(holder, work, stubDir, cloneParent, source.dir)
+  }
+}
+
+test('interlock setup passes with the executable cli/interlock-run and a Node exactly at the floor', () => {
+  const run = runInterlockSetup({ source: makeSource(INTERLOCK_FILES) })
+  assert.equal(run.status, 0, run.output)
+})
+
+test('interlock setup refuses a clone with no cli/interlock-run, naming the path', () => {
+  const run = runInterlockSetup({ source: makeSource({ 'README.md': '# interlock\n' }) })
+  assert.notEqual(run.status, 0)
+  assert.match(run.output, /cli\/interlock-run/)
+})
+
+test('interlock setup refuses a cli/interlock-run that is a directory, naming the path', () => {
+  const run = runInterlockSetup({ source: makeSource({ 'cli/interlock-run/inner.sh': { body: '#!/bin/sh\n', mode: 0o755 } }) })
+  assert.notEqual(run.status, 0)
+  assert.match(run.output, /cli\/interlock-run/)
+})
+
+test('interlock setup refuses an arm with no load.pathPrepend, naming the field', () => {
+  const run = runInterlockSetup({
+    source: makeSource(INTERLOCK_FILES),
+    editArm: arm => {
+      delete arm.load.pathPrepend
+    }
+  })
+  assert.notEqual(run.status, 0)
+  assert.match(run.output, /load\.pathPrepend/)
+})
+
+test('interlock setup refuses another OpenSpec version, naming both', () => {
+  const run = runInterlockSetup({
+    source: makeSource(INTERLOCK_FILES),
+    stubs: { openspec: '#!/bin/sh\necho 2.0.0\n' }
+  })
+  assert.notEqual(run.status, 0)
+  assert.match(run.output, /2\.0\.0/)
+  assert.match(run.output, /2\.3\.0/)
+})
+
+test('interlock setup refuses Node 22.13.0 and names it with the 22.20.0 floor', () => {
+  const run = runInterlockSetup({ source: makeSource(INTERLOCK_FILES), nodeVersion: 'v22.13.0' })
+  assert.notEqual(run.status, 0)
+  assert.match(run.output, /22\.13\.0/)
+  assert.match(run.output, /22\.20\.0/)
+})
+
+test('interlock setup compares Node numerically: 22.9.0 is below 22.20.0', () => {
+  const run = runInterlockSetup({ source: makeSource(INTERLOCK_FILES), nodeVersion: 'v22.9.0' })
+  assert.notEqual(run.status, 0, 'a string comparison would let 22.9.0 through')
+  assert.match(run.output, /22\.9\.0/)
+  assert.match(run.output, /22\.20\.0/)
+})
+
+test('interlock setup accepts a newer major whose minor is below the floor minor', () => {
+  const run = runInterlockSetup({ source: makeSource(INTERLOCK_FILES), nodeVersion: 'v24.1.0' })
+  assert.equal(run.status, 0, run.output)
+})
+
+test('interlock setup refuses a Node that prints no version, naming that', () => {
+  const run = runInterlockSetup({ source: makeSource(INTERLOCK_FILES), nodeVersion: '' })
+  assert.notEqual(run.status, 0)
+  assert.match(run.output, /\(no version printed\)/)
 })
 
 // --- catalog half: tasks ----------------------------------------------------
@@ -828,7 +969,7 @@ test('the plan-mode runbook phases (docs/workflow-test-plan.md §1) validate wit
     assert.equal(phase.id, id)
     assert.deepEqual(validatePhase(phase).errors, [], `${id} validates`)
     assert.equal(phase.model, 'claude-opus-5-5')
-    assert.equal(phase.cli, '2.1.307')
+    assert.equal(phase.cli, '2.1.337')
     assert.equal(phase.permissionMode, 'bypassPermissions')
     assert.deepEqual(phase.arms, shape.arms)
     assert.deepEqual(phase.tasks, shape.tasks)
@@ -840,7 +981,7 @@ test('shipped phase configs pin the model, the CLI, the auth variable and the ma
   for (const [id, shape] of Object.entries(PHASES)) {
     const phase = readJson(join(ROOT, 'phases', `${id}.json`))
     assert.equal(phase.model, 'claude-opus-5-5')
-    assert.equal(phase.cli, '2.1.307')
+    assert.equal(phase.cli, '2.1.337')
     assert.equal(phase.authVar, 'CLAUDE_CODE_OAUTH_TOKEN')
     assert.equal(phase.gateRepeatLimit, 3)
     assert.deepEqual([...phase.arms].sort(), [...ARMS].sort())

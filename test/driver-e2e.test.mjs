@@ -59,6 +59,8 @@ import { dirname, join, resolve } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { MODEL_PRICES } from '../lib/prices.mjs'
+
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const STUB_BIN = join(REPO, 'test', 'fixtures', 'bin')
 const SHELL_STEP = join(STUB_BIN, 'shell-step.mjs')
@@ -97,6 +99,7 @@ const AUTONOMY =
   'No human is available. Take your own recommended answer and record it. Never push, open pull requests or create worktrees.\n'
 
 const claudeStep = (keyword, extra = {}) => ({ kind: 'claude', prompt: `[[stub:${keyword}]] {brief}`, flags: [], resume: 'none', ...extra })
+const shellCommand = command => ({ kind: 'shell', command })
 const shellStep = mode => ({ kind: 'shell', command: `'${process.execPath}' '${SHELL_STEP}' ${mode}` })
 
 /** Fixture arms. `setupExit` makes setup.sh fail with that code. */
@@ -123,6 +126,13 @@ const ARMS = {
   'fx-turns': { steps: [claudeStep('max-turns')] },
   'fx-hang': { steps: [claudeStep('hang')] },
   'fx-shell-burn': { steps: [shellStep('burn')] },
+  // The clone's cli/ is first on PATH: its fx-tool must win over the one on the driver's PATH.
+  'fx-path-prepend': {
+    load: { method: 'none', pathPrepend: 'cli' },
+    setupBody:
+      '#!/bin/sh\nset -e\nmkdir -p "$CHRONOMETER_ARM_DIR/cli"\nprintf \'#!/bin/sh\\necho clone-ran > clone-ran\\n\' > "$CHRONOMETER_ARM_DIR/cli/fx-tool"\nchmod +x "$CHRONOMETER_ARM_DIR/cli/fx-tool"\n',
+    steps: [shellCommand('fx-tool')],
+  },
   'fx-bad-setup': { setupExit: 1, steps: [claudeStep('plain')] },
   'fx-spawn': { steps: [claudeStep('die-early')] },
   'fx-subtype': { steps: [claudeStep('weird-subtype')] },
@@ -144,7 +154,7 @@ function writeArm(root, name, spec) {
   const arm = {
     name,
     source: null,
-    load: { method: 'none' },
+    load: spec.load ?? { method: 'none' },
     expectedPlugins: [],
     expectedSkills: [],
     bootstrapMarker: null,
@@ -155,7 +165,9 @@ function writeArm(root, name, spec) {
   if (spec.branch) arm.branch = spec.branch
   writeFileSync(join(dir, 'arm.json'), JSON.stringify(arm, null, 2) + '\n')
   // The setup file lands in the scaffold commit, so it must stay out of diff.patch.
-  const setup = spec.setupExit
+  const setup = spec.setupBody
+    ? spec.setupBody
+    : spec.setupExit
     ? `#!/bin/sh\necho "fixture setup failing on purpose" >&2\nexit ${spec.setupExit}\n`
     : `#!/bin/sh\nset -e\n[ -n "${'$'}{CHRONOMETER_TASK:-}" ] || { echo "CHRONOMETER_TASK is not set" >&2; exit 7; }\necho "arm=${name} task=${'$'}CHRONOMETER_TASK branch=$(git rev-parse --abbrev-ref HEAD)" > fixture-setup.txt\n`
   writeFileSync(join(dir, 'setup.sh'), setup, { mode: 0o755 })
@@ -337,6 +349,22 @@ describe('driver end to end', { timeout: 600_000 }, () => {
     rmSync(base, { recursive: true, force: true })
   })
 
+  describe('a shell step on an arm that prepends the clone to PATH', () => {
+    const PHASE = 'e2e-path-prepend'
+    test("the clone's fx-tool wins over the one on the driver's PATH", () => {
+      const decoy = join(env.base, 'decoy-bin')
+      mkdirSync(decoy, { recursive: true })
+      writeFileSync(join(decoy, 'fx-tool'), '#!/bin/sh\necho path-ran > path-ran\n', { mode: 0o755 })
+      const result = node(env, RUN, [writePhase(env, PHASE, ['fx-path-prepend'])], `${decoy}:${STUB_BIN}`)
+      assert.equal(result.status, 0, `bin/run.mjs exited ${result.status}\nstdout: ${result.stdout?.slice(-1500)}\nstderr: ${result.stderr?.slice(-1500)}`)
+      const row = rowOf(env, PHASE, 'fx-path-prepend')
+      assert.equal(row.status, 'ok', `${row.status} ${row.reason ?? ''}`)
+      const patch = readFileSync(join(runDirOf(env, 'T1', 'fx-path-prepend'), 'diff.patch'), 'utf8')
+      assert.match(patch, /clone-ran/)
+      assert.doesNotMatch(patch, /path-ran/)
+    })
+  })
+
   describe('a two-arm, one-task phase', () => {
     const PHASE = 'e2e-main'
     before(() => {
@@ -356,6 +384,8 @@ describe('driver end to end', { timeout: 600_000 }, () => {
           assert.equal(step.exitCode, 0)
         }
         assert.equal(hiddenOf(runDirOf(env, 'T1', arm)).status, 'pass')
+        assert.equal(row.cost.status, 'observed', `${arm}: cost ${row.cost.status} ${row.cost.reason ?? ''}`)
+        assert.ok(row.cost.reason.includes(MODEL_PRICES.id), `${arm}: cost reason "${row.cost.reason}" does not name ${MODEL_PRICES.id}`)
       }
     })
 
