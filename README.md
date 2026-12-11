@@ -63,7 +63,7 @@ Every run also gets `CLAUDE_CONFIG_DIR` (a new, empty directory under the system
 
 Setup, the worked example, reading the results and cleanup are in [`docs/operator-guide.md`](docs/operator-guide.md). The order of the commands, without the install steps, is:
 
-1. `node bin/doctor.mjs <phase>` (add `--network` once), until no row fails.
+1. `node bin/doctor.mjs <phase>` (add `--network` once), until no row fails except `phase.builtin-skills` (and, for `phase-0`, `phase.probes`). Those rows clear once step 3 has written the probe outputs; rerun the doctor after step 3 and expect exit 0.
 2. Build and prove the kettle inputs. No model call is made:
 
    ```sh
@@ -156,12 +156,12 @@ A stored run lives in `runs/<stamp>/<task>/<arm>/<rep>/`:
 
 ### Outcomes
 
-Every run that starts ends with exactly one status and gets exactly one row in `results/runs.jsonl`. When several statuses apply, the run takes the first that applies, in this order: `contaminated`, `harness_failure`, `capped`, `stalled`, `ok`. Only `ok` runs are scored. The others are counted, and a capped or stalled run's hidden pass fraction is shown, but it is never a trial.
+Every run that finishes ends with exactly one status and gets exactly one row in `results/runs.jsonl`. A run stopped by a usage limit or an interrupt gets none (see "Resume and interruption"). When several statuses apply, the run takes the first that applies, in this order: `contaminated`, `harness_failure`, `capped`, `stalled`, `ok`. Only `ok` runs are scored. The others are counted, and a capped or stalled run's hidden pass fraction is shown, but it is never a trial.
 
 | Status | Reason prefixes |
 |---|---|
 | `ok` | none |
-| `capped` | `cap`: `error_max_turns`, `error_max_budget_usd`, `wall-clock`, or `shell budget` |
+| `capped` | `cap`: `error_max_turns`, `error_max_budget_usd`, `wall-clock`, `shell budget`, or `context` (a full context window or an over-long output, which the CLI reports as a `success` result with `is_error`) |
 | `stalled` | `gate`, `repeat`, `discover`, `shell` (a non-zero exit) |
 | `harness_failure` | `spawn`, `setup`, `subtype`, `pin`, `fired`, `permission` |
 | `contaminated` | `leakage` |
@@ -173,6 +173,8 @@ Every run that starts ends with exactly one status and gets exactly one row in `
 Rerun the same command to resume. Every cell that already has a row is skipped, whatever its status, so a cell that failed is never retried.
 
 If you stop the driver with Ctrl-C or SIGTERM, it kills the running step's process group, removes that run's work and config directories, and writes no row. The next start reruns that cell in a new run directory. The interrupted run's directory is left as it was.
+
+A usage limit stops the phase the same way, with exit code 75 and the message `usage limit at <task>/<arm>/<rep> step <n>: …`. That happens when a `claude` step's result is the CLI's usage-limit or rate-limit error (`api_error_status` 429 or the limit wording, `isUsageLimit` in `lib/claude-p.mjs`), or when a `shell` step exits non-zero and the last message of a transcript it wrote is the CLI's `<synthetic>` usage-limit error. Wait for the limit to reset and start the same command. The phase ceiling adds up ledger rows, so the stopped run's spend before the limit is not counted.
 
 ### Caps
 

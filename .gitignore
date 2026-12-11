@@ -56,6 +56,7 @@ reports/
 runs/
 results/
 probes/*/
+probes/builtin-skills.json
 
 # Names private work-repository commits and features: never pushed (docs/task-requirements.md §9 decision 2)
 docs/task-requirements.md

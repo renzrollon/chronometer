@@ -23,7 +23,9 @@
 //   api-error     touches nothing, ends `success` with is_error true and an
 //                 api_error_status, the CLI's shape for a rejected token
 //   usage-limit   touches nothing, ends `success` with is_error true, api_error_status
-//                 429 and the CLI's "usage limit reached" text
+//                 429 and the CLI's "usage limit reached" text; its assistant message is the
+//                 one the real CLI writes for an API error: model `<synthetic>`, zero usage,
+//                 and `isApiErrorMessage: true` on the transcript line
 //
 // Every invocation appends one JSON line to $HOME/stub-calls.jsonl (argv, cwd,
 // config dir, branch, scaffold facts), so a test reads what the driver sent
@@ -223,10 +225,20 @@ function finish() {
 
   const usage = { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
   const messageId = `msg_${sessionId}_${turn}`
+  // The CLI's own error message (a usage limit) is `<synthetic>` and costs nothing.
+  const synthetic = state.scenario === 'usage-limit'
+  const assistantUsage = synthetic ? { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } : usage
   const assistant = {
     type: 'assistant',
     session_id: sessionId,
-    message: { id: messageId, type: 'message', role: 'assistant', model: MODEL, content: [{ type: 'text', text: text || '(stopped)' }], usage },
+    message: {
+      id: messageId,
+      type: 'message',
+      role: 'assistant',
+      model: synthetic ? '<synthetic>' : MODEL,
+      content: [{ type: 'text', text: text || '(stopped)' }],
+      usage: assistantUsage,
+    },
   }
   emit(assistant)
 
@@ -234,7 +246,8 @@ function finish() {
   const slug = realpathSync(cwd).replace(/[^A-Za-z0-9]/g, '-')
   const dir = join(cfg, 'projects', slug)
   mkdirSync(dir, { recursive: true })
-  appendFileSync(join(dir, `${sessionId}.jsonl`), JSON.stringify({ ...assistant, cwd, sessionId }) + '\n')
+  const line = { ...assistant, cwd, sessionId, ...(synthetic ? { isApiErrorMessage: true } : {}) }
+  appendFileSync(join(dir, `${sessionId}.jsonl`), JSON.stringify(line) + '\n')
 
   const isError = subtype !== 'success' || state.scenario === 'api-error' || state.scenario === 'usage-limit'
   emit({

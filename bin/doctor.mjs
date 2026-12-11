@@ -56,6 +56,14 @@ const NO_NETWORK = '--network not passed'
 const SHARED_HOMES = new Set(['Shared', 'Guest'])
 /** ~/.ssh entries that hold no private key. */
 const isPublicSshEntry = name => name.endsWith('.pub') || name.startsWith('known_hosts') || name === 'config' || name === 'authorized_keys'
+/**
+ * Files under $HOME that hold a git-host credential, looked at with lstat only and never read:
+ * git's credential-store files (the legacy path and its XDG default), the netrc git's HTTPS
+ * transport reads on its own, and the GitHub CLI's hosts file.
+ */
+export const FORGE_CREDENTIAL_FILES = Object.freeze(['.git-credentials', join('.config', 'git', 'credentials'), '.netrc', join('.config', 'gh', 'hosts.yml')])
+/** Variables the GitHub CLI and GitHub tooling read a token from. */
+export const FORGE_TOKEN_NAMES = Object.freeze(['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'])
 
 export const API_URL = 'https://api.anthropic.com'
 export const PYPI_URLS = Object.freeze(['https://pypi.org', 'https://files.pythonhosted.org'])
@@ -68,7 +76,7 @@ export const REQUIREMENTS = Object.freeze({
   'env.disposable-marker': `${DISPOSABLE_RUNNER_VAR}=1 declares this machine disposable`,
   'env.auth': "the phase's authentication variable is set and non-empty",
   'env.updates-off': 'DISABLE_UPDATES=1, so the CLI cannot update itself mid-phase',
-  'env.login-clean': 'the login profile adds no authentication, ANTHROPIC_*, CLAUDE_* or KETTLE_REPO variable',
+  'env.login-clean': 'the login profile adds no authentication, git-host token, ANTHROPIC_*, CLAUDE_* or KETTLE_REPO variable',
   'tool.node': 'node meets the package.json engines.node floor in both environments',
   'tool.git': 'git is on PATH in both environments',
   'tool.claude': 'claude equals the phase CLI pin in both environments',
@@ -176,13 +184,14 @@ export function forgeCredentialsRow({ found, unread = [] }) {
   if (found.length > 0) {
     const steps = []
     if (found.some(path => path.endsWith('hosts.yml'))) steps.push('log out of the GitHub CLI (`gh auth logout`) before running a phase')
-    if (found.some(path => path.endsWith('.git-credentials'))) steps.push('delete ~/.git-credentials')
+    const files = found.filter(path => !path.endsWith('hosts.yml') && !path.startsWith('~/.ssh/'))
+    if (files.length > 0) steps.push(`delete ${list(files)}`)
     if (found.some(path => path.startsWith('~/.ssh/'))) steps.push('move private keys out of ~/.ssh on this account')
     steps.push('then rerun node bin/doctor.mjs')
     return row(id, STATUS.FAIL, `stored git-host credentials found (contents not read): ${list(found)}; an arm under bypassPermissions could fetch the answer commit with them; ${notChecked}`, steps.join('; '))
   }
   if (unread.length > 0) return unobserved(id, `could not list ${list(unread)}; ${notChecked}`)
-  return row(id, STATUS.PASS, `no ~/.git-credentials, no GitHub CLI hosts file, no private key in ~/.ssh; ${notChecked}`)
+  return row(id, STATUS.PASS, `no ~/.git-credentials, ~/.config/git/credentials or ~/.netrc, no GitHub CLI hosts file, no private key in ~/.ssh; ${notChecked}`)
 }
 
 // --- environment rows ---------------------------------------------------------------------------
@@ -224,9 +233,9 @@ export function updatesOffRow({ value }) {
   return row(id, STATUS.FAIL, `DISABLE_UPDATES is ${value === undefined ? 'unset' : 'not 1'}; expected 1`, 'export DISABLE_UPDATES=1 in the login profile')
 }
 
-/** True for a name the login profile must not add: an auth variable, ANTHROPIC_*, CLAUDE_* or KETTLE_REPO. */
+/** True for a name the login profile must not add: an auth variable, a git-host token, ANTHROPIC_*, CLAUDE_* or KETTLE_REPO. */
 export function isForbiddenLoginName(name, authVars = []) {
-  return authVars.includes(name) || name.startsWith('ANTHROPIC_') || name.startsWith('CLAUDE_') || name === 'KETTLE_REPO'
+  return authVars.includes(name) || FORGE_TOKEN_NAMES.includes(name) || name.startsWith('ANTHROPIC_') || name.startsWith('CLAUDE_') || name === 'KETTLE_REPO'
 }
 
 /** Variable names in `env` output, values dropped on the spot. */
@@ -249,14 +258,17 @@ export function loginCleanRow({ passed, printed, unobservedReason = null, authVa
   const given = new Set(passed)
   const added = printed.filter(name => !given.has(name) && isForbiddenLoginName(name, authVars)).sort()
   if (added.length > 0) {
+    const forge = added.filter(name => FORGE_TOKEN_NAMES.includes(name))
     return row(
       id,
       STATUS.FAIL,
       `the login profile adds ${list(added)} (values not shown); every claude child starts in that login shell, so these reach every arm`,
-      `remove the export of ${list(added)} from ${profile} (and any file it sources); export the token, and KETTLE_REPO when needed, per session only`
+      `remove the export of ${list(added)} from ${profile} (and any file it sources); export the token, and KETTLE_REPO when needed, per session only${
+        forge.length > 0 ? `; never set ${list(forge)} on the runner at all: an arm could fetch the answer commit with it` : ''
+      }`
     )
   }
-  return row(id, STATUS.PASS, `the login shell adds none of ${list([...authVars, 'ANTHROPIC_*', 'CLAUDE_*', 'KETTLE_REPO'])}`)
+  return row(id, STATUS.PASS, `the login shell adds none of ${list([...authVars, ...FORGE_TOKEN_NAMES, 'ANTHROPIC_*', 'CLAUDE_*', 'KETTLE_REPO'])}`)
 }
 
 // --- tool rows ----------------------------------------------------------------------------------
@@ -344,11 +356,11 @@ export function armToolRow({ tool, needing, wouldNeed, pins, unreadArms = [], pa
   }
   const need = declared.length === 1 ? { kind: 'equal', pin: declared[0] } : { kind: 'present' }
   const pin = need.kind === 'equal' ? need.pin : null
+  // uv: no inlined `curl | sh`. The installer script edits the login profile unless told not to, and a
+  // pipe skips the checksum: the guide unpacks the release archive after checking its .sha256.
   const install =
     tool === 'uv'
-      ? pin
-        ? `install uv ${pin} (curl -LsSf https://astral.sh/uv/${pin}/install.sh | sh)`
-        : 'install uv (curl -LsSf https://astral.sh/uv/install.sh | sh)'
+      ? `install uv${pin ? ` ${pin}` : ''} as docs/operator-guide.md §2 "The tools" does (save the release archive and its .sha256 to files, check the sum, then unpack uv into ~/.local/bin; no installer script edits the login profile)`
       : `npm install -g @fission-ai/openspec${pin ? `@${pin}` : ''}`
   return toolRow({ id, parent, login, need, fix: `${install}, first on PATH in the login profile`, extraDetail: `needed by ${list(needing)}` })
 }
@@ -507,20 +519,67 @@ function loginShellMissing(exists) {
   return exists('/bin/zsh') || exists('/bin/bash') ? null : 'neither /bin/zsh nor /bin/bash exists, so the login shell claude children start in cannot be run'
 }
 
-/** One tool in the login shell, looked up from the grading environment (no authentication variable). */
-export function lookLogin(tool, { loginEnv, exists, spawn = spawnSync }) {
+/**
+ * Login-shell output with secret-shaped text removed, for a row: the value of anything shaped like
+ * an assignment (`NAME=value`, `+export NAME=value` from xtrace, `'NAME=a b'`, `NAME="a b"`) becomes
+ * `NAME=…`, and any `sk-ant-` token becomes `sk-ant-…`. A profile under `set -x` that exports a
+ * secret would otherwise print its value into the report.
+ */
+export function redactShellText(text) {
+  return String(text ?? '')
+    .replace(/sk-ant-[A-Za-z0-9_-]*/g, 'sk-ant-…')
+    .replace(/(['"])([A-Za-z_][A-Za-z0-9_]*)=[^'"\n]*\1/g, '$1$2=…$1')
+    .replace(/\b([A-Za-z_][A-Za-z0-9_]*)=(?!…)("[^"\n]*"?|'[^'\n]*'?|\S*)/g, '$1=…')
+}
+
+const TIMED_OUT = `timed out after ${LOOKUP_TIMEOUT_MS / 1000} s`
+
+/**
+ * One doctor pass shares one gate, `{ timedOut: string|null }`, across its login-shell lookups.
+ * After the first timeout a hanging login profile would make every later lookup wait out the same
+ * timeout, so the rest are not started.
+ */
+function skippedAfterTimeout(gate) {
+  return gate?.timedOut ? `not started: ${gate.timedOut} ${TIMED_OUT} earlier in this pass (the login profile may hang), so no later login-shell lookup was started` : null
+}
+
+function noteTimeout(gate, what) {
+  if (gate && !gate.timedOut) gate.timedOut = what
+}
+
+/**
+ * One tool in the login shell, looked up from the grading environment (no authentication variable).
+ * The inner script exits 1 when `command -v` finds nothing (dash's own status is 127), so exit 1
+ * with empty stderr is the only not-found shape; any other early exit is `unobserved`.
+ *
+ * @param {{ loginEnv: object, exists: Function, spawn?: Function, gate?: { timedOut: string|null }|null }} o
+ */
+export function lookLogin(tool, { loginEnv, exists, spawn = spawnSync, gate = null }) {
   const missingShell = loginShellMissing(exists)
   if (missingShell) return { unobserved: missingShell }
-  const [file, ...args] = loginShellArgv('/bin/sh', ['-c', 'command -v "$1" && "$1" --version', 'sh', tool], { exists })
+  const skipped = skippedAfterTimeout(gate)
+  if (skipped) return { unobserved: skipped }
+  const [file, ...args] = loginShellArgv('/bin/sh', ['-c', 'command -v "$1" || exit 1; "$1" --version', 'sh', tool], { exists })
   const run = spawn(file, args, { env: loginEnv, cwd: tmpdir(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: LOOKUP_TIMEOUT_MS })
-  if (run.error) return { unobserved: `login-shell lookup of ${tool} failed: ${run.error.code === 'ETIMEDOUT' ? `timed out after ${LOOKUP_TIMEOUT_MS / 1000} s` : messageOf(run.error)}` }
+  if (run.error) {
+    if (run.error.code === 'ETIMEDOUT') {
+      noteTimeout(gate, `the login-shell lookup of ${tool}`)
+      return { unobserved: `login-shell lookup of ${tool} failed: ${TIMED_OUT}` }
+    }
+    return { unobserved: `login-shell lookup of ${tool} failed: ${messageOf(run.error)}` }
+  }
   if (run.signal) return { unobserved: `login-shell lookup of ${tool} was killed by ${run.signal}` }
   const lines = String(run.stdout ?? '').split('\n').map(line => line.trim())
   const at = lines.findIndex(line => line.startsWith('/') && basename(line) === tool)
-  if (at === -1) return run.status === 0 ? { unobserved: `the login shell printed no path for ${tool}` } : { missing: true }
+  if (at === -1) {
+    if (run.status === 0) return { unobserved: `the login shell printed no path for ${tool}` }
+    const stderr = String(run.stderr ?? '').trim()
+    if (run.status === 1 && stderr === '') return { missing: true }
+    return { unobserved: `the login shell exited ${run.status} before printing a path for ${tool}${stderr ? `: ${redactShellText(stderr).slice(0, 200)}` : ''}` }
+  }
   const path = lines[at]
   const said = `${lines.slice(at + 1).join('\n')}\n${run.stderr ?? ''}`
-  if (run.status !== 0) return { path, error: `exit ${run.status}${said.trim() ? `: ${said.trim().slice(0, 200)}` : ''}` }
+  if (run.status !== 0) return { path, error: `exit ${run.status}${said.trim() ? `: ${redactShellText(said.trim()).slice(0, 200)}` : ''}` }
   return { path, version: versionIn(said), printed: lines.slice(at + 1).find(Boolean) ?? '' }
 }
 
@@ -653,7 +712,7 @@ function observeOtherHomes(home) {
 function observeForgeCredentials(home) {
   const found = []
   const unread = []
-  for (const rel of ['.git-credentials', join('.config', 'gh', 'hosts.yml')]) {
+  for (const rel of FORGE_CREDENTIAL_FILES) {
     try {
       lstatSync(join(home, rel))
       found.push(`~/${rel}`)
@@ -672,11 +731,17 @@ function observeForgeCredentials(home) {
   return { found, unread }
 }
 
-function observeLoginEnv({ loginEnv, exists, spawn = spawnSync }) {
+function observeLoginEnv({ loginEnv, exists, spawn = spawnSync, gate = null }) {
   const missingShell = loginShellMissing(exists)
   if (missingShell) return { printed: null, unobservedReason: missingShell }
+  const skipped = skippedAfterTimeout(gate)
+  if (skipped) return { printed: null, unobservedReason: skipped }
   const [file, ...args] = loginShellArgv('/usr/bin/env', [], { exists })
   const run = spawn(file, args, { env: loginEnv, cwd: tmpdir(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: LOOKUP_TIMEOUT_MS })
+  if (run.error?.code === 'ETIMEDOUT') {
+    noteTimeout(gate, 'the login shell running /usr/bin/env')
+    return { printed: null, unobservedReason: `the login shell running /usr/bin/env ${TIMED_OUT}` }
+  }
   if (run.error) return { printed: null, unobservedReason: `the login shell could not run /usr/bin/env: ${messageOf(run.error)}` }
   if (run.status !== 0) return { printed: null, unobservedReason: `the login shell running /usr/bin/env exited ${run.status ?? run.signal}` }
   return { printed: namesInEnvOutput(run.stdout) }
@@ -728,17 +793,18 @@ function observeWorkRoot(workRoot, { root, env }) {
   }
 }
 
-async function reach(urls, fetchImpl) {
-  const results = []
-  for (const url of urls) {
-    try {
-      const response = await fetchImpl(url, { method: 'HEAD', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
-      results.push({ url, ok: true, status: response.status })
-    } catch (error) {
-      results.push({ url, ok: false, error: `${error?.cause?.code ?? error?.name ?? 'error'}: ${messageOf(error?.cause ?? error)}`.slice(0, 200) })
-    }
-  }
-  return results
+/** One HEAD request per URL, all at once; results in `urls` order. */
+function reach(urls, fetchImpl) {
+  return Promise.all(
+    urls.map(async url => {
+      try {
+        const response = await fetchImpl(url, { method: 'HEAD', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) })
+        return { url, ok: true, status: response.status }
+      } catch (error) {
+        return { url, ok: false, error: `${error?.cause?.code ?? error?.name ?? 'error'}: ${messageOf(error?.cause ?? error)}`.slice(0, 200) }
+      }
+    })
+  )
 }
 
 function gitText(root, args) {
@@ -784,7 +850,7 @@ async function guarded(id, fn, extra) {
  * Gather every observation and build every row. Returns `{ header, notes, rows }`.
  * Throws UsageError when the phase cannot be used.
  */
-export async function collect({ phaseArg = null, network = false, env = process.env, exists = existsSync, fetch: fetchImpl = globalThis.fetch, geteuid = process.geteuid } = {}) {
+export async function collect({ phaseArg = null, network = false, env = process.env, exists = existsSync, fetch: fetchImpl = globalThis.fetch, geteuid = process.geteuid, loginSpawn = spawnSync } = {}) {
   const root = harnessRoot(env)
   const scope = loadScope({ root, phaseArg })
   const home = env.HOME || homedir()
@@ -802,9 +868,10 @@ export async function collect({ phaseArg = null, network = false, env = process.
       return { unobserved: messageOf(error) }
     }
   }
+  const gate = { timedOut: null }
   const loginOf = tool => {
     try {
-      return lookLogin(tool, { loginEnv, exists })
+      return lookLogin(tool, { loginEnv, exists, spawn: loginSpawn, gate })
     } catch (error) {
       return { unobserved: messageOf(error) }
     }
@@ -819,7 +886,7 @@ export async function collect({ phaseArg = null, network = false, env = process.
   rows.push(await guarded('env.updates-off', () => updatesOffRow({ value: env.DISABLE_UPDATES })))
   rows.push(
     await guarded('env.login-clean', () =>
-      loginCleanRow({ passed: Object.keys(loginEnv), ...observeLoginEnv({ loginEnv, exists }), authVars: scope.authVars, profile: profile.profile })
+      loginCleanRow({ passed: Object.keys(loginEnv), ...observeLoginEnv({ loginEnv, exists, spawn: loginSpawn, gate }), authVars: scope.authVars, profile: profile.profile })
     )
   )
 
@@ -927,15 +994,18 @@ export async function collect({ phaseArg = null, network = false, env = process.
     { id: 'net.github', needing: githubNeeding, wouldNeed: allArms.filter(name => hostsOf(name).github.length > 0), urls: githubUrls, unread: unreadArms },
     { id: 'net.pypi', needing: pypiNeeding, wouldNeed: allArms.filter(name => hostsOf(name).pypi), urls: [...PYPI_URLS], unread: unreadArms }
   ]
-  for (const net of nets) {
-    rows.push(
-      await guarded(net.id, async () => {
-        const base = { id: net.id, network, needing: net.needing, wouldNeed: net.wouldNeed, urls: net.urls, unreadArms: net.unread }
-        if (!network || net.needing.length === 0) return netRow(base)
-        return netRow({ ...base, results: await reach(net.urls, fetchImpl) })
-      })
-    )
-  }
+  // Every host at once; Promise.all keeps the rows in `nets` order.
+  rows.push(
+    ...(await Promise.all(
+      nets.map(net =>
+        guarded(net.id, async () => {
+          const base = { id: net.id, network, needing: net.needing, wouldNeed: net.wouldNeed, urls: net.urls, unreadArms: net.unread }
+          if (!network || net.needing.length === 0) return netRow(base)
+          return netRow({ ...base, results: await reach(net.urls, fetchImpl) })
+        })
+      )
+    ))
+  )
 
   const notes = [...scope.notes]
   if (unreadArms.length > 0) notes.push(`unobserved: in-scope arms with no readable arms/<name>/arm.json: ${list(unreadArms)}`)
@@ -956,9 +1026,10 @@ function parseArgs(argv) {
 
 /**
  * Run the command line. Resolves to the exit code; never calls process.exit.
- * `exists`, `fetch` and `geteuid` are injectable for tests.
+ * `exists`, `fetch`, `geteuid` and `loginSpawn` (the spawn behind every login-shell lookup) are
+ * injectable for tests.
  */
-export async function main(argv, { env = process.env, log = console.log, warn = console.error, exists = existsSync, fetch: fetchImpl = globalThis.fetch, geteuid = process.geteuid } = {}) {
+export async function main(argv, { env = process.env, log = console.log, warn = console.error, exists = existsSync, fetch: fetchImpl = globalThis.fetch, geteuid = process.geteuid, loginSpawn = spawnSync } = {}) {
   let options
   try {
     options = parseArgs(argv)
@@ -972,7 +1043,7 @@ export async function main(argv, { env = process.env, log = console.log, warn = 
   }
   let result
   try {
-    result = await collect({ phaseArg: options.phase, network: options.network, env, exists, fetch: fetchImpl, geteuid })
+    result = await collect({ phaseArg: options.phase, network: options.network, env, exists, fetch: fetchImpl, geteuid, loginSpawn })
   } catch (error) {
     if (error instanceof UsageError) {
       warn(`${error.message}\n${USAGE}`)

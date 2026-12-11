@@ -119,13 +119,19 @@ On your own account do the same (`chmod 700 ~`), so that the runner cannot read 
 
 ### Install Node, the tools and the profile
 
-Both platforms share the rest. Node is downloaded as a tarball chosen by `uname -s` and `uname -m`: `Darwin` becomes `darwin`, `Linux` becomes `linux`, and `x86_64` becomes `x64` while `arm64` and `aarch64` become `arm64`.
+Both platforms share the rest. Node and uv are downloaded as archives chosen by `uname -s` and `uname -m`: `Darwin` becomes `darwin` (uv: `apple-darwin`), `Linux` becomes `linux` (uv: `unknown-linux-gnu`), and `x86_64` becomes `x64` (uv: `x86_64`) while `arm64` and `aarch64` become `arm64` (uv: `aarch64`). Each archive is saved to a file and checked against the SHA-256 sums its publisher ships before anything is unpacked. Nothing is piped from the network into a shell or into `tar`.
 
 ```sh
-runner$ case "$(uname -s)" in Darwin) OS=darwin ;; Linux) OS=linux ;; *) echo "unsupported OS" >&2 ;; esac
-runner$ case "$(uname -m)" in x86_64) CPU=x64 ;; arm64|aarch64) CPU=arm64 ;; *) echo "unsupported CPU" >&2 ;; esac
-runner$ mkdir -p ~/opt/node && curl -fsSL "https://nodejs.org/dist/v22.20.0/node-v22.20.0-$OS-$CPU.tar.gz" | tar -xz -C ~/opt/node --strip-components=1
+runner$ case "$(uname -s)" in Darwin) OS=darwin; UVOS=apple-darwin ;; Linux) OS=linux; UVOS=unknown-linux-gnu ;; *) echo "unsupported OS" >&2 ;; esac
+runner$ case "$(uname -m)" in x86_64) CPU=x64; UVCPU=x86_64 ;; arm64|aarch64) CPU=arm64; UVCPU=aarch64 ;; *) echo "unsupported CPU" >&2 ;; esac
+runner$ sum256() { if command -v sha256sum > /dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+runner$ mkdir -p ~/opt/node ~/opt/downloads ~/.local/bin && cd ~/opt/downloads
+runner$ curl -fsSLO "https://nodejs.org/dist/v22.20.0/node-v22.20.0-$OS-$CPU.tar.gz" && curl -fsSLO https://nodejs.org/dist/v22.20.0/SHASUMS256.txt \
+        && grep " node-v22.20.0-$OS-$CPU.tar.gz\$" SHASUMS256.txt | sum256 -c - \
+        && tar -xzf "node-v22.20.0-$OS-$CPU.tar.gz" -C ~/opt/node --strip-components=1
 ```
+
+Expected: `node-v22.20.0-….tar.gz: OK`. Any other output means the download is not the published file: delete `~/opt/downloads` and start this block again.
 
 #### The login profile
 
@@ -154,29 +160,44 @@ The harness starts every child through a login shell: `/bin/zsh -l` when `/bin/z
   runner$ . ~/.profile
   ```
 
-The profile holds only the `PATH`, `DISABLE_UPDATES=1` and the disposable marker. It must never hold the token, any `ANTHROPIC_*` variable or `KETTLE_REPO`: the login shell would hand them to the arm, and `KETTLE_REPO` would point the arm at the oracle commit. The doctor's `env.login-clean` row fails if any of them appears.
+The profile holds only the `PATH`, `DISABLE_UPDATES=1` and the disposable marker. It must never hold the token, a git-host token (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`), any `ANTHROPIC_*` or `CLAUDE_*` variable, or `KETTLE_REPO`. The login shell would hand them to the arm: a git-host token would let it fetch kettle's answer commit, and `KETTLE_REPO` would point it at the oracle commit. The doctor's `env.login-clean` row fails if any of them appears.
 
 On macOS the account's own `claude` comes ahead of Homebrew's older copy only because of this profile, since `/opt/homebrew/bin` is in `/etc/paths.d`.
 
 #### The tools
 
+uv comes from its GitHub release as a platform archive with a `.sha256` file beside it. It is unpacked into `~/.local/bin`, and nothing edits the login profile. Run it in the same window as the Node block, so `UVOS`, `UVCPU` and `sum256` are still set:
+
 ```sh
+runner$ cd ~/opt/downloads && U="uv-$UVCPU-$UVOS.tar.gz" \
+        && curl -fsSLO "https://github.com/astral-sh/uv/releases/download/0.12.24/$U" && curl -fsSLO "https://github.com/astral-sh/uv/releases/download/0.12.24/$U.sha256" \
+        && sum256 -c "$U.sha256" \
+        && tar -xzf "$U" -C ~/.local/bin --strip-components=1 && cd ~ && rm -rf ~/opt/downloads
 runner$ npm config set prefix ~/.npm-global
 runner$ npm install -g @anthropic-ai/claude-code@2.1.337 @fission-ai/openspec@2.3.0 jscpd@5.4.0 knip@6.40.0 eslint@10.12.0
-runner$ curl -LsSf https://astral.sh/uv/0.12.24/install.sh | UV_NO_MODIFY_PATH=1 sh
 ```
+
+npm checks each package against the `integrity` hash the registry publishes for that version.
 
 #### The token, per session
 
-Paste the token you made in "What you need". Do this in every runner window, and never write it to a file:
+Read the token you made in "What you need" into the window. Do this in every runner window. It is never echoed, never written to a file and never kept in the shell history: an `export` line holding the token would be saved to `~/.zsh_history` or `~/.bash_history`, where arm code running as the runner could read it later.
+
+On macOS (zsh):
 
 ```sh
-runner$ export CLAUDE_CODE_OAUTH_TOKEN='<token>'
+runner$ read -rs 'CLAUDE_CODE_OAUTH_TOKEN?Token: ' && export CLAUDE_CODE_OAUTH_TOKEN; echo
 ```
 
-Closing the window loses it. Reopen the runner window (`su - chronorunner` on macOS, `sudo -iu chronorunner` on Linux), `cd ~/IdeaProjects/chronometer`, and export it again.
+On Linux (bash):
 
-If kettle is somewhere other than `~/IdeaProjects/kettle`, export `KETTLE_REPO` the same way, per session only.
+```sh
+runner$ read -rsp 'Token: ' CLAUDE_CODE_OAUTH_TOKEN && export CLAUDE_CODE_OAUTH_TOKEN; echo
+```
+
+Paste the token at the `Token:` prompt and press Enter. Closing the window loses it. Reopen the runner window (`su - chronorunner` on macOS, `sudo -iu chronorunner` on Linux), `cd ~/IdeaProjects/chronometer`, and export it again.
+
+If kettle is somewhere other than `~/IdeaProjects/kettle`, run `export KETTLE_REPO=<path>` in the window, per session only.
 
 ## 3. Check the runner
 
@@ -188,7 +209,7 @@ runner$ node bin/doctor.mjs phases/plan-mode-smoke.json
 runner$ node bin/doctor.mjs --network phases/plan-mode-smoke.json
 ```
 
-The second command adds three requests (`net.api`, `net.github`, `net.pypi`) to prove egress; without `--network` those rows are `unobserved`. Run the doctor before anything that costs money, and rerun it after any change to the account.
+The second command adds one HEAD request per host that an arm in the phase needs, to prove egress. For the plan-mode phases only `net.api` makes a request; `net.github` and `net.pypi` are `n/a`, because neither arm clones or uses uv. Without `--network` those rows are `unobserved`. Run the doctor before anything that costs money, and rerun it after any change to the account.
 
 **Reading it.** Above the rows it prints the harness `HEAD`, the count of uncommitted paths, the kettle path, the login shell and the profile file it reads, and the phase scope. Then one row per requirement, in the form:
 
@@ -198,7 +219,7 @@ The second command adds three requests (`net.api`, `net.github`, `net.pypi`) to 
     fix: what to do   (on a fail only)
 ```
 
-The status is `pass`, `fail`, `unobserved` (the doctor could not tell, with the reason) or `n/a` (no arm in scope needs it). The last line counts each. The exit code is 0 when no row is `fail` and 1 otherwise; `unobserved` does not fail, but it is counted. It exits 2, before any row, when its command line is unusable (an unknown flag, a phase that does not resolve). Fix every `fail` row from its `fix` line, or look it up in "When a step fails", then rerun until the exit code is 0. The token's value is never printed, only the variable's name.
+The status is `pass`, `fail`, `unobserved` (the doctor could not tell, with the reason) or `n/a` (no arm in scope needs it). The last line counts each. The exit code is 0 when no row is `fail` and 1 otherwise; `unobserved` does not fail, but it is counted. It exits 2, before any row, when its command line is unusable (an unknown flag, a phase that does not resolve). Fix every `fail` row from its `fix` line, or look it up in "When a step fails", then rerun until no row fails except `phase.builtin-skills`. That row stays `fail` on a fresh runner until the `builtin-skills` probe in section 4 records `probes/builtin-skills.json`, and the probe is the first step that costs anything. (For `phase-0`, `phase.probes` also stays `fail` until `node bin/probe.mjs all` has run.) The token's value is never printed, only the variable's name.
 
 Then build and prove the tasks. No model calls are made in this step.
 
@@ -232,7 +253,13 @@ runner$ cat probes/exit-plan-mode/*/verdict.json
 
 After any change to a phase's Claude Code pin, rerun `node bin/probe.mjs builtin-skills`, because the driver refuses a baseline recorded on another CLI.
 
-Expected: both commands exit without an error and `probes/builtin-skills.json` exists. In the printed verdict, `answer` starts with `denial:` or `no denial:`, and the evidence includes a `plan-files` line that names a `plans/….md` file. Any other answer: see "When a step fails". (`node bin/probe.mjs all` runs the full set and is needed only for `phase-0`.)
+Expected: both commands exit without an error and `probes/builtin-skills.json` exists. Now rerun the doctor and expect exit code 0, with no `fail` row:
+
+```sh
+runner$ node bin/doctor.mjs phases/plan-mode-smoke.json
+```
+
+In the printed verdict, `answer` starts with `denial:` or `no denial:`, and the evidence includes a `plan-files` line that names a `plans/….md` file. Any other answer: see "When a step fails". (`node bin/probe.mjs all` runs the full set and is needed only for `phase-0`.)
 
 **Smoke phase.** One plan-mode run on T1. On macOS wrap the command in `caffeinate -i` so the machine stays awake; on Linux it is optional.
 
@@ -240,7 +267,7 @@ Expected: both commands exit without an error and `probes/builtin-skills.json` e
 runner$ caffeinate -i node bin/run.mjs phases/plan-mode-smoke.json
 ```
 
-`phases/plan-mode-smoke.json` holds the caps: $10 and 200 turns per step, 45 minutes per step, $30 for the whole phase. The driver first checks the runner, the tasks and the probes, then runs. Its last line looks like `T1/plan-mode/1: ok; $4.12`. Print what the run did:
+`phases/plan-mode-smoke.json` holds the caps: $10 and 200 turns per step, 45 minutes per step, $30 for the whole phase. The driver first checks the runner, the tasks and the probes, then runs. It prints one line per finished run, such as `T1/plan-mode/1: ok; $4.12`, and ends with the phase line, such as `phase plan-mode-smoke: complete: 1 of 1 runs; $4.12 of the $30 ceiling spent`. Print what the run did:
 
 ```sh
 runner$ node bin/summary.mjs plan-mode-smoke
@@ -257,8 +284,8 @@ runner$ caffeinate -i node bin/run.mjs phases/plan-mode-vs-vibe.json
 It prints one line per finished run and takes 3 to 8 hours. Keep the runner window open. If the driver says the ceiling was reached, the phase is partial: add `--partial` to the report command below.
 
 **Resume, usage limit and interruption.** Rerun the same command to resume: every cell that already has a row is skipped, whatever its status, so a failed cell is never retried. This holds when:
-- the driver stops with `usage limit at …`: it writes no row for that run and exits with code 75. Wait for the limit to reset, then run the same command; the stopped run starts over;
-- you press Ctrl-C or the window closes: the driver kills the running step's process group, removes that run's work and config directories and writes no row. Reopen the runner window as in section 2, export the token and rerun.
+- the driver stops with `usage limit at …`: a `claude` step ended on the plan's usage limit, or a `shell` step that runs `claude` itself (the interlock arm's `interlock-run`) exited non-zero after its last transcript message was the CLI's usage-limit error. The driver removes that run's work and config directories, writes no row and exits with code 75. Wait for the limit to reset, then run the same command; the stopped run starts over. The phase ceiling adds up ledger rows, so it does not count what the stopped run spent before the limit, and each stop spends that again on the rerun;
+- you press Ctrl-C or the window closes: the driver kills the running step's process group, removes that run's work and config directories and writes no row. Reopen the runner window as in section 2, read the token in again and rerun.
 
 **Judge and report.**
 
@@ -275,7 +302,7 @@ runner$ node bin/summary.mjs plan-mode-vs-vibe
 
 ## 5. Read the results
 
-`results/plan-mode-vs-vibe/report.md` is the aggregate. `node bin/summary.mjs <phase>` is the per-run reading. Both come from `results/runs.jsonl`, which holds exactly one row per run that started.
+`results/plan-mode-vs-vibe/report.md` is the aggregate. `node bin/summary.mjs <phase>` is the per-run reading. Both come from `results/runs.jsonl`, which holds exactly one row per run that finished. A run stopped by a usage limit or an interrupt writes none, and runs again when the phase is resumed.
 
 ### The report
 
@@ -291,20 +318,20 @@ Under its header (status, seed, known confounds) `report.md` has these sections:
 A smoke phase has a single *Runs* section in place of these.
 
 Labels you will see:
-- **`underpowered`**: with 4 tasks the smallest possible p-value is 0.125, so read the difference as an effect size with its interval, not as significance.
+- **`underpowered`**: with 5 tasks the smallest possible p-value is 2/2^5 = 0.0625, above 0.05, so read the difference as an effect size with its interval, not as significance.
 - **`uncalibrated`**: a judged column without human labels, or below 0.8 agreement. Its scores print in *Judged* but stay out of the headline (labels go in `judge/calibration/labels.jsonl`; see `judge/calibration/README.md`).
 - **`partial`**: the ceiling stopped the phase; `results/<phase>.partial.json` says how many cells ran. It is kept out of trends.
 - **`smoke`**: `phase-0`. One run per cell, so no headline and no significance tests.
 
 ### Statuses
 
-Every run that starts ends with exactly one status. When several apply, the first in this order wins:
+Every run that finishes ends with exactly one status. When several apply, the first in this order wins:
 
 | Status | Meaning | Scored |
 |---|---|---|
 | `contaminated` | the leakage audit found evidence the arm reached the answer | no |
 | `harness_failure` | `spawn`, `setup`, `subtype`, `pin`, `fired` or `permission`: the harness or its setup failed | no |
-| `capped` | `cap`: a turn, budget, wall-clock or shell-budget limit | no (hidden fraction shown) |
+| `capped` | `cap`: a turn, budget, wall-clock, shell-budget or context-window limit | no (hidden fraction shown) |
 | `stalled` | `gate`, `repeat`, `discover` or `shell`: the workflow did not finish | no (hidden fraction shown) |
 | `ok` | none of the above | yes |
 
@@ -333,6 +360,8 @@ Each criterion has one of four values. `pass` and `fail` are verdicts. `unobserv
 | `autonomy` | no remote, no extra worktree, no `git push` or `gh pr create` | the evidence is listed | `meta.json` listed no remotes or worktrees | not used |
 
 "Not used" means the grader never records that value. The reason behind every value is in that run's `grades.json` (`detail`).
+
+Every grader command (the hidden suite, the arm's own suite, jscpd, knip, eslint) is killed after 10 minutes, and its criterion records `fail` or `unobserved` with a `timed out after 600000 ms` reason, never a pass. Only the command's own process is killed: a server it started may keep running until the account is deleted.
 
 ### What a row holds
 
@@ -372,24 +401,30 @@ A stored run lives in `runs/<stamp>/<task>/<arm>/<rep>/` (its `runDir`):
 runner$ node bin/summary.mjs plan-mode-vs-vibe
 ```
 
-Per run it prints the status line, an `outcome:` line (hidden tests and every criterion), a `process:` line (cost, minutes, the step modes, gate resumes, permission denials), a `judge:` line (`not judged (<status>)` for a run the judge skipped) and one `friction` line per event. It reads only, and gives the same output from any working directory.
+Per run it prints the status line, an `outcome:` line (hidden tests and every criterion), a `process:` line (cost, minutes, the step modes, gate resumes, permission denials), a `judge:` line (`not judged (<status>)` for a run the judge skipped, `score unobserved (judge.json unreadable: …)` for a `judge.json` it cannot use) and one `friction` line per event. It reads only. Given a phase id it gives the same output from any working directory; a relative `phase.json` path resolves against your current directory, so from elsewhere give the id or an absolute path.
 
 ### Bring the results back to your account
 
-On the runner, pack the results:
+On the runner, check that no token reached a transcript, then pack the results. The `claude` child gets the token in its environment, so an arm that ran `env` would have written it into its transcript:
 
 ```sh
-runner$ cd ~/IdeaProjects/chronometer && tar -czf ~/chronometer-results.tgz runs results probes
+runner$ cd ~/IdeaProjects/chronometer && ! grep -rlF 'sk-ant-' runs results probes && tar -czf ~/chronometer-results.tgz runs results probes
 ```
 
-Pull the archive from your own account, so that the runner holds no credential for your machine. From another machine:
+If `grep` prints a file name, nothing is packed: the token is in that file. Delete the file, make a new token (section "What you need") and stop using the old one.
+
+Pull the archive from your own account, so that the runner holds no credential for your machine. The runner account ran arm code under bypass, so treat the archive as untrusted. Unpack it into a new empty folder, taking only the three result trees, refuse it if it holds anything but plain files and folders, and only then copy it into your checkout. From another machine:
 
 ```sh
 operator$ scp <runner>@<runner-host>:chronometer-results.tgz /tmp/
-operator$ cd ~/IdeaProjects/chronometer && tar -xzf /tmp/chronometer-results.tgz && rm /tmp/chronometer-results.tgz
+operator$ S=$(mktemp -d) && tar -xzf /tmp/chronometer-results.tgz -C "$S" runs results probes \
+       && [ -z "$(find "$S" ! -type f ! -type d)" ] \
+       && cp -R "$S/runs" "$S/results" "$S/probes" ~/IdeaProjects/chronometer/; rm -rf "$S" /tmp/chronometer-results.tgz
 ```
 
-On the same Mac, put the file in the shared folder instead: `mv ~/chronometer-results.tgz /Users/Shared/`, unpack it from your account, then delete it from `/Users/Shared`.
+If the `find` test fails (the archive holds a link, a device or a pipe), nothing is copied: report it instead of unpacking it by hand.
+
+On the same Mac, put the file in the shared folder instead (`mv ~/chronometer-results.tgz /Users/Shared/`), run the same unpack from your account with `/Users/Shared/chronometer-results.tgz` in place of `/tmp/chronometer-results.tgz`, then delete it from `/Users/Shared`.
 
 ## 6. Clean up and uninstall
 
@@ -397,7 +432,7 @@ On the same Mac, put the file in the shared folder instead: `mv ~/chronometer-re
 
 **What a phase leaves on the machine:**
 - under each phase's `workRoot` (`/tmp/chronometer-work`): `work-*`, `work-*.arm`, `chrono-materialized-*`, `chrono-oracle-*` and `doctor-*` folders;
-- under the system temporary directory: `chrono-cfg-*`, `chrono-judge-*`, `chrono-oracle-*`, `chronometer-grade` and `chronometer-probes`;
+- under the system temporary directory: `chrono-cfg-*`, `chrono-judge-*`, `chrono-oracle-*`, `chrono-jscpd-*`, `chronometer-grade` and `chronometer-probes`;
 - the harness's own state: `.cache/` (kettle snapshots), `runs/`, `results/`, `probes/*/` and `probes/builtin-skills.json`;
 - the tools and caches from section 2: `~/opt/node`, `~/.npm-global`, the uv binary and its cache, and `~/.claude`.
 
@@ -408,9 +443,9 @@ runner$ node bin/clean.mjs
 runner$ node bin/clean.mjs --yes
 ```
 
-That removes the scratch, and keeps `results/`, `runs/`, `.cache/` and the probe outputs. Give a phase (`node bin/clean.mjs plan-mode-smoke`) to list only that phase's work root plus the system temporary directory. It matches only the fixed names above directly under those folders, unlinks a symlink without touching its target, refuses a path inside kettle or the harness, and refuses to delete while a `bin/run.mjs`, `bin/grade.mjs`, `bin/judge.mjs`, `bin/probe.mjs` or `bin/tasks.mjs` of yours is running.
+That removes the scratch, and keeps `results/`, `runs/`, `.cache/` and the probe outputs. Give a phase (`node bin/clean.mjs plan-mode-smoke`) to list only that phase's work root plus the system temporary directory. It matches only the fixed names above directly under those folders, and never removes the work root itself, even when it is left empty. It unlinks a symlink without touching its target, and refuses a path inside kettle or the harness. It refuses a work root that is a symlink or that belongs to another user, deletes nothing under it and exits 1. It skips, and lists as not yours, any entry another user owns; that alone does not change the exit code. A file with several hard links is counted once in the sizes. It refuses to delete anything while one of your `bin/run.mjs`, `bin/grade.mjs`, `bin/judge.mjs`, `bin/probe.mjs`, `bin/tasks.mjs`, `bin/doctor.mjs` or `targets/kettle/snapshot.mjs` processes is running. With `--yes` it does not measure sizes first.
 
-Once the results are copied out, remove the state too:
+Once the results are copied out, remove the state too. `--state` refuses (exit code 2) unless the harness root is a chronometer checkout (its `package.json` names `chronometer` and it holds `bin/clean.mjs`), so a wrong `CHRONOMETER_ROOT` cannot point it at your home folder:
 
 ```sh
 runner$ node bin/clean.mjs --state
@@ -449,11 +484,11 @@ The table is keyed by doctor row id, then by the driver's own outcomes. Whenever
 |---|---|---|
 | `account.not-root` | running as root; Claude Code refuses bypass as root | log in as the dedicated user |
 | `account.other-homes` | this account can list another user's home | `chmod 700` that home, or use a machine where homes are private |
-| `account.forge-credentials` | `~/.git-credentials`, `~/.config/gh/hosts.yml` or a private key under `~/.ssh` exists | `gh auth logout`, delete or move the file, rerun the doctor. The macOS keychain is not checked: remove any git entry in it yourself |
+| `account.forge-credentials` | `~/.git-credentials`, `~/.config/git/credentials`, `~/.netrc`, `~/.config/gh/hosts.yml` or a private key under `~/.ssh` exists | `gh auth logout`, delete or move the file, rerun the doctor. The macOS keychain is not checked: remove any git entry in it yourself |
 | `env.disposable-marker` | `CHRONOMETER_DISPOSABLE_RUNNER` is not 1 | `. ~/.zprofile` (or `. ~/.profile`); on a runner only, never on your own account |
-| `env.auth` | the token variable is unset or empty | `export CLAUDE_CODE_OAUTH_TOKEN='<token>'` in this window |
+| `env.auth` | the token variable is unset or empty | read the token into this window as in section 2, "The token, per session" |
 | `env.updates-off` | `DISABLE_UPDATES` is not 1 | add `export DISABLE_UPDATES=1` to the login profile and source it |
-| `env.login-clean` | the profile exports a token, an `ANTHROPIC_*`, a `CLAUDE_*` or `KETTLE_REPO` variable | remove that line from the profile, then export it per session if you need it |
+| `env.login-clean` | the profile exports the phase's token, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, an `ANTHROPIC_*`, a `CLAUDE_*` or `KETTLE_REPO` variable | remove that line from the profile. Read the Claude token in per session (section 2), and never set a git-host token on the runner at all |
 | `tool.node` | Node is below `>=22.13` in the doctor's shell or in the login shell | reinstall Node 22.20.0 and check the profile `PATH` |
 | `tool.git` | git is missing in one environment | install git (section 2) |
 | `tool.claude` | `claude` is not 2.1.337 in both environments, often an older copy ahead on the login `PATH` | `npm install -g @anthropic-ai/claude-code@2.1.337`, and put `~/.npm-global/bin` first in the profile |
@@ -469,7 +504,7 @@ The table is keyed by doctor row id, then by the driver's own outcomes. Whenever
 | probe `answer` is `never called`, or no `plan-files` line names a file | plan mode under `-p` does not behave as the recipe assumes | stop and report `verdict.json`; the recipe changes before the smoke phase |
 | probe: `continued for N more assistant turns` with N close to 10 | a denied `ExitPlanMode` makes the model loop | same as above |
 | `stalled (discover: {planFile} matched 0)` or `matched 2` | the plan file was not where the recipe looks, or there were two | report the row |
-| `capped (…)` | step 1 hit 200 turns or $10 (estimate) | report the row |
+| `capped (…)` | step 1 hit 200 turns, $10 (estimate) or a full context window (`cap: context …`) | report the row |
 | `harness_failure (permission…)` | the move from plan mode to bypass did not carry over | report the row |
 | `harness_failure (pin…)` | the CLI updated itself | check `tool.claude` and `env.updates-off`, then rerun |
 | `usage limit at …`, exit code 75 | the plan's window or weekly limit was reached; no row was written | wait for the reset, then rerun the same command |

@@ -84,7 +84,7 @@ The guide (§1 to §3) builds a runner that meets every row, and `node bin/docto
 |---|---|---|---|---|---|
 | 1 | A disposable machine | `account.other-homes` | `ls /Users/<you>` as the runner | `Permission denied`: the guide's separate standard account, deleted in guide §6 | every arm runs under `bypassPermissions` and executes arm-written code (D4, D29) |
 | 2 | Not root | `account.not-root` | `id -u` | non-zero | Claude Code refuses `--permission-mode bypassPermissions` as root unless `IS_SANDBOX=1`, and the driver does not pass that variable |
-| 3 | A clean login profile | `env.login-clean` | `env \| grep -E '^(ANTHROPIC_\|CLAUDE_)'` | only the token | every child is spawned through a login shell (`lib/env.mjs` `loginShellArgv`), so profile exports re-enter the "clean" environment |
+| 3 | A clean login profile | `env.login-clean` | `env \| grep -E '^(ANTHROPIC_\|CLAUDE_\|GH_\|GITHUB_)'` | only the token, and no git-host token | every child is spawned through a login shell (`lib/env.mjs` `loginShellArgv`), so profile exports re-enter the "clean" environment |
 | 4 | Node | `tool.node` | `node --version` | ≥ 22.13 | `package.json` `engines.node` is `>=22.13`, the floor eslint 10.12.0 needs |
 | 5 | git | `tool.git` | `git --version` | any recent | snapshots, bundles, rebuilds |
 | 6 | Claude Code at the pin | `tool.claude` | `claude --version` | `2.1.337` exactly | `phases/*.json` `cli`; the driver refuses any other, and every run re-asserts it from `system/init` |
@@ -98,11 +98,11 @@ The guide (§1 to §3) builds a runner that meets every row, and `node bin/docto
 | 14 | The kettle checkout | `target.kettle` | `git -C ~/IdeaProjects/kettle rev-parse --short demo-baseline 4a65c70` | `18a56de`, `4a65c70` | tasks are cut from these; kettle source is read into `.cache/` and never committed |
 | 15 | `workRoot` | `work-root` | `/tmp/chronometer-work` (created on the first run) | writable, outside the harness and the kettle checkout | the driver's first precondition |
 | 16 | The token's plan | — | — | a `claude setup-token` token, which draws on the subscription (Max) | a usage limit stops the phase with exit 75 and no row (`bin/run.mjs` `UsageLimitStop`); costs are list-price estimates |
-| 17 | No stored git credential | `account.forge-credentials` | none of `~/.git-credentials`, `~/.config/gh/hosts.yml` or a private key under `~/.ssh` | none found (the macOS keychain is not checked) | an arm under bypass could fetch kettle's answer commit from the git host with a stored credential; the leakage audit only runs after the fact |
+| 17 | No stored git credential | `account.forge-credentials` | none of `~/.git-credentials`, `~/.config/git/credentials`, `~/.netrc`, `~/.config/gh/hosts.yml` or a private key under `~/.ssh` | none found (the macOS keychain is not checked) | an arm under bypass could fetch kettle's answer commit from the git host with a stored credential; the leakage audit only runs after the fact |
 
 ## 3. Probes
 
-`node bin/probe.mjs all` runs six probes. `phase-0` refuses until all five arm probes have a verdict and none is `unobserved`, and every phase refuses without `probes/builtin-skills.json` recorded on the CLI pin. Exit code 0 is a verdict, even "no"; exit 2 is `unobserved`. Always pass `--max-budget-usd 2 --max-turns 10`.
+`node bin/probe.mjs all` runs six probes. `phase-0` refuses until all five arm probes have a verdict and none is `unobserved`, and every phase refuses without `probes/builtin-skills.json` recorded on the CLI pin. Exit code 0 is a verdict, even "no"; exit 2 is `unobserved`. Pass `--max-budget-usd 2 --max-turns 10` to the arm probes and to `all`; `builtin-skills` on its own needs only `--max-budget-usd 1 --max-turns 2`, as in the operator guide.
 
 | Probe | Serves | Read this in `probes/<id>/<stamp>/verdict.json` | A "no" means |
 |---|---|---|---|

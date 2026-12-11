@@ -28,6 +28,8 @@
 //                     pendingCells(cells, rows, phaseId),
 //                     assertRecipeFrozen({ rows, phase, arm, hash })
 //   lib/claude-p.mjs  checkPins({ init, phase }) -> { ok } | { ok:false, status, reason }
+//                     classifyStep, isUsageLimit(result),
+//                     transcriptUsageLimit({ cfgDir, sinceMs }) -> { file, text } | null
 //   lib/catalog.mjs   recipeHash(armDir), validateArm(arm, { name }) -> string[],
 //                     substitute(template, vars),
 //                     discoverToken({ name, spec, workDir, cfgDir, baseTree })
@@ -625,6 +627,31 @@ test('classifyStep: a success result that carries is_error is a subtype harness 
   // a cap subtype still wins over is_error, which the CLI sets on every error subtype
   const capped = classifyStep({ outcome: { ...base, result: { subtype: 'error_max_turns', is_error: true } }, stepNumber: 4 })
   assert.equal(capped.status, 'capped')
+  for (const apiStatus of [403, 500, 529]) {
+    const failed = classifyStep({ outcome: { ...base, result: { subtype: 'success', is_error: true, api_error_status: apiStatus, result: 'API Error' } }, stepNumber: 5 })
+    assert.deepEqual(failed, { status: 'harness_failure', reason: `subtype: success with is_error at step 5 (api_error_status ${apiStatus})` })
+  }
+})
+
+test('classifyStep: a context-window or output-length error is the arm\'s own cap, "cap: context", and counts as capped', async () => {
+  const { classifyStep } = await load('../lib/claude-p.mjs')
+  const { assertOutcome } = await load('../lib/ledger.mjs')
+  const base = { init: { model: 'claude-opus-5-5' }, permissionMode: 'bypassPermissions', exitCode: 1 }
+  const classify = (result, stepNumber = 1) => classifyStep({ outcome: { ...base, result: { subtype: 'success', is_error: true, ...result } }, stepNumber })
+  const context = classify({ result: 'Context limit reached · /compact or /clear to continue' })
+  assert.deepEqual(context, { status: 'capped', reason: 'cap: context at step 1' })
+  assertOutcome(context)
+  assert.deepEqual(classify({ api_error_status: 400, result: 'Prompt is too long' }, 2), { status: 'capped', reason: 'cap: context at step 2' })
+  for (const text of [
+    'prompt is too long: 212000 tokens > 200000 maximum',
+    "API Error: Claude's response exceeded the 32000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.",
+    'API Error: 400 input length and `max_tokens` exceed context limit: 190000 + 32000 > 200000',
+    'The conversation no longer fits the context window'
+  ]) {
+    assert.deepEqual(classify({ result: text }, 3), { status: 'capped', reason: 'cap: context at step 3' }, text)
+  }
+  // without is_error the same words are the model's own prose
+  assert.deepEqual(classifyStep({ outcome: { ...base, result: { subtype: 'success', is_error: false, result: 'The prompt is too long to read aloud.', permission_denials: [] } }, stepNumber: 1 }), { status: 'ok', reason: null })
 })
 
 test('isUsageLimit: a 429 or the limit wording on an is_error result, nothing else', async () => {
@@ -632,10 +659,73 @@ test('isUsageLimit: a 429 or the limit wording on an is_error result, nothing el
   assert.equal(isUsageLimit({ subtype: 'success', is_error: true, api_error_status: 429, result: '' }), true)
   assert.equal(isUsageLimit({ subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1767225600' }), true)
   assert.equal(isUsageLimit({ subtype: 'success', is_error: true, result: "You've hit your limit · resets 3pm" }), true)
+  // every limit wording the pinned CLI carries, with no api_error_status to lean on
+  for (const text of [
+    'Usage limit reached · resets 3pm',
+    'Fast mode disabled · usage credit limit reached',
+    'spend limit reached · resets Jan 1',
+    'Fable limit reached · resets 3pm',
+    "You've hit your usage limit · resets 3pm",
+    "You've hit your session limit · resets 3pm",
+    "You've hit your monthly spend limit · /usage-credits to raise it",
+    '5-hour limit reached · resets 3pm',
+    'weekly limit reached · resets Monday',
+    'Opus limit reached · resets Monday',
+    'API Error: Rate limit reached'
+  ]) {
+    assert.equal(isUsageLimit({ subtype: 'success', is_error: true, result: text }), true, text)
+  }
+  // the CLI's other "limit reached" messages are no usage limit: the arm's failure or a harness one
+  for (const text of [
+    'Context limit reached · /compact or /clear to continue',
+    'Concurrent subagent limit reached',
+    'recursion limit reached',
+    'Budget limit reached',
+    'Subagent nesting limit reached (depth 3)',
+    'Prompt is too long'
+  ]) {
+    assert.equal(isUsageLimit({ subtype: 'success', is_error: true, result: text }), false, text)
+  }
   assert.equal(isUsageLimit({ subtype: 'success', is_error: true, api_error_status: 401, result: 'Invalid API key' }), false)
   // the wording alone, on a result that is not an error, is the model's own text
   assert.equal(isUsageLimit({ subtype: 'success', is_error: false, result: 'I hit your limit of 3 retries' }), false)
   assert.equal(isUsageLimit(null), false)
+})
+
+test('transcriptUsageLimit: only a <synthetic> limit message that ends a transcript written since the step began', async () => {
+  const { transcriptUsageLimit } = await load('../lib/claude-p.mjs')
+  const { utimesSync } = await import('node:fs')
+  const cfg = mkdtempSync(join(tmpdir(), 'chrono-limit-'))
+  const dir = join(cfg, 'projects', '-work')
+  mkdirSync(join(dir, 'subagents'), { recursive: true })
+  const zero = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+  // the line the real CLI writes for an API error: <synthetic>, zero usage, isApiErrorMessage
+  const synthetic = (id, text) =>
+    JSON.stringify({ type: 'assistant', isApiErrorMessage: true, message: { id, role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text }], usage: zero } })
+  const real = (id, text) =>
+    JSON.stringify({ type: 'assistant', message: { id, role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text }], usage: { ...zero, input_tokens: 10 } } })
+  const write = (name, lines) => writeFileSync(join(dir, name), lines.join('\n') + '\n')
+  const sinceMs = Date.now() - 60_000
+  try {
+    assert.equal(transcriptUsageLimit({ cfgDir: cfg, sinceMs }), null, 'no transcripts')
+    write('retried.jsonl', [synthetic('a1', 'API Error: Rate limit reached'), real('a2', 'Done after the retry.')])
+    write('prose.jsonl', [real('b1', "I hit your limit of three retries, so the usage limit reached message is mine")])
+    write('context.jsonl', [synthetic('c1', 'Context limit reached · /compact or /clear to continue')])
+    write('user-last.jsonl', [real('d1', 'Working.'), JSON.stringify({ type: 'user', message: { role: 'user', content: 'Claude AI usage limit reached' } })])
+    assert.equal(transcriptUsageLimit({ cfgDir: cfg, sinceMs }), null, 'a retried limit, the model\'s prose, a context error and a user turn are no usage limit')
+
+    write('old.jsonl', [synthetic('e1', 'Claude AI usage limit reached|1767225600')])
+    const past = new Date(sinceMs - 3_600_000)
+    utimesSync(join(dir, 'old.jsonl'), past, past)
+    assert.equal(transcriptUsageLimit({ cfgDir: cfg, sinceMs }), null, 'a transcript older than the step is not the step\'s')
+    assert.equal(transcriptUsageLimit({ cfgDir: cfg })?.text, 'Claude AI usage limit reached|1767225600', 'with no sinceMs it counts')
+
+    writeFileSync(join(dir, 'subagents', 'agent-1.jsonl'), [real('f1', 'Looking.'), synthetic('f2', "You've hit your session limit · resets 3pm")].join('\n') + '\n')
+    const hit = transcriptUsageLimit({ cfgDir: cfg, sinceMs })
+    assert.deepEqual(hit, { file: join(dir, 'subagents', 'agent-1.jsonl'), text: "You've hit your session limit · resets 3pm" })
+  } finally {
+    rmSync(cfg, { recursive: true, force: true })
+  }
 })
 
 test('a reason prefix is the text before the first colon', async () => {

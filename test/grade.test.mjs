@@ -53,6 +53,7 @@ import { ARTIFACT_GLOBS, isArtifactPath } from '../lib/artifact-paths.mjs'
 import { createWorkdir, rebuildRun, writeBundle } from '../lib/workdir.mjs'
 import { outcomeFields, testArgv, verdict } from '../graders/hidden.mjs'
 import { gradeRun, oracleFailures } from '../lib/grade-run.mjs'
+import { STATIC_TOOLS, gradeDuplication } from '../graders/static.mjs'
 
 // --- scaffolding -------------------------------------------------------------
 
@@ -1160,6 +1161,43 @@ describe('static deltas', () => {
     const c = byId(await grade(await staticRun(), { path: bin + ':' + PATH_PLAIN }), 'complexity')
     assert.equal(c.status, 'unobserved')
     assert.ok(c.detail.includes('9.9.0') && c.detail.includes('10.12.0'), c.detail)
+  })
+
+  // A jscpd that answers --version with its pin, writes a clean report into --output, then runs `tail`.
+  // It is run once with --warm first: the first exec of a new file can take longer than the timeout
+  // (macOS scans it), which would time out the wrong command.
+  const fakeJscpd = (dir, { version = `echo ${STATIC_TOOLS.jscpd}`, tail = 'exit 0' } = {}) => {
+    executable(
+      dir,
+      'jscpd',
+      '#!/bin/sh\n' +
+        'if [ "$1" = "--warm" ]; then exit 0; fi\n' +
+        `if [ "$1" = "--version" ]; then ${version}; exit 0; fi\n` +
+        'out=""; prev=""\nfor a in "$@"; do [ "$prev" = "--output" ] && out="$a"; prev="$a"; done\n' +
+        'mkdir -p "$out"\nprintf \'{"statistics":{"total":{"duplicatedLines":0,"percentage":0}}}\' > "$out/jscpd-report.json"\n' +
+        `${tail}\n`
+    )
+    execFileSync(join(dir, 'jscpd'), ['--warm'])
+    return dir
+  }
+  const duplication = (bin) =>
+    gradeDuplication({ baseDir: ROOT, headDir: ROOT, parentEnv: { ...process.env, PATH: bin + ':' + PATH_PLAIN }, timeoutMs: 1000 })
+
+  it('reads a timed-out measurement as unobserved with the timeout, never the report it wrote before it hung', () => {
+    // the same fake without the hang is measured, so the timeout alone makes the difference
+    const clean = duplication(fakeJscpd(join(ROOT, 'bin-jscpd-clean')))
+    assert.equal(clean.status, STATUS.PASS, clean.detail)
+    assert.equal(clean.delta, 0)
+    const hung = duplication(fakeJscpd(join(ROOT, 'bin-jscpd-hang'), { tail: 'exec sleep 5' }))
+    assert.equal(hung.status, STATUS.UNOBSERVED)
+    assert.match(hung.detail, /^jscpd did not finish: timed out after 1000 ms/)
+    assert.equal(hung.delta, undefined)
+  })
+
+  it('reads a --version that times out as unobserved with the timeout, not as an unreadable version', () => {
+    const c = duplication(fakeJscpd(join(ROOT, 'bin-jscpd-version-hang'), { version: 'exec sleep 5' }))
+    assert.equal(c.status, STATUS.UNOBSERVED)
+    assert.match(c.detail, /^jscpd --version did not finish: timed out after 1000 ms/)
   })
 })
 

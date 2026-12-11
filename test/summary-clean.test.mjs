@@ -10,13 +10,13 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { main as cleanMain } from '../bin/clean.mjs'
+import { main as cleanMain, sizeOf } from '../bin/clean.mjs'
 
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)))
 const SUMMARY = join(REPO, 'bin', 'summary.mjs')
@@ -185,6 +185,25 @@ describe('bin/summary.mjs', () => {
     assert.match(run.stdout, /friction unobserved \(no friction answer\)/)
   })
 
+  test('a judge.json that exists but cannot be used reads score unobserved, never not judged', () => {
+    const local = summaryFixture()
+    put(join(local.root, 'runs/s1/T3/plan-mode/1', 'judge.json'), '{"schema":"chronometer.judge/1","absolute":')
+    put(join(local.root, 'runs/s1/T2/vibe/1', 'judge.json'), JSON.stringify({ schema: 'chronometer.judge/0', absolute: { status: 'ok', scores: { correctness: 5 } } }))
+    const run = runSummary(local, ['sum-phase'])
+    assert.equal(run.status, 0, run.stderr)
+    const judgeOf = id => {
+      const lines = run.stdout.split('\n')
+      const start = lines.findIndex(line => line.startsWith(`${id}:`))
+      assert.notEqual(start, -1, run.stdout)
+      return lines.slice(start + 1).find(line => line.startsWith('  judge:'))
+    }
+    assert.match(judgeOf('T3-plan-mode-1'), /^ {2}judge: score unobserved \(judge\.json unreadable: not JSON, .+\)$/)
+    assert.match(judgeOf('T2-vibe-1'), /^ {2}judge: score unobserved \(judge\.json unreadable: schema chronometer\.judge\/0, expected chronometer\.judge\/1\)$/)
+    assert.ok(!run.stdout.includes('not judged (capped)'), 'a corrupt judge.json read as not judged')
+    assert.ok(!run.stdout.includes('correctness 5'), 'an old-schema judge.json was read')
+    assert.match(judgeOf('T1-plan-mode-1'), /verdict merge/)
+  })
+
   test('prints the same lines from another working directory', () => {
     const elsewhere = runSummary(fixture, ['sum-phase'], fresh('summary-cwd'))
     const home = runSummary(fixture, ['sum-phase'], homedir())
@@ -199,6 +218,17 @@ describe('bin/summary.mjs', () => {
     const run = runSummary(fixture, [path])
     assert.equal(run.status, 0, run.stderr)
     assert.equal(run.stdout, result.stdout)
+  })
+
+  test('a relative phase path resolves against the working directory, not the harness root', () => {
+    const local = summaryFixture()
+    put(join(local.root, 'phases', 'sum-phase.json'), JSON.stringify({ id: 'sum-phase' }))
+    const here = runSummary(local, [join('phases', 'sum-phase.json')], local.root)
+    assert.equal(here.status, 0, here.stderr)
+    const elsewhere = runSummary(local, [join('phases', 'sum-phase.json')], fresh('summary-cwd'))
+    assert.equal(elsewhere.status, 1)
+    assert.match(elsewhere.stderr, /phases[\\/]sum-phase\.json/)
+    assert.equal(elsewhere.stdout, '')
   })
 
   test('an unknown phase exits 1 and names the ledger and the phase', () => {
@@ -273,7 +303,10 @@ function cleanFixture() {
   put(join(dirs.kettle, 'README.md'), 'kettle source, never to be touched\n')
   put(join(dirs.kettle, 'src', 'index.mjs'), 'export const kettle = 1\n')
 
-  // Harness state, and a phase file that must survive even --state.
+  // The marks of a chronometer checkout, which --state requires, and harness state, and a phase
+  // file that must survive even --state.
+  put(join(dirs.root, 'package.json'), JSON.stringify({ name: 'chronometer', private: true }))
+  put(join(dirs.root, 'bin', 'clean.mjs'), '// stands in for the real command\n')
   put(join(dirs.root, 'results', 'runs.jsonl'), '{"phase":"a"}\n')
   put(join(dirs.root, 'runs', 's1', 'T1', 'arm', '1', 'judge.json'), '{}\n')
   put(join(dirs.root, '.cache', 'kettle', 'T1', 'hidden', 'x.test.mjs'), 'hidden\n')
@@ -293,12 +326,13 @@ function cleanFixture() {
   put(join(dirs.workA, 'doctor-1', 'file.txt'), 'd\n')
   symlinkSync(dirs.kettle, join(dirs.workA, 'work-abc'))
   put(join(dirs.workA, 'my-notes', 'todo.txt'), 'keep me\n')
-  // Work root B holds nothing but a leftover, so it goes with it.
+  // Work root B holds nothing but a leftover; the root itself matches no pattern and stays.
   put(join(dirs.workB, 'work-2', 'file.txt'), 'another run\n')
   // The system temporary directory.
   put(join(dirs.tmp, 'chrono-cfg-1', 'settings.json'), '{}\n')
   put(join(dirs.tmp, 'chrono-judge-1', 'x'), 'j\n')
   put(join(dirs.tmp, 'chrono-oracle-2', 'x'), 'o\n')
+  put(join(dirs.tmp, 'chrono-jscpd-1', 'report', 'jscpd-report.json'), '{}\n')
   put(join(dirs.tmp, 'chronometer-grade', 'g', 'x'), 'g\n')
   put(join(dirs.tmp, 'chronometer-probes', 'p'), 'p\n')
   put(join(dirs.tmp, 'my-notes', 'todo.txt'), 'keep me too\n')
@@ -306,7 +340,7 @@ function cleanFixture() {
 }
 
 /** Run the cleanup in this process against a fixture; `os.tmpdir()` reads TMPDIR on every call. */
-function clean(dirs, args, { listProcesses = () => [], procRoot = join(dirs.base, 'no-proc'), pass = {} } = {}) {
+function clean(dirs, args, { listProcesses = () => [], procRoot = join(dirs.base, 'no-proc'), pass = {}, uid } = {}) {
   const out = []
   const err = []
   const saved = process.env.TMPDIR
@@ -318,6 +352,7 @@ function clean(dirs, args, { listProcesses = () => [], procRoot = join(dirs.base
       warn: line => err.push(line),
       listProcesses,
       procRoot,
+      ...(uid === undefined ? {} : { uid }),
     })
     return { code, out: out.join('\n'), err: err.join('\n') }
   } finally {
@@ -343,7 +378,7 @@ describe('bin/clean.mjs', () => {
     const before = JSON.stringify(readdirSync(dirs.workA).sort())
     const result = clean(dirs, [], { listProcesses: () => assert.fail('a dry run must not read the process list') })
     assert.equal(result.code, 0, result.err)
-    for (const path of [join(dirs.workA, 'work-1'), join(dirs.workA, 'work-1.arm'), join(dirs.workA, 'work-abc'), join(dirs.workA, 'chrono-materialized-1'), join(dirs.workA, 'chrono-oracle-1'), join(dirs.workA, 'doctor-1'), join(dirs.workB, 'work-2'), join(dirs.tmp, 'chrono-cfg-1'), join(dirs.tmp, 'chronometer-grade'), join(dirs.tmp, 'chronometer-probes')]) {
+    for (const path of [join(dirs.workA, 'work-1'), join(dirs.workA, 'work-1.arm'), join(dirs.workA, 'work-abc'), join(dirs.workA, 'chrono-materialized-1'), join(dirs.workA, 'chrono-oracle-1'), join(dirs.workA, 'doctor-1'), join(dirs.workB, 'work-2'), join(dirs.tmp, 'chrono-cfg-1'), join(dirs.tmp, 'chrono-jscpd-1'), join(dirs.tmp, 'chronometer-grade'), join(dirs.tmp, 'chronometer-probes')]) {
       assert.match(result.out, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), `${path} is not listed`)
       assert.ok(exists(path), `${path} was deleted by a dry run`)
     }
@@ -371,8 +406,10 @@ describe('bin/clean.mjs', () => {
     const dirs = cleanFixture()
     const result = clean(dirs, ['--yes'])
     assert.equal(result.code, 0, `${result.out}\n${result.err}`)
+    assert.match(result.out, /size not measured \(--yes\)/)
+    assert.ok(!/\d (B|KiB|MiB)\s/.test(result.out), `--yes measured a size:\n${result.out}`)
     for (const gone of ['work-1', 'work-1.arm', 'work-abc', 'chrono-materialized-1', 'chrono-oracle-1', 'doctor-1']) assert.ok(!exists(join(dirs.workA, gone)), `${gone} survived`)
-    for (const gone of ['chrono-cfg-1', 'chrono-judge-1', 'chrono-oracle-2', 'chronometer-grade', 'chronometer-probes']) assert.ok(!exists(join(dirs.tmp, gone)), `${gone} survived`)
+    for (const gone of ['chrono-cfg-1', 'chrono-judge-1', 'chrono-oracle-2', 'chrono-jscpd-1', 'chronometer-grade', 'chronometer-probes']) assert.ok(!exists(join(dirs.tmp, gone)), `${gone} survived`)
     assert.ok(exists(join(dirs.workA, 'my-notes', 'todo.txt')), 'my-notes in the work root was removed')
     assert.ok(exists(join(dirs.tmp, 'my-notes', 'todo.txt')), 'my-notes in TMPDIR was removed')
     for (const kept of ['results/runs.jsonl', 'runs/s1/T1/arm/1/judge.json', '.cache/kettle/T1/hidden/x.test.mjs', 'probes/phase-0/out.json', 'probes/builtin-skills.json', 'probes/README.md', 'phases/a.json']) {
@@ -394,11 +431,13 @@ describe('bin/clean.mjs', () => {
     assert.match(result.out, /removed .*work-abc/)
   })
 
-  test('an emptied work root goes with its leftovers, a work root holding a stranger stays', () => {
+  test('a work root emptied of its leftovers stays, as do a work root holding a stranger and the temporary directory', () => {
     const dirs = cleanFixture()
     const result = clean(dirs, ['--yes'])
     assert.equal(result.code, 0, `${result.out}\n${result.err}`)
-    assert.ok(!exists(dirs.workB), 'the emptied work root survived')
+    assert.ok(lstatSync(dirs.workB).isDirectory(), 'the emptied work root was removed, though its name matches no pattern')
+    assert.deepEqual(readdirSync(dirs.workB), [])
+    assert.ok(!result.out.split('\n').includes(`removed ${realpathSync(dirs.workB)}`), 'the work root itself was removed')
     assert.ok(exists(dirs.workA), 'a work root holding my-notes was removed')
     assert.ok(exists(dirs.tmp), 'the system temporary directory was removed')
   })
@@ -408,7 +447,7 @@ describe('bin/clean.mjs', () => {
     const result = clean(dirs, ['--state', '--yes'])
     assert.equal(result.code, 0, `${result.out}\n${result.err}`)
     for (const gone of ['results', 'runs', '.cache', 'probes/phase-0', 'probes/builtin-skills.json']) assert.ok(!exists(join(dirs.root, gone)), `${gone} survived --state --yes`)
-    for (const kept of ['phases/a.json', 'phases/b.json', 'probes/README.md']) assert.ok(exists(join(dirs.root, kept)), `${kept} was removed`)
+    for (const kept of ['phases/a.json', 'phases/b.json', 'probes/README.md', 'package.json', 'bin/clean.mjs']) assert.ok(exists(join(dirs.root, kept)), `${kept} was removed`)
     assert.ok(exists(dirs.root), 'the harness root was removed')
   })
 
@@ -433,7 +472,7 @@ describe('bin/clean.mjs', () => {
   })
 
   test('every guarded command blocks, and another user\'s process or an unrelated command does not', () => {
-    for (const command of ['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs']) {
+    for (const command of ['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs', 'bin/doctor.mjs', 'targets/kettle/snapshot.mjs']) {
       const dirs = cleanFixture()
       const blocked = clean(dirs, ['--yes'], { listProcesses: () => [{ uid: ME, args: `node /opt/chronometer/${command} x` }] })
       assert.equal(blocked.code, 1, command)
@@ -524,6 +563,87 @@ describe('bin/clean.mjs', () => {
     const roots = line.slice('work roots: '.length).split(';')[0].split(', ')
     assert.equal(new Set(roots).size, roots.length, `a work root is listed twice: ${roots.join(', ')}`)
     assert.ok(roots.length >= 1 && !roots.includes('none in scope'))
+  })
+
+  test('--state refuses a harness root that is not a chronometer checkout, and keeps its .cache', () => {
+    const dirs = cleanFixture()
+    const shapes = {
+      bare: () => {},
+      'other package': root => put(join(root, 'package.json'), JSON.stringify({ name: 'not-chronometer' })),
+      'torn package.json': root => put(join(root, 'package.json'), '{"name":'),
+      'no bin/clean.mjs': root => put(join(root, 'package.json'), JSON.stringify({ name: 'chronometer' })),
+    }
+    for (const [label, shape] of Object.entries(shapes)) {
+      const fake = fresh('not-a-harness')
+      put(join(fake, '.cache', 'keep.txt'), 'not the harness cache\n')
+      put(join(fake, 'runs', 'keep.txt'), 'kept\n')
+      shape(fake)
+      for (const args of [['--state', '--yes'], ['--state']]) {
+        const result = clean(dirs, args, { pass: { CHRONOMETER_ROOT: fake } })
+        assert.equal(result.code, 2, `${label} ${args.join(' ')}: ${result.out}\n${result.err}`)
+        assert.match(result.err, /refusing --state: .* is not a chronometer checkout/, label)
+        assert.equal(result.out, '', `${label}: something was listed`)
+        assert.ok(exists(join(fake, '.cache', 'keep.txt')) && exists(join(fake, 'runs', 'keep.txt')), `${label}: state under a non-harness root was removed`)
+      }
+    }
+    assert.ok(exists(join(dirs.tmp, 'chrono-cfg-1')), 'a refused --state run deleted scratch')
+  })
+
+  test('a work root that is a symlink is refused whole: exit 1, and nothing under its target goes', () => {
+    const dirs = cleanFixture()
+    const target = join(dirs.base, 'someone-else')
+    put(join(target, 'work-x', 'file.txt'), 'not the harness\n')
+    const linked = join(dirs.base, 'linked-work-root')
+    symlinkSync(target, linked)
+    put(join(dirs.root, 'phases', 'l.json'), JSON.stringify({ id: 'l', workRoot: linked }))
+    const result = clean(dirs, ['--yes', 'l'])
+    assert.equal(result.code, 1, `${result.out}\n${result.err}`)
+    assert.match(result.err, /refused work root .*linked-work-root: it is a symlink/)
+    assert.ok(exists(join(target, 'work-x', 'file.txt')), 'work-x behind the linked root was removed')
+    assert.ok(!result.out.includes('work-x'), 'an entry behind the linked root was listed')
+    assert.ok(!exists(join(dirs.tmp, 'chrono-cfg-1')), 'the temporary directory scan should still run')
+  })
+
+  test('a work root another user owns is refused, and a missing one holds nothing', () => {
+    const dirs = cleanFixture()
+    const other = clean(dirs, ['--yes', 'a'], { uid: ME + 1 })
+    assert.equal(other.code, 1, `${other.out}\n${other.err}`)
+    assert.match(other.err, new RegExp(`refused work root .*: it is owned by uid ${ME}, not by this user \\(uid ${ME + 1}\\)`))
+    assert.ok(exists(join(dirs.workA, 'work-1')), 'an entry under another user\'s work root was removed')
+    put(join(dirs.root, 'phases', 'm.json'), JSON.stringify({ id: 'm', workRoot: join(dirs.base, 'never-made') }))
+    const missing = clean(dirs, ['m'])
+    assert.equal(missing.code, 0, `${missing.out}\n${missing.err}`)
+    assert.ok(!missing.err.includes('refused'), missing.err)
+    assert.ok(!exists(join(dirs.base, 'never-made')))
+  })
+
+  test('another user\'s temporary entries are listed as not yours and skipped, not FAILED, and exit 0', () => {
+    const dirs = cleanFixture()
+    put(join(dirs.root, 'phases', 'm.json'), JSON.stringify({ id: 'm', workRoot: join(dirs.base, 'never-made') }))
+    const result = clean(dirs, ['--yes', 'm'], { uid: ME + 1, listProcesses: () => assert.fail('nothing of this user is left to delete') })
+    assert.equal(result.code, 0, `${result.out}\n${result.err}`)
+    for (const name of ['chrono-cfg-1', 'chrono-judge-1', 'chrono-jscpd-1', 'chronometer-grade']) {
+      assert.match(result.out, new RegExp(`not yours, skipped .*${name} \\(owned by uid ${ME}\\)`), name)
+      assert.ok(exists(join(dirs.tmp, name)), `${name} of another user was removed`)
+    }
+    assert.ok(!/FAILED/.test(result.err), result.err)
+  })
+
+  test('a hard-linked file is counted once, within one tree and across trees sharing a count', () => {
+    const base = fresh('links')
+    const one = join(base, 'one')
+    const two = join(base, 'two')
+    put(join(one, 'a'), 'x'.repeat(4096))
+    linkSync(join(one, 'a'), join(one, 'b'))
+    mkdirSync(two)
+    linkSync(join(one, 'a'), join(two, 'c'))
+    const own = path => lstatSync(path).size
+    assert.equal(sizeOf(one), own(one) + 4096, 'two links inside one tree were counted twice')
+    assert.equal(sizeOf(two), own(two) + 4096)
+    const counted = new Set()
+    assert.equal(sizeOf(one, counted), own(one) + 4096)
+    assert.equal(sizeOf(two, counted), own(two), 'a file already counted under another tree was counted again')
+    assert.equal(sizeOf(join(base, 'no-such-tree'), counted), null)
   })
 
   test('an unknown phase exits 2 and names it; an unknown option exits 2 with the usage line', () => {

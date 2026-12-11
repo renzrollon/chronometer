@@ -16,6 +16,11 @@
 //               same phase that must spawn nothing
 //   e2e-shell   a shell step whose child outruns the step budget
 //   e2e-harness the four harness_failure causes
+//   e2e-usage-limit, e2e-shell-usage-limit, e2e-shell-prose-limit
+//               a usage limit in a claude step and in a shell step stops the
+//               phase with exit 75 and no row; a shell step whose transcript
+//               only names a limit is stalled as usual
+//   e2e-no-contract  a task without contract.md is refused at precondition 1
 //
 // Contract this file assumes of the code under test (written before it, so
 // these are the names tasks 2.x and 3.x must provide, or amend here on purpose):
@@ -53,7 +58,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { after, before, describe, test } from 'node:test'
@@ -101,6 +106,11 @@ const AUTONOMY =
 const claudeStep = (keyword, extra = {}) => ({ kind: 'claude', prompt: `[[stub:${keyword}]] {brief}`, flags: [], resume: 'none', ...extra })
 const shellCommand = command => ({ kind: 'shell', command })
 const shellStep = mode => ({ kind: 'shell', command: `'${process.execPath}' '${SHELL_STEP}' ${mode}` })
+/** A shell step that drives the stub `claude` itself, as the interlock arm's `interlock-run` does. */
+const shellClaude = keyword => ({
+  kind: 'shell',
+  command: `'${process.execPath}' '${join(STUB_BIN, 'claude')}' -p --output-format stream-json --verbose '[[stub:${keyword}]] shell step'`,
+})
 
 /** Fixture arms. `setupExit` makes setup.sh fail with that code. */
 const ARMS = {
@@ -139,6 +149,8 @@ const ARMS = {
   'fx-deny': { steps: [claudeStep('deny')] },
   'fx-api-error': { steps: [claudeStep('api-error')] },
   'fx-usage-limit': { steps: [claudeStep('usage-limit')] },
+  'fx-shell-usage-limit': { steps: [shellClaude('usage-limit')] },
+  'fx-shell-prose-limit': { steps: [shellStep('prose-limit')] },
 }
 
 function writeTree(base, files) {
@@ -227,8 +239,8 @@ function writePhase(env, id, arms, overrides = {}) {
   return path
 }
 
-/** The environment the driver is started with: no node:test context, no gateway. */
-function driverEnv(env, extraPath = STUB_BIN) {
+/** The environment the driver is started with: no node:test context, no gateway. `extra` overrides it. */
+function driverEnv(env, extraPath = STUB_BIN, extra = {}) {
   return {
     HOME: env.home,
     USER: 'fixture',
@@ -240,11 +252,12 @@ function driverEnv(env, extraPath = STUB_BIN) {
     CHRONOMETER_ROOT: env.root,
     // The driver makes its config directories under tmpdir(); keep the caller's, which may be the only writable one.
     ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
+    ...extra,
   }
 }
 
-function node(env, script, args, extraPath) {
-  return spawnSync(process.execPath, [script, ...args], { env: driverEnv(env, extraPath), cwd: env.root, encoding: 'utf8', timeout: 240_000 })
+function node(env, script, args, extraPath, extra) {
+  return spawnSync(process.execPath, [script, ...args], { env: driverEnv(env, extraPath, extra), cwd: env.root, encoding: 'utf8', timeout: 240_000 })
 }
 
 function runPhase(env, phasePath) {
@@ -704,18 +717,83 @@ describe('driver end to end', { timeout: 600_000 }, () => {
     const PHASE = 'e2e-usage-limit'
 
     test('stops the phase with exit 75 and no row, and the cell runs again on resume', () => {
-      const phasePath = writePhase(env, PHASE, ['fx-usage-limit'])
-      const first = node(env, RUN, [phasePath])
+      // A work root and a TMPDIR of this test's own, so "nothing left behind" counts only this driver's directories.
+      const workRoot = join(env.base, 'usage-limit-work')
+      const tmp = join(env.base, 'usage-limit-tmp')
+      mkdirSync(workRoot, { recursive: true })
+      mkdirSync(tmp, { recursive: true })
+      const cfgDirs = () => readdirSync(tmp).filter(name => name.startsWith('chrono-cfg-'))
+      const cfgBefore = new Set(cfgDirs())
+      const phasePath = writePhase(env, PHASE, ['fx-usage-limit'], { workRoot })
+      const first = node(env, RUN, [phasePath], undefined, { TMPDIR: tmp })
       assert.equal(first.status, 75, `stdout: ${first.stdout?.slice(-1500)}\nstderr: ${first.stderr?.slice(-1500)}`)
       assert.match(first.stdout, /usage limit at T1\/fx-usage-limit\/1 step 1: Claude AI usage limit reached/)
       assert.equal(ledger(env).filter(r => r.phase === PHASE).length, 0, 'no ledger row')
       const callsAfterFirst = callsOf(env, 'fx-usage-limit').length
       assert.ok(callsAfterFirst >= 1)
 
-      const second = node(env, RUN, [phasePath])
+      // The stop removes the run's work, clone and config directories, as an interrupt does.
+      const [call] = callsOf(env, 'fx-usage-limit')
+      assert.ok(call.cwd.startsWith(realpathSync(workRoot)), `the run worked under the phase work root: ${call.cwd}`)
+      assert.ok(call.cfg.startsWith(realpathSync(tmp)), `the run's config directory was made under TMPDIR: ${call.cfg}`)
+      assert.deepEqual(readdirSync(workRoot).filter(name => name.startsWith('work-')), [], 'no work-* entry remains under the work root')
+      assert.deepEqual(cfgDirs().filter(name => !cfgBefore.has(name)), [], 'no new chrono-cfg-* remains under TMPDIR')
+
+      const second = node(env, RUN, [phasePath], undefined, { TMPDIR: tmp })
       assert.equal(second.status, 75)
       assert.ok(callsOf(env, 'fx-usage-limit').length > callsAfterFirst, 'the cell was spawned again, not skipped')
       assert.equal(ledger(env).filter(r => r.phase === PHASE).length, 0)
+    })
+
+    test('in a shell step that drives claude, stops the phase with exit 75 and no row, and the cell runs again on resume', () => {
+      const SHELL_PHASE = 'e2e-shell-usage-limit'
+      const phasePath = writePhase(env, SHELL_PHASE, ['fx-shell-usage-limit'])
+      const first = node(env, RUN, [phasePath])
+      assert.equal(first.status, 75, `stdout: ${first.stdout?.slice(-1500)}\nstderr: ${first.stderr?.slice(-1500)}`)
+      assert.match(first.stdout, /usage limit at T1\/fx-shell-usage-limit\/1 step 1: Claude AI usage limit reached/)
+      assert.equal(ledger(env).filter(r => r.phase === SHELL_PHASE).length, 0, 'no ledger row, so no permanent stalled row')
+      const callsAfterFirst = callsOf(env, 'fx-shell-usage-limit').length
+      assert.equal(callsAfterFirst, 1, 'the shell step ran the stub claude once')
+      assert.ok(!existsSync(callsOf(env, 'fx-shell-usage-limit')[0].cfg), 'the config directory was removed')
+
+      const second = node(env, RUN, [phasePath])
+      assert.equal(second.status, 75)
+      assert.ok(callsOf(env, 'fx-shell-usage-limit').length > callsAfterFirst, 'the cell was run again, not skipped')
+      assert.equal(ledger(env).filter(r => r.phase === SHELL_PHASE).length, 0)
+    })
+
+    test('a shell step whose last transcript message only names a limit, after a retried one, is stalled as "shell: exit 3"', () => {
+      const PROSE_PHASE = 'e2e-shell-prose-limit'
+      runPhase(env, writePhase(env, PROSE_PHASE, ['fx-shell-prose-limit']))
+      const row = rowOf(env, PROSE_PHASE, 'fx-shell-prose-limit')
+      assert.equal(row.status, 'stalled')
+      assert.match(row.reason, /^shell: exit 3 at step 1$/)
+      assert.equal(row.steps[0].exitCode, 3)
+    })
+  })
+
+  describe('a task without contract.md', () => {
+    const PHASE = 'e2e-no-contract'
+    const TASK = 'T-no-contract'
+
+    test('a task without contract.md refuses the phase before the first run', () => {
+      const dir = join(env.root, 'tasks', TASK)
+      mkdirSync(dir, { recursive: true })
+      try {
+        writeFileSync(join(dir, 'brief.md'), BRIEF)
+        writeFileSync(join(dir, 'task.json'), readFileSync(join(env.root, 'tasks', 'T1', 'task.json'), 'utf8').replace('"T1"', `"${TASK}"`))
+        const callsBefore = stubCalls(env).length
+        const runsBefore = existsSync(join(env.root, 'runs')) ? readdirSync(join(env.root, 'runs')).length : 0
+        const result = node(env, RUN, [writePhase(env, PHASE, ['fx-flow'], { tasks: [TASK] })])
+        assert.equal(result.status, 1, `stdout: ${result.stdout?.slice(-1500)}\nstderr: ${result.stderr?.slice(-1500)}`)
+        assert.match(result.stdout, /refused at precondition 1/)
+        assert.match(result.stdout, new RegExp(`tasks/${TASK}/contract\\.md is missing`))
+        assert.equal(stubCalls(env).length, callsBefore, 'no claude spawn')
+        assert.equal(ledger(env).filter(r => r.phase === PHASE).length, 0, 'no ledger row')
+        assert.equal(existsSync(join(env.root, 'runs')) ? readdirSync(join(env.root, 'runs')).length : 0, runsBefore, 'no run directory')
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
     })
   })
 })
