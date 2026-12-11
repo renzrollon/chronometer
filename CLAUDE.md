@@ -2,7 +2,7 @@
 
 Workflow eval harness. Rules for every change:
 
-- Zero dependencies. Node >= 22 standard library only.
+- Zero dependencies. Node standard library only, at the `package.json` `engines.node` floor (>= 22.13). The interlock arm's setup needs Node >= 22.20.0 for OpenSpec 2.3.0; that is the arm's floor, not the harness's.
 - All source is `.mjs` (ES modules).
 - Code copied from another project carries a provenance comment, e.g. `// Copied from interlock v1.7.0 (eff18b6) <path> <function>`.
 - Every criterion value carries a reason. Record `unobserved` rather than guess.

@@ -16,6 +16,11 @@
 //               same phase that must spawn nothing
 //   e2e-shell   a shell step whose child outruns the step budget
 //   e2e-harness the four harness_failure causes
+//   e2e-usage-limit, e2e-shell-usage-limit, e2e-shell-prose-limit
+//               a usage limit in a claude step and in a shell step stops the
+//               phase with exit 75 and no row; a shell step whose transcript
+//               only names a limit is stalled as usual
+//   e2e-no-contract  a task without contract.md is refused at precondition 1
 //
 // Contract this file assumes of the code under test (written before it, so
 // these are the names tasks 2.x and 3.x must provide, or amend here on purpose):
@@ -53,11 +58,13 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+
+import { MODEL_PRICES } from '../lib/prices.mjs'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const STUB_BIN = join(REPO, 'test', 'fixtures', 'bin')
@@ -78,6 +85,7 @@ const sha256 = text => createHash('sha256').update(text).digest('hex')
 // ---------------------------------------------------------------- fixtures
 
 const BRIEF = 'Add a hello() that returns the greeting.\n\ntests required, node:test, no sleeping, no ports\n'
+const CONTRACT = 'Module `src/hello.mjs` exports `hello()`.\n'
 const SNAPSHOT = {
   'package.json': JSON.stringify({ name: 'fixture-target', private: true, type: 'module', scripts: { test: 'node --test test/' } }, null, 2) + '\n',
   'CLAUDE.md': '# Fixture target\n\nNode, zero dependencies.\n',
@@ -96,7 +104,13 @@ const AUTONOMY =
   'No human is available. Take your own recommended answer and record it. Never push, open pull requests or create worktrees.\n'
 
 const claudeStep = (keyword, extra = {}) => ({ kind: 'claude', prompt: `[[stub:${keyword}]] {brief}`, flags: [], resume: 'none', ...extra })
+const shellCommand = command => ({ kind: 'shell', command })
 const shellStep = mode => ({ kind: 'shell', command: `'${process.execPath}' '${SHELL_STEP}' ${mode}` })
+/** A shell step that drives the stub `claude` itself, as the interlock arm's `interlock-run` does. */
+const shellClaude = keyword => ({
+  kind: 'shell',
+  command: `'${process.execPath}' '${join(STUB_BIN, 'claude')}' -p --output-format stream-json --verbose '[[stub:${keyword}]] shell step'`,
+})
 
 /** Fixture arms. `setupExit` makes setup.sh fail with that code. */
 const ARMS = {
@@ -122,10 +136,21 @@ const ARMS = {
   'fx-turns': { steps: [claudeStep('max-turns')] },
   'fx-hang': { steps: [claudeStep('hang')] },
   'fx-shell-burn': { steps: [shellStep('burn')] },
+  // The clone's cli/ is first on PATH: its fx-tool must win over the one on the driver's PATH.
+  'fx-path-prepend': {
+    load: { method: 'none', pathPrepend: 'cli' },
+    setupBody:
+      '#!/bin/sh\nset -e\nmkdir -p "$CHRONOMETER_ARM_DIR/cli"\nprintf \'#!/bin/sh\\necho clone-ran > clone-ran\\n\' > "$CHRONOMETER_ARM_DIR/cli/fx-tool"\nchmod +x "$CHRONOMETER_ARM_DIR/cli/fx-tool"\n',
+    steps: [shellCommand('fx-tool')],
+  },
   'fx-bad-setup': { setupExit: 1, steps: [claudeStep('plain')] },
   'fx-spawn': { steps: [claudeStep('die-early')] },
   'fx-subtype': { steps: [claudeStep('weird-subtype')] },
   'fx-deny': { steps: [claudeStep('deny')] },
+  'fx-api-error': { steps: [claudeStep('api-error')] },
+  'fx-usage-limit': { steps: [claudeStep('usage-limit')] },
+  'fx-shell-usage-limit': { steps: [shellClaude('usage-limit')] },
+  'fx-shell-prose-limit': { steps: [shellStep('prose-limit')] },
 }
 
 function writeTree(base, files) {
@@ -141,7 +166,7 @@ function writeArm(root, name, spec) {
   const arm = {
     name,
     source: null,
-    load: { method: 'none' },
+    load: spec.load ?? { method: 'none' },
     expectedPlugins: [],
     expectedSkills: [],
     bootstrapMarker: null,
@@ -152,9 +177,11 @@ function writeArm(root, name, spec) {
   if (spec.branch) arm.branch = spec.branch
   writeFileSync(join(dir, 'arm.json'), JSON.stringify(arm, null, 2) + '\n')
   // The setup file lands in the scaffold commit, so it must stay out of diff.patch.
-  const setup = spec.setupExit
+  const setup = spec.setupBody
+    ? spec.setupBody
+    : spec.setupExit
     ? `#!/bin/sh\necho "fixture setup failing on purpose" >&2\nexit ${spec.setupExit}\n`
-    : `#!/bin/sh\nset -e\necho "arm=${name} branch=$(git rev-parse --abbrev-ref HEAD)" > fixture-setup.txt\n`
+    : `#!/bin/sh\nset -e\n[ -n "${'$'}{CHRONOMETER_TASK:-}" ] || { echo "CHRONOMETER_TASK is not set" >&2; exit 7; }\necho "arm=${name} task=${'$'}CHRONOMETER_TASK branch=$(git rev-parse --abbrev-ref HEAD)" > fixture-setup.txt\n`
   writeFileSync(join(dir, 'setup.sh'), setup, { mode: 0o755 })
   writeFileSync(join(dir, 'CLAUDE.append.md'), `${AUTONOMY}\n<!-- arm-specific -->\nFixture arm ${name}.\n`)
 }
@@ -170,7 +197,7 @@ function buildRoot(base) {
   const task = join(root, 'tasks', 'T1')
   mkdirSync(task, { recursive: true })
   writeFileSync(join(task, 'brief.md'), BRIEF)
-  writeFileSync(join(task, 'contract.md'), 'Module `src/hello.mjs` exports `hello()`.\n')
+  writeFileSync(join(task, 'contract.md'), CONTRACT)
   writeFileSync(join(task, 'allowed.txt'), 'src/hello.mjs\ntest/**\nREADME.md\nCHANGELOG.md\n')
   const hashes = files => Object.fromEntries(Object.entries(files).map(([path, text]) => [path, sha256(text)]))
   writeFileSync(
@@ -212,8 +239,8 @@ function writePhase(env, id, arms, overrides = {}) {
   return path
 }
 
-/** The environment the driver is started with: no node:test context, no gateway. */
-function driverEnv(env, extraPath = STUB_BIN) {
+/** The environment the driver is started with: no node:test context, no gateway. `extra` overrides it. */
+function driverEnv(env, extraPath = STUB_BIN, extra = {}) {
   return {
     HOME: env.home,
     USER: 'fixture',
@@ -225,11 +252,12 @@ function driverEnv(env, extraPath = STUB_BIN) {
     CHRONOMETER_ROOT: env.root,
     // The driver makes its config directories under tmpdir(); keep the caller's, which may be the only writable one.
     ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}),
+    ...extra,
   }
 }
 
-function node(env, script, args, extraPath) {
-  return spawnSync(process.execPath, [script, ...args], { env: driverEnv(env, extraPath), cwd: env.root, encoding: 'utf8', timeout: 240_000 })
+function node(env, script, args, extraPath, extra) {
+  return spawnSync(process.execPath, [script, ...args], { env: driverEnv(env, extraPath, extra), cwd: env.root, encoding: 'utf8', timeout: 240_000 })
 }
 
 function runPhase(env, phasePath) {
@@ -334,6 +362,22 @@ describe('driver end to end', { timeout: 600_000 }, () => {
     rmSync(base, { recursive: true, force: true })
   })
 
+  describe('a shell step on an arm that prepends the clone to PATH', () => {
+    const PHASE = 'e2e-path-prepend'
+    test("the clone's fx-tool wins over the one on the driver's PATH", () => {
+      const decoy = join(env.base, 'decoy-bin')
+      mkdirSync(decoy, { recursive: true })
+      writeFileSync(join(decoy, 'fx-tool'), '#!/bin/sh\necho path-ran > path-ran\n', { mode: 0o755 })
+      const result = node(env, RUN, [writePhase(env, PHASE, ['fx-path-prepend'])], `${decoy}:${STUB_BIN}`)
+      assert.equal(result.status, 0, `bin/run.mjs exited ${result.status}\nstdout: ${result.stdout?.slice(-1500)}\nstderr: ${result.stderr?.slice(-1500)}`)
+      const row = rowOf(env, PHASE, 'fx-path-prepend')
+      assert.equal(row.status, 'ok', `${row.status} ${row.reason ?? ''}`)
+      const patch = readFileSync(join(runDirOf(env, 'T1', 'fx-path-prepend'), 'diff.patch'), 'utf8')
+      assert.match(patch, /clone-ran/)
+      assert.doesNotMatch(patch, /path-ran/)
+    })
+  })
+
   describe('a two-arm, one-task phase', () => {
     const PHASE = 'e2e-main'
     before(() => {
@@ -353,6 +397,8 @@ describe('driver end to end', { timeout: 600_000 }, () => {
           assert.equal(step.exitCode, 0)
         }
         assert.equal(hiddenOf(runDirOf(env, 'T1', arm)).status, 'pass')
+        assert.equal(row.cost.status, 'observed', `${arm}: cost ${row.cost.status} ${row.cost.reason ?? ''}`)
+        assert.ok(row.cost.reason.includes(MODEL_PRICES.id), `${arm}: cost reason "${row.cost.reason}" does not name ${MODEL_PRICES.id}`)
       }
     })
 
@@ -416,6 +462,8 @@ describe('driver end to end', { timeout: 600_000 }, () => {
 
       assert.match(ask.prompt, /\[\[stub:gate\]\]/)
       assert.equal(flagValue(ask.argv, '--resume'), undefined)
+      // {brief} is the brief followed by the contract: the hidden tests import what the contract names.
+      assert.ok(ask.prompt.endsWith(`${BRIEF.trim()}\n\n${CONTRACT.trim()}`), `the prompt ends with brief then contract: ${JSON.stringify(ask.prompt)}`)
 
       // The step changed nothing and ended with a question in its last paragraph.
       assert.ok(answer.argv.includes('--resume') || answer.argv.includes('--continue'))
@@ -443,6 +491,7 @@ describe('driver end to end', { timeout: 600_000 }, () => {
         assert.equal(call.headSubject, `scaffold: ${arm}`, `${arm}: step 1 starts on the scaffold commit`)
         assert.equal(call.porcelain, '', `${arm}: the scaffold commit leaves the tree clean`)
         assert.ok(call.tracked.includes('fixture-setup.txt'), `${arm}: setup file is in the scaffold commit`)
+        assert.equal(call.setupTask, 'T1', `${arm}: setup.sh received CHRONOMETER_TASK`)
         assert.ok(call.claudeMdHasAutonomy, `${arm}: CLAUDE.append.md was appended to CLAUDE.md`)
 
         const patch = readFileSync(join(runDirOf(env, 'T1', arm), 'diff.patch'), 'utf8')
@@ -620,7 +669,7 @@ describe('driver end to end', { timeout: 600_000 }, () => {
 
   describe('harness failures', () => {
     const PHASE = 'e2e-harness'
-    const ARM_NAMES = ['fx-bad-setup', 'fx-spawn', 'fx-subtype', 'fx-deny']
+    const ARM_NAMES = ['fx-bad-setup', 'fx-spawn', 'fx-subtype', 'fx-deny', 'fx-api-error']
     before(() => {
       runPhase(env, writePhase(env, PHASE, ARM_NAMES))
     }, { timeout: 300_000 })
@@ -654,6 +703,97 @@ describe('driver end to end', { timeout: 600_000 }, () => {
       const row = rowOf(env, PHASE, 'fx-deny')
       assert.equal(row.status, 'harness_failure')
       assert.match(row.reason, /^permission: 2 denials at step \d+$/)
+    })
+
+    test('a success result that carries is_error is "subtype", never a scored ok row', () => {
+      const row = rowOf(env, PHASE, 'fx-api-error')
+      assert.equal(row.status, 'harness_failure')
+      assert.match(row.reason, /^subtype: success with is_error at step \d+ \(api_error_status 401\)$/)
+      assert.equal(row.steps[0].subtype, 'success')
+    })
+  })
+
+  describe('a usage limit', () => {
+    const PHASE = 'e2e-usage-limit'
+
+    test('stops the phase with exit 75 and no row, and the cell runs again on resume', () => {
+      // A work root and a TMPDIR of this test's own, so "nothing left behind" counts only this driver's directories.
+      const workRoot = join(env.base, 'usage-limit-work')
+      const tmp = join(env.base, 'usage-limit-tmp')
+      mkdirSync(workRoot, { recursive: true })
+      mkdirSync(tmp, { recursive: true })
+      const cfgDirs = () => readdirSync(tmp).filter(name => name.startsWith('chrono-cfg-'))
+      const cfgBefore = new Set(cfgDirs())
+      const phasePath = writePhase(env, PHASE, ['fx-usage-limit'], { workRoot })
+      const first = node(env, RUN, [phasePath], undefined, { TMPDIR: tmp })
+      assert.equal(first.status, 75, `stdout: ${first.stdout?.slice(-1500)}\nstderr: ${first.stderr?.slice(-1500)}`)
+      assert.match(first.stdout, /usage limit at T1\/fx-usage-limit\/1 step 1: Claude AI usage limit reached/)
+      assert.equal(ledger(env).filter(r => r.phase === PHASE).length, 0, 'no ledger row')
+      const callsAfterFirst = callsOf(env, 'fx-usage-limit').length
+      assert.ok(callsAfterFirst >= 1)
+
+      // The stop removes the run's work, clone and config directories, as an interrupt does.
+      const [call] = callsOf(env, 'fx-usage-limit')
+      assert.ok(call.cwd.startsWith(realpathSync(workRoot)), `the run worked under the phase work root: ${call.cwd}`)
+      assert.ok(call.cfg.startsWith(realpathSync(tmp)), `the run's config directory was made under TMPDIR: ${call.cfg}`)
+      assert.deepEqual(readdirSync(workRoot).filter(name => name.startsWith('work-')), [], 'no work-* entry remains under the work root')
+      assert.deepEqual(cfgDirs().filter(name => !cfgBefore.has(name)), [], 'no new chrono-cfg-* remains under TMPDIR')
+
+      const second = node(env, RUN, [phasePath], undefined, { TMPDIR: tmp })
+      assert.equal(second.status, 75)
+      assert.ok(callsOf(env, 'fx-usage-limit').length > callsAfterFirst, 'the cell was spawned again, not skipped')
+      assert.equal(ledger(env).filter(r => r.phase === PHASE).length, 0)
+    })
+
+    test('in a shell step that drives claude, stops the phase with exit 75 and no row, and the cell runs again on resume', () => {
+      const SHELL_PHASE = 'e2e-shell-usage-limit'
+      const phasePath = writePhase(env, SHELL_PHASE, ['fx-shell-usage-limit'])
+      const first = node(env, RUN, [phasePath])
+      assert.equal(first.status, 75, `stdout: ${first.stdout?.slice(-1500)}\nstderr: ${first.stderr?.slice(-1500)}`)
+      assert.match(first.stdout, /usage limit at T1\/fx-shell-usage-limit\/1 step 1: Claude AI usage limit reached/)
+      assert.equal(ledger(env).filter(r => r.phase === SHELL_PHASE).length, 0, 'no ledger row, so no permanent stalled row')
+      const callsAfterFirst = callsOf(env, 'fx-shell-usage-limit').length
+      assert.equal(callsAfterFirst, 1, 'the shell step ran the stub claude once')
+      assert.ok(!existsSync(callsOf(env, 'fx-shell-usage-limit')[0].cfg), 'the config directory was removed')
+
+      const second = node(env, RUN, [phasePath])
+      assert.equal(second.status, 75)
+      assert.ok(callsOf(env, 'fx-shell-usage-limit').length > callsAfterFirst, 'the cell was run again, not skipped')
+      assert.equal(ledger(env).filter(r => r.phase === SHELL_PHASE).length, 0)
+    })
+
+    test('a shell step whose last transcript message only names a limit, after a retried one, is stalled as "shell: exit 3"', () => {
+      const PROSE_PHASE = 'e2e-shell-prose-limit'
+      runPhase(env, writePhase(env, PROSE_PHASE, ['fx-shell-prose-limit']))
+      const row = rowOf(env, PROSE_PHASE, 'fx-shell-prose-limit')
+      assert.equal(row.status, 'stalled')
+      assert.match(row.reason, /^shell: exit 3 at step 1$/)
+      assert.equal(row.steps[0].exitCode, 3)
+    })
+  })
+
+  describe('a task without contract.md', () => {
+    const PHASE = 'e2e-no-contract'
+    const TASK = 'T-no-contract'
+
+    test('a task without contract.md refuses the phase before the first run', () => {
+      const dir = join(env.root, 'tasks', TASK)
+      mkdirSync(dir, { recursive: true })
+      try {
+        writeFileSync(join(dir, 'brief.md'), BRIEF)
+        writeFileSync(join(dir, 'task.json'), readFileSync(join(env.root, 'tasks', 'T1', 'task.json'), 'utf8').replace('"T1"', `"${TASK}"`))
+        const callsBefore = stubCalls(env).length
+        const runsBefore = existsSync(join(env.root, 'runs')) ? readdirSync(join(env.root, 'runs')).length : 0
+        const result = node(env, RUN, [writePhase(env, PHASE, ['fx-flow'], { tasks: [TASK] })])
+        assert.equal(result.status, 1, `stdout: ${result.stdout?.slice(-1500)}\nstderr: ${result.stderr?.slice(-1500)}`)
+        assert.match(result.stdout, /refused at precondition 1/)
+        assert.match(result.stdout, new RegExp(`tasks/${TASK}/contract\\.md is missing`))
+        assert.equal(stubCalls(env).length, callsBefore, 'no claude spawn')
+        assert.equal(ledger(env).filter(r => r.phase === PHASE).length, 0, 'no ledger row')
+        assert.equal(existsSync(join(env.root, 'runs')) ? readdirSync(join(env.root, 'runs')).length : 0, runsBefore, 'no run directory')
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
     })
   })
 })

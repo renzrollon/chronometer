@@ -1,0 +1,23 @@
+#!/usr/bin/env node
+// A fixture `jscpd` for the doctor tests: answers `--version` with the pin the repository
+// declares (graders/static-tools.json), read at run time, else 0.0.0-stub. Nothing else is supported.
+
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+const readJson = file => {
+  try {
+    return JSON.parse(readFileSync(join(root, file), 'utf8'))
+  } catch {
+    return {}
+  }
+}
+
+if (!process.argv.slice(2).includes('--version')) {
+  console.error('stub jscpd: only --version is supported')
+  process.exit(64)
+}
+const pin = readJson('graders/static-tools.json').jscpd ?? '0.0.0-stub'
+console.log(pin)

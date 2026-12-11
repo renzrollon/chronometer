@@ -14,7 +14,7 @@
   ],
   "repetitions": 1,
   "model": "claude-opus-5-5",
-  "cli": "2.1.307",
+  "cli": "2.1.337",
   "permissionMode": "bypassPermissions",
   "authVar": "CLAUDE_CODE_OAUTH_TOKEN",
   "workRoot": "/tmp/chronometer-work",
