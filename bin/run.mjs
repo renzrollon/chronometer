@@ -21,7 +21,8 @@
 //     committed as `baseline` (lib/workdir.mjs), and a new CLAUDE_CONFIG_DIR under the system
 //     temporary directory;
 //   - the arm's work branch, then its setup.sh (any clone goes to <work directory>.arm, passed as
-//     CHRONOMETER_ARM_DIR), then CLAUDE.append.md appended to CLAUDE.md and committed as
+//     CHRONOMETER_ARM_DIR; the task id is passed as CHRONOMETER_TASK), then CLAUDE.append.md
+//     appended to CLAUDE.md and committed as
 //     `scaffold: <arm>`: that commit is the grading base;
 //   - the steps. A `claude` step spawns through lib/claude-p.mjs with the step's permission mode
 //     and the step caps; a `shell` step gets the same clean environment and config directory and a
@@ -35,7 +36,10 @@
 //
 // An interrupt (SIGINT, SIGTERM) kills the running step's process group, removes the run's work,
 // clone and config directories, and exits without a ledger row, so a resume reruns that cell in a
-// new run directory.
+// new run directory. A step that hits a usage or rate limit (a Pro or Max subscription's window,
+// or a 429) stops the phase the same way, with exit code 75: a `claude` step by its result, a
+// `shell` step that exits non-zero by the CLI's own limit message ending one of the transcripts it
+// wrote (the interlock arm's `interlock-run` drives `claude` itself).
 //
 // Phase keys. The canonical names are the ones lib/phase.mjs validates and the shipped phases
 // use (authVar, stepMaxTurns, stepWallClockMinutes). test/driver-e2e.test.mjs was written with
@@ -51,7 +55,7 @@ import { delimiter, dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { BUILT_IN_TOKENS, discoverToken, recipeHash, substitute, templateTokens, validateArm } from '../lib/catalog.mjs'
-import { classifyStep, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode } from '../lib/claude-p.mjs'
+import { classifyStep, isUsageLimit, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode, transcriptUsageLimit } from '../lib/claude-p.mjs'
 import { cleanChildEnv, gradingEnv } from '../lib/env.mjs'
 import { decideContinuation, evaluatePredicate } from '../lib/gate.mjs'
 import { checkFired, workflowComplete } from '../lib/fired.mjs'
@@ -180,7 +184,8 @@ function checkPhase({ root, phasePath, env }) {
     if (!loaded.problems.length) arms[name] = { dir: loaded.dir, arm: loaded.arm }
   }
   for (const task of phase.tasks) {
-    for (const file of ['task.json', 'brief.md']) {
+    // contract.md is read into {brief} by every run (executeRun), so a task without it is not runnable.
+    for (const file of ['task.json', 'brief.md', 'contract.md']) {
       if (!existsSync(join(root, 'tasks', task, file))) problems.push(`tasks/${task}/${file} is missing; ${task} is not a defined task`)
     }
   }
@@ -425,6 +430,21 @@ function killChildGroups() {
   for (const pid of childPids()) killProcessGroup(pid)
 }
 
+/** The exit code when a usage or rate limit stops the phase (EX_TEMPFAIL): rerun once it resets. */
+export const USAGE_LIMIT_EXIT = 75
+
+/**
+ * Thrown from a step that hit a usage or rate limit (lib/claude-p.mjs `isUsageLimit` for a
+ * `claude` step, `transcriptUsageLimit` for a `shell` step). `main` stops the phase on it the
+ * way an interrupt does: no ledger row, so the cell reruns on resume.
+ */
+export class UsageLimitStop extends Error {
+  constructor(where, text) {
+    super(`usage limit at ${where}: ${String(text ?? '').slice(0, 200)}`)
+    this.name = 'UsageLimitStop'
+  }
+}
+
 function installInterruptHandlers(log) {
   const stop = (signal, code) => {
     log(`${signal}: stopping; the run in progress gets no ledger row and is rerun on resume`)
@@ -566,7 +586,7 @@ async function prepareRun({ ctx, run }) {
     env: gradingEnv({
       parentEnv: ctx.env,
       authVars: [phase.authVar],
-      runEnv: { CLAUDE_CONFIG_DIR: run.cfgDir, CHRONOMETER_ARM_DIR: run.cloneDir, ...RUN_VARIABLES }
+      runEnv: { CLAUDE_CONFIG_DIR: run.cfgDir, CHRONOMETER_ARM_DIR: run.cloneDir, CHRONOMETER_TASK: run.cell.task, ...RUN_VARIABLES }
     }),
     logFile,
     wallClockMs: phase.stepWallClockMinutes * 60_000
@@ -699,6 +719,9 @@ async function runClaudeStepWithRules({ ctx, run, step, n, stepDir, prompt }) {
       run.lastSessionId = outcome.sessionId
     }
 
+    if (isUsageLimit(outcome.result)) {
+      throw new UsageLimitStop(`${run.cell.task}/${run.armName}/${run.cell.rep} step ${n}`, outcome.result.result)
+    }
     const classified = classifyStep({ outcome, stepNumber: n })
     if (classified.status !== 'ok') outcomes.push(classified)
     if (outcome.pins && !outcome.pins.ok && outcome.init) outcomes.push({ status: outcome.pins.status, reason: outcome.pins.reason })
@@ -755,9 +778,16 @@ async function runClaudeStepWithRules({ ctx, run, step, n, stepDir, prompt }) {
   return outcomes
 }
 
-/** Run one `shell` step under the run's environment and the transcript watchdog. */
+/**
+ * Run one `shell` step under the run's environment and the transcript watchdog. A non-zero exit
+ * whose transcripts end with the CLI's usage-limit message throws UsageLimitStop, as a `claude`
+ * step's limit does; any other non-zero exit stalls the run.
+ */
 async function runShellStepCapped({ ctx, run, n, stepDir, command }) {
   const { phase } = ctx
+  // Whole seconds, so a filesystem that keeps coarse modification times still counts a transcript
+  // written in the step's first second.
+  const startedMs = Math.floor(Date.now() / 1000) * 1000
   const spentBefore = ceilingCost(run.cfgDir)
   let spentUsd = 0
   const outcome = await runShellStep({
@@ -778,11 +808,26 @@ async function runShellStepCapped({ ctx, run, n, stepDir, command }) {
   else if (outcome.timedOut) classified = { status: 'capped', reason: `cap: wall-clock at step ${n}` }
   else if (outcome.spawnError) classified = { status: 'harness_failure', reason: `spawn: the shell step could not start: ${outcome.spawnError}` }
   else if (outcome.exitCode !== 0) classified = { status: 'stalled', reason: `shell: exit ${outcome.exitCode ?? outcome.signal} at step ${n}` }
+  const usageLimit = classified.status === 'stalled' ? transcriptUsageLimit({ cfgDir: run.cfgDir, sinceMs: startedMs }) : null
   writeFileSync(join(stepDir, 'stderr.log'), outcome.stderrTail ?? '')
   writeFileSync(
     join(stepDir, 'shell.json'),
-    JSON.stringify({ command, exitCode: outcome.exitCode, signal: outcome.signal ?? null, timedOut: outcome.timedOut, overBudget: outcome.overBudget, spawnError: outcome.spawnError, transcriptCostUsd: spentUsd }, null, 2) + '\n'
+    JSON.stringify(
+      {
+        command,
+        exitCode: outcome.exitCode,
+        signal: outcome.signal ?? null,
+        timedOut: outcome.timedOut,
+        overBudget: outcome.overBudget,
+        spawnError: outcome.spawnError,
+        transcriptCostUsd: spentUsd,
+        usageLimit: usageLimit ? { file: relative(run.cfgDir, usageLimit.file), text: usageLimit.text.slice(0, 500) } : null
+      },
+      null,
+      2
+    ) + '\n'
   )
+  if (usageLimit) throw new UsageLimitStop(`${run.cell.task}/${run.armName}/${run.cell.rep} step ${n}`, usageLimit.text)
   run.steps.push({
     index: n,
     kind: 'shell',
@@ -826,6 +871,7 @@ async function runSteps({ ctx, run }) {
         outcomes = await runClaudeStepWithRules({ ctx, run, step, n, stepDir, prompt: substitute(step.prompt, run.vars) })
       }
     } catch (error) {
+      if (error instanceof UsageLimitStop) throw error
       run.outcomes.push({ status: 'harness_failure', reason: `spawn: the driver could not run step ${n}: ${error.message}` })
       return
     }
@@ -863,7 +909,10 @@ async function executeRun({ ctx, cell, stamp }) {
     firstStepEvents: null,
     vars: null
   }
-  run.vars = { brief: readFileSync(join(root, 'tasks', cell.task, 'brief.md'), 'utf8').trim(), task: cell.task, cfg: null }
+  // `{brief}` is the owner's brief followed by the contract. The hidden tests import the module paths
+  // and export names the contract fixes, so an arm that never saw it would fail them on naming alone.
+  const taskText = file => readFileSync(join(root, 'tasks', cell.task, file), 'utf8').trim()
+  run.vars = { brief: `${taskText('brief.md')}\n\n${taskText('contract.md')}`, task: cell.task, cfg: null }
   if (await prepareRun({ ctx, run })) await runSteps({ ctx, run })
   run.endedMs = Date.now()
   run.stepStatus = resolveStatus(run.outcomes)
@@ -1236,12 +1285,23 @@ export async function main(argv, { env = process.env, log = console.log } = {}) 
   installInterruptHandlers(log)
   const ctx = { ...context, protectedRoots: runProtectedRoots({ root, env }) }
   const stamp = runStamp()
-  const matrix = await executeMatrix({
-    cells: context.pending,
-    ceilingUsd: phase.ceilingUsd,
-    spentUsd: context.spentUsd,
-    runCell: cell => runCell({ ctx, cell, stamp, log })
-  })
+  let matrix
+  try {
+    matrix = await executeMatrix({
+      cells: context.pending,
+      ceilingUsd: phase.ceilingUsd,
+      spentUsd: context.spentUsd,
+      runCell: cell => runCell({ ctx, cell, stamp, log })
+    })
+  } catch (error) {
+    if (!(error instanceof UsageLimitStop)) throw error
+    log(error.message)
+    log('stopping: the run in progress gets no ledger row; start the same command again once the limit resets')
+    killChildGroups()
+    for (const dir of live.dirs) rmSync(dir, { recursive: true, force: true })
+    live.dirs = []
+    return USAGE_LIMIT_EXIT
+  }
   recordPartial({ ctx, matrix })
   log(`phase ${phase.id}: ${matrix.header}; $${matrix.spentUsd.toFixed(2)} of the $${phase.ceilingUsd} ceiling spent`)
   return 0

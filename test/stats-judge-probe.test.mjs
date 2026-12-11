@@ -1118,7 +1118,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const args = process.argv.slice(2);
 if (args.includes('--version')) {
-  console.log('2.1.307 (Claude Code)');
+  console.log('2.1.337 (Claude Code)');
   process.exit(0);
 }
 const scenario = JSON.parse(fs.readFileSync(path.join(__dirname, 'scenario.json'), 'utf8'));
@@ -1284,12 +1284,12 @@ describe('probes', () => {
     const file = path.join(opts.probesDir, 'builtin-skills.json');
     const recorded = JSON.parse(fs.readFileSync(file, 'utf8'));
     assert.deepEqual(recorded.skills, ['code-review', 'update-config']);
-    assert.equal(recorded.cli, '2.1.307');
+    assert.equal(recorded.cli, '2.1.337');
 
-    const ok = probe.checkBuiltinSkills({ file, cli: '2.1.307' });
+    const ok = probe.checkBuiltinSkills({ file, cli: '2.1.337' });
     assert.deepEqual(ok.skills, ['code-review', 'update-config']);
     assert.throws(() => probe.checkBuiltinSkills({ file, cli: '2.1.308' }), (error) => {
-      assert.match(error.message, /2\.1\.307/);
+      assert.match(error.message, /2\.1\.337/);
       assert.match(error.message, /2\.1\.308/);
       assert.match(error.message, /rerun/i);
       return true;

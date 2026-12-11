@@ -8,6 +8,11 @@
 // is `pass` (observed): it records the base value, the head value, the delta, and the tool's name
 // and the version string it printed. Only `knip` executes run code (it loads tool configs), so only
 // it needs a disposable runner (D29).
+//
+// Every `shell()` call here reads a non-null `error` (a timeout, a spawn failure, output past the
+// buffer) as a tool that did not finish: the criterion is `unobserved` with that error in the
+// reason, never a measurement and never "not found on PATH". `timeoutMs` is passed to `shell()`
+// (lib/shell.mjs SHELL_TIMEOUT_MS when absent).
 
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -32,14 +37,16 @@ const semver = (text) => (text.match(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?/) ?? [nu
 const firstLine = (text) => (text.split('\n').find((l) => l.trim() !== '') ?? '').trim()
 const clipText = (text) => text.trim().replace(/\s+/g, ' ').slice(0, MAX_STDERR_CHARS)
 
-function onPath(tool, env) {
-  return shell(`command -v ${tool}`, { cwd: tmpdir(), env }).exitCode === 0
+/** Whether `command -v` finds the tool, or the error that kept it from answering. */
+function onPath(tool, env, timeoutMs) {
+  const run = shell(`command -v ${tool}`, { cwd: tmpdir(), env, timeoutMs })
+  return { found: !run.error && run.exitCode === 0, error: run.error }
 }
 
 /** The version a tool prints, run from a neutral directory so a tree under test cannot answer. */
-function printedVersion(tool, env) {
-  const run = shell(`${tool} --version`, { cwd: tmpdir(), env })
-  return { printed: firstLine(run.stdout) || firstLine(run.stderr), parsed: semver(run.stdout) ?? semver(run.stderr), ok: run.exitCode === 0 }
+function printedVersion(tool, env, timeoutMs) {
+  const run = shell(`${tool} --version`, { cwd: tmpdir(), env, timeoutMs })
+  return { printed: firstLine(run.stdout) || firstLine(run.stderr), parsed: semver(run.stdout) ?? semver(run.stderr), ok: run.exitCode === 0, error: run.error }
 }
 
 // --- measurements: each takes a tree and returns a number, or throws Unmeasured ----------------
@@ -47,7 +54,7 @@ function printedVersion(tool, env) {
 const JSCPD_IGNORE = ['**/node_modules/**', '**/.git/**', '**/test/**', '**/tests/**', '**/*.test.*', '**/*.spec.*', ...ARTIFACT_GLOBS.map((g) => `**/${g}`)]
 
 /** Duplicated lines in the JavaScript of a tree: `statistics.total.duplicatedLines` of the JSON report. */
-function measureDuplication(dir, env) {
+function measureDuplication(dir, env, timeoutMs) {
   const out = mkdtempSync(join(tmpdir(), 'chrono-jscpd-'))
   try {
     // an empty config keeps a .jscpd.json inside the tree under test from changing the measurement
@@ -55,7 +62,9 @@ function measureDuplication(dir, env) {
     writeFileSync(config, '{}\n')
     const report = join(out, 'report')
     const argv = ['jscpd', '--config', config, '--format', 'javascript', '--reporters', 'json', '--output', report, '--silent', '--ignore', JSCPD_IGNORE.join(','), '.']
-    const run = shell(argvCommand(argv), { cwd: dir, env })
+    const run = shell(argvCommand(argv), { cwd: dir, env, timeoutMs })
+    // a report jscpd wrote before it hung is not read: the run did not finish
+    if (run.error) throw new Unmeasured(`jscpd did not finish: ${clipText(run.error)}`)
     let total
     try {
       total = JSON.parse(readFileSync(join(report, 'jscpd-report.json'), 'utf8')).statistics.total
@@ -102,9 +111,9 @@ function parseJsonLoose(text) {
   }
 }
 
-function measureUnusedExports(dir, env) {
+function measureUnusedExports(dir, env, timeoutMs) {
   const argv = ['knip', '--reporter', 'json', '--no-progress', '--no-exit-code']
-  const run = shell(argvCommand(argv), { cwd: dir, env })
+  const run = shell(argvCommand(argv), { cwd: dir, env, timeoutMs })
   if (run.error || run.exitCode === null || run.exitCode > 1) {
     throw new Unmeasured(`knip exited ${run.exitCode}: ${clipText(run.error || run.stderr || run.stdout)}`)
   }
@@ -138,9 +147,9 @@ export function maxComplexity(report, dir) {
   return { max, file }
 }
 
-function measureComplexity(dir, env) {
+function measureComplexity(dir, env, timeoutMs) {
   const argv = ['eslint', '--no-config-lookup', '-c', ESLINT_CONFIG, '--format', 'json', '--no-error-on-unmatched-pattern', '.']
-  const run = shell(argvCommand(argv), { cwd: dir, env })
+  const run = shell(argvCommand(argv), { cwd: dir, env, timeoutMs })
   if (run.error || run.exitCode === null || run.exitCode > 1) {
     throw new Unmeasured(`eslint exited ${run.exitCode}: ${clipText(run.error || run.stderr || run.stdout)}`)
   }
@@ -162,7 +171,7 @@ const TOOLS = {
   complexity: { id: 'complexity', tool: 'eslint', unit: 'max cyclomatic complexity', measure: measureComplexity, executes: false }
 }
 
-function gradeDelta(spec, { baseDir, headDir, oracle, parentEnv, pins }) {
+function gradeDelta(spec, { baseDir, headDir, oracle, parentEnv, pins, timeoutMs }) {
   const { id, tool, unit, measure, executes } = spec
   const unobserved = (detail, extra = {}) => criterion(id, { status: STATUS.UNOBSERVED, detail, tool, ...extra })
 
@@ -173,8 +182,11 @@ function gradeDelta(spec, { baseDir, headDir, oracle, parentEnv, pins }) {
   const pin = pins[tool]
   if (typeof pin !== 'string') return unobserved(`graders/static-tools.json pins no version for ${tool}`)
   const env = gradingEnv({ parentEnv })
-  if (!onPath(tool, env)) return unobserved(`${tool} not found on PATH`, { pin })
-  const seen = printedVersion(tool, env)
+  const where = onPath(tool, env, timeoutMs)
+  if (where.error) return unobserved(`${tool}: \`command -v ${tool}\` did not finish: ${clipText(where.error)}`, { pin })
+  if (!where.found) return unobserved(`${tool} not found on PATH`, { pin })
+  const seen = printedVersion(tool, env, timeoutMs)
+  if (seen.error) return unobserved(`${tool} --version did not finish: ${clipText(seen.error)}`, { pin })
   if (seen.parsed !== pin) {
     return unobserved(`${tool} reports version ${seen.parsed ?? `unreadable (${JSON.stringify(seen.printed)})`} but graders/static-tools.json pins ${pin}`, { pin, version: seen.printed })
   }
@@ -182,8 +194,8 @@ function gradeDelta(spec, { baseDir, headDir, oracle, parentEnv, pins }) {
   let base
   let head
   try {
-    base = measure(baseDir, env)
-    head = measure(headDir, env)
+    base = measure(baseDir, env, timeoutMs)
+    head = measure(headDir, env, timeoutMs)
   } catch (error) {
     if (!(error instanceof Unmeasured)) throw error
     return unobserved(error.message, { pin, version: seen.printed })
@@ -205,11 +217,12 @@ function gradeDelta(spec, { baseDir, headDir, oracle, parentEnv, pins }) {
 /**
  * The three static criteria, in report order.
  *
- * @param {{ baseDir: string, headDir: string, oracle?: boolean, parentEnv?: object, pins?: object }} o
- *   `baseDir` and `headDir` are checkouts of the grading base and of HEAD.
+ * @param {{ baseDir: string, headDir: string, oracle?: boolean, parentEnv?: object, pins?: object, timeoutMs?: number }} o
+ *   `baseDir` and `headDir` are checkouts of the grading base and of HEAD. `timeoutMs` bounds each
+ *   tool command (lib/shell.mjs SHELL_TIMEOUT_MS when absent).
  */
-export function gradeStatic({ baseDir, headDir, oracle = false, parentEnv = process.env, pins = STATIC_TOOLS }) {
-  const options = { baseDir, headDir, oracle, parentEnv, pins }
+export function gradeStatic({ baseDir, headDir, oracle = false, parentEnv = process.env, pins = STATIC_TOOLS, timeoutMs }) {
+  const options = { baseDir, headDir, oracle, parentEnv, pins, timeoutMs }
   return [
     gradeDelta(TOOLS.duplication, options),
     gradeDelta(TOOLS.unusedExports, options),

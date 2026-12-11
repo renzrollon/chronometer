@@ -7,7 +7,7 @@ Defines the ten tasks every arm receives: what the owner asks for, what the hidd
 ### Requirement: Task definition
 Each task T1–T10 SHALL have a directory containing:
 - `brief.md`: owner-voice intent, ending with the shared test line "tests required, node:test, no sleeping, no ports";
-- `contract.md`: the routes, module paths and export names the hidden tests import or call;
+- `contract.md`: the routes, module paths and export names the hidden tests import or call; the driver hands it to every arm after the brief, as part of `{brief}`;
 - `allowed.txt`: one glob per line, the paths the task may touch;
 - `task.json`: snapshot id, hidden test paths, oracle source paths, source commit `4a65c70`, and a content hash per hidden and oracle file.
 

@@ -2,7 +2,7 @@
 
 A workflow eval harness. It runs seven Claude Code workflows (the arms) on the same kettle tasks, one headless run at a time, and grades what each run produced. It measures the process (time, tokens, list-price cost, friction) and the outcome (hidden tests, the existing suite, integrity, scope, conventions, static deltas and judged quality).
 
-This guide is for the operator who runs a phase. The design lives in `openspec/changes/build-workflow-eval-harness/` (`design.md` and `specs/`).
+This README is the reference for the operator who runs a phase. To set up a runner and run one, follow [`docs/operator-guide.md`](docs/operator-guide.md) from an empty account to a deleted one. The design lives in `openspec/changes/archive/2026-12-10-build-workflow-eval-harness/` (`design.md`); the current specs are in `openspec/specs/`.
 
 Nothing here spends money until you run a phase or a probe, and the driver will not start a phase until you have set its caps.
 
@@ -16,20 +16,22 @@ Arm runs use `--permission-mode bypassPermissions`: the arms run package scripts
 - network egress limited to the Anthropic API. The external arms' `setup.sh` also clones the arm's pinned source from `github.com`, and spec-kit's setup has `uv` fetch spec-kit and its Python dependencies. While those arms set up, the allowlist must also cover those hosts, or the run ends `harness_failure` with reason `setup: ...`;
 - `CHRONOMETER_DISPOSABLE_RUNNER=1` exported in the environment. This marker declares the machine disposable. Without it the driver refuses every phase, and the graders that execute run code record `unobserved` (D29).
 
-This repository does not build or provision that runner.
+This repository ships no runner image or installer. [`docs/operator-guide.md`](docs/operator-guide.md) shows how to build the runner by hand, and `node bin/doctor.mjs` checks it.
 
 ### Prerequisites and pins
 
-| Tool | Pin | Install | Used by |
-|---|---|---|---|
-| Claude Code | 2.1.307 | `npm install -g @anthropic-ai/claude-code@2.1.307`, then `export DISABLE_UPDATES=1` in the runner's profile | every arm run, probe and judge call. The driver refuses a phase when `claude --version` differs from the phase's `cli` pin, and every run asserts the pin again from `system/init`. |
-| Node.js | ≥ 22.13 | your platform's Node 22 LTS package, or `nvm install 22.13` | everything here. eslint 10.12.0 needs 22.13. |
-| git | any recent release | your platform's package | snapshots, work repositories, bundles and rebuilds |
-| uv | 0.12.24 | `curl -LsSf https://astral.sh/uv/0.12.24/install.sh \| sh` | spec-kit setup. It fails on any other version (`arms/spec-kit/arm.json` `pins.uv`). |
-| jscpd | 5.4.0 | `npm install -g jscpd@5.4.0` | the duplication delta |
-| knip | 6.40.0 | `npm install -g knip@6.40.0` | the unused-exports delta |
-| eslint | 10.12.0 | `npm install -g eslint@10.12.0` | the complexity delta, with `graders/eslint.config.mjs` |
-| OpenSpec CLI | not pinned by this change | `npm install -g @fission-ai/openspec` | the interlock arm. Its setup fails without `openspec` on `PATH`. |
+| Tool | Pin | Used by |
+|---|---|---|
+| Claude Code | 2.1.337 | every arm run, probe and judge call. The driver refuses a phase when `claude --version` differs from the phase's `cli` pin, and every run asserts the pin again from `system/init`. The runner also sets `DISABLE_UPDATES=1`. |
+| Node.js | ≥ 22.13 (`package.json` `engines.node`) | everything here. eslint 10.12.0 needs 22.13. The guide installs 22.20.0. |
+| git | any recent release | snapshots, work repositories, bundles and rebuilds |
+| uv | 0.12.24 | spec-kit setup. It fails on any other version (`arms/spec-kit/arm.json` `pins.uv`). |
+| OpenSpec CLI | 2.3.0 | the interlock arm. Its setup fails on any other version (`arms/interlock/arm.json` `pins.openspec`). OpenSpec 2.3.0 needs Node 22.20.0 or newer, the version the operator guide installs, and interlock setup refuses an older Node. |
+| jscpd | 5.4.0 | the duplication delta |
+| knip | 6.40.0 | the unused-exports delta |
+| eslint | 10.12.0 | the complexity delta, with `graders/eslint.config.mjs` |
+
+How to install each of them, into which account and with which login profile, is in [section 2 of the operator guide](docs/operator-guide.md#2-install-the-tools). `node bin/doctor.mjs` checks every pin in the environments the runs use.
 
 The static-tool pins live in `graders/static-tools.json`. A static tool that is missing, or that reports a version other than its pin, records `unobserved` with both versions. It never produces a number from the wrong version.
 
@@ -47,44 +49,47 @@ The harness itself has no dependencies. There is no `npm install` step.
 
 Every run also gets `CLAUDE_CONFIG_DIR` (a new, empty directory under the system temporary directory), `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `DISABLE_UPDATES=1` and `SUPERPOWERS_DISABLE_TELEMETRY=1`. You do not set these.
 
+## Commands
+
+| Command | What it does |
+|---|---|
+| `node bin/doctor.mjs [--network] [phase id \| phase.json]` | Readiness report: one row per runner requirement (account, environment, tools, kettle, work root, phase, and with `--network` egress), each `pass`, `fail`, `unobserved` or `n/a`. It makes no model call and prints variable names, never values. Exit 1 when any row fails, 2 on a command line it cannot use. |
+| `node bin/summary.mjs <phase id \| phase.json>` | The per-run reading of one phase from `results/runs.jsonl`: status, hidden tests and criteria, cost and process, judge scores and friction events. Missing values print as `unobserved` with their reason. It writes nothing. |
+| `node bin/clean.mjs [--state] [--yes] [phase id \| phase.json]` | Lists, then with `--yes` removes, the scratch a phase leaves behind (work roots, the system temporary directory's `chrono-*` folders). `--state` adds `.cache/`, `runs/`, `results/` and the probe outputs. It refuses while a harness command of yours runs. |
+| `node bin/run.mjs <phase id \| phase.json>` | The driver (see below). |
+| `node bin/probe.mjs <probe \| all>`, `node bin/tasks.mjs <command>`, `node bin/grade.mjs <command>`, `node bin/judge.mjs <phase id>`, `node bin/report.mjs <phase id>` | Probes, task building and proving, regrading, judging and the report (see "After a phase"). |
+
 ## Run order
 
-Do these in order. Each step either refuses or leaves a record you should read before the next one.
+Setup, the worked example, reading the results and cleanup are in [`docs/operator-guide.md`](docs/operator-guide.md). The order of the commands, without the install steps, is:
 
-1. **Build the kettle inputs.**
+1. `node bin/doctor.mjs <phase>` (add `--network` once), until no row fails except `phase.builtin-skills` (and, for `phase-0`, `phase.probes`). Those rows clear once step 3 has written the probe outputs; rerun the doctor after step 3 and expect exit 0.
+2. Build and prove the kettle inputs. No model call is made:
 
    ```sh
    node targets/kettle/snapshot.mjs baseline     # the stripped demo-baseline tree
    node targets/kettle/snapshot.mjs wiring       # T9 only
    node bin/tasks.mjs validate
    node bin/tasks.mjs materialize all            # hidden tests and oracle files, hash-verified
+   node bin/tasks.mjs oracle all                 # each oracle passes its hidden tests on its snapshot
+   node bin/grade.mjs oracle all                 # each synthetic oracle run passes hidden, pass-to-pass, integrity, scope and subjects
    ```
 
-2. **Run the probes.** `node bin/probe.mjs all` runs the five probes and `builtin-skills`. It writes `probes/<probe>/<stamp>/verdict.json` and `probes/builtin-skills.json`. Read every verdict. If `plugin-slash` answers "no", change the affected arms' prompts now, before anything has run, so pre-registration still holds. The driver refuses `phase-0` while any verdict is missing or `unobserved`. It refuses every phase when `builtin-skills.json` was recorded on another CLI version.
+   The driver repeats both oracle checks for every task in a phase. A passed oracle check is cached by content, so the repeat is cheap.
 
-3. **Prove the tasks.**
-
-   ```sh
-   node bin/tasks.mjs oracle all     # each oracle passes its hidden tests on its snapshot
-   node bin/grade.mjs oracle all     # each synthetic oracle run passes hidden, pass-to-pass, integrity, scope and subjects
-   ```
-
-   The driver repeats both checks for every task in a phase. A passed oracle check is cached by content, so the repeat is cheap.
-
-4. **Set the caps** in `phases/phase-0.json` (see [Caps](#caps)) and run it:
+3. `node bin/probe.mjs all` runs the five probes and `builtin-skills`. It writes `probes/<probe>/<stamp>/verdict.json` and `probes/builtin-skills.json`. Read every verdict. If `plugin-slash` answers "no", change the affected arms' prompts now, before anything has run, so pre-registration still holds. The driver refuses `phase-0` while any verdict is missing or `unobserved`. It refuses every phase when `builtin-skills.json` was recorded on another CLI version.
+4. Set the caps in `phases/phase-0.json` (see [Caps](#caps)) and run it:
 
    ```sh
    CHRONOMETER_DISPOSABLE_RUNNER=1 node bin/run.mjs phases/phase-0.json
    ```
 
-5. **Read every phase-0 transcript.** Phase 0 is one run per cell, labelled `smoke`. For each run, check:
-   - `transcripts/`;
-   - the row's `outside_reads`, `gateQuestions` and `fired`;
-   - `audit.json`.
+5. Read every phase-0 transcript. Phase 0 is one run per cell, labelled `smoke`. For each run, check `transcripts/`, the row's `outside_reads`, `gateQuestions` and `fired`, and `audit.json`, and run `node bin/summary.mjs phase-0`. This is the human check behind the leakage audit (design "Risks").
+6. Run phase-1, then phase-2, the same way. Phase-1 has 4 tasks and is a pilot: its comparisons are labelled `underpowered`. Phase-2 has 8 tasks and carries the inferential claims (D32).
+7. `node bin/judge.mjs <phase id>`, then `node bin/report.mjs <phase id>`.
+8. Copy `runs/`, `results/` and `probes/` out, then `node bin/clean.mjs --state --yes`.
 
-   This is the human check behind the leakage audit (design "Risks").
-
-6. **Run phase-1, then phase-2**, the same way. Phase-1 has 4 tasks and is a pilot: its comparisons are labelled `underpowered`. Phase-2 has 8 tasks and carries the inferential claims (D32).
+The plan-mode pair (`phases/plan-mode-smoke.json`, then `phases/plan-mode-vs-vibe.json`) is the worked example in the guide; its checks are in `docs/workflow-test-plan.md`.
 
 ## The driver
 
@@ -118,7 +123,7 @@ Each run:
 
      `<mode>` is the phase mode, or `plan` for a step that declares it.
    - A `shell` step gets the same clean environment and config directory.
-   - `{brief}`, `{task}`, `{cfg}` and the arm's declared `discover` tokens are substituted. A token whose glob matches zero or several paths stalls the run.
+   - `{brief}`, `{task}`, `{cfg}` and the arm's declared `discover` tokens are substituted. `{brief}` is the task's `brief.md` followed by its `contract.md`, so every arm sees the module paths and export names the hidden tests import. A token whose glob matches zero or several paths stalls the run.
 6. Continues a successful `claude` step by one rule:
    - A step with `repeatUntil` resumes with its own `continuePrompt` until the predicate holds, at most `max` times.
    - Any other step resumes with the shared answer ("No human is available. Take your own recommended answer, record it, and continue.") only when the tree and `HEAD` are unchanged and the result's last paragraph asks a question. This happens at most `gateRepeatLimit` times.
@@ -151,12 +156,12 @@ A stored run lives in `runs/<stamp>/<task>/<arm>/<rep>/`:
 
 ### Outcomes
 
-Every run that starts ends with exactly one status and gets exactly one row in `results/runs.jsonl`. When several statuses apply, the run takes the first that applies, in this order: `contaminated`, `harness_failure`, `capped`, `stalled`, `ok`. Only `ok` runs are scored. The others are counted, and a capped or stalled run's hidden pass fraction is shown, but it is never a trial.
+Every run that finishes ends with exactly one status and gets exactly one row in `results/runs.jsonl`. A run stopped by a usage limit or an interrupt gets none (see "Resume and interruption"). When several statuses apply, the run takes the first that applies, in this order: `contaminated`, `harness_failure`, `capped`, `stalled`, `ok`. Only `ok` runs are scored. The others are counted, and a capped or stalled run's hidden pass fraction is shown, but it is never a trial.
 
 | Status | Reason prefixes |
 |---|---|
 | `ok` | none |
-| `capped` | `cap`: `error_max_turns`, `error_max_budget_usd`, `wall-clock`, or `shell budget` |
+| `capped` | `cap`: `error_max_turns`, `error_max_budget_usd`, `wall-clock`, `shell budget`, or `context` (a full context window or an over-long output, which the CLI reports as a `success` result with `is_error`) |
 | `stalled` | `gate`, `repeat`, `discover`, `shell` (a non-zero exit) |
 | `harness_failure` | `spawn`, `setup`, `subtype`, `pin`, `fired`, `permission` |
 | `contaminated` | `leakage` |
@@ -168,6 +173,8 @@ Every run that starts ends with exactly one status and gets exactly one row in `
 Rerun the same command to resume. Every cell that already has a row is skipped, whatever its status, so a cell that failed is never retried.
 
 If you stop the driver with Ctrl-C or SIGTERM, it kills the running step's process group, removes that run's work and config directories, and writes no row. The next start reruns that cell in a new run directory. The interrupted run's directory is left as it was.
+
+A usage limit stops the phase the same way, with exit code 75 and the message `usage limit at <task>/<arm>/<rep> step <n>: …`. That happens when a `claude` step's result is the CLI's usage-limit or rate-limit error (`api_error_status` 429 or the limit wording, `isUsageLimit` in `lib/claude-p.mjs`), or when a `shell` step exits non-zero and the last message of a transcript it wrote is the CLI's `<synthetic>` usage-limit error. Wait for the limit to reset and start the same command. The phase ceiling adds up ledger rows, so the stopped run's spend before the limit is not counted.
 
 ### Caps
 

@@ -60,7 +60,7 @@ export function gradeOwnSuite({ dir, base, oracle = false, parentEnv = process.e
   const failed = counts.failed ?? (run.exitCode === 0 ? 0 : null)
   const pass = !run.error && run.exitCode === 0
   let detail
-  if (run.error) detail = `the test command failed to start: ${run.error}`
+  if (run.error) detail = `the test command did not complete: ${run.error}`
   else if (pass) detail = `exit 0${counts.passed === null ? '' : `, ${counts.passed} passed`}`
   else detail = `exit ${run.exitCode}${counts.failed ? `, ${counts.failed} failed: ${brief(counts.failures)}` : ''}`
   return criterion(id, {
