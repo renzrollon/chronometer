@@ -147,11 +147,19 @@ With `--network`, the doctor SHALL check that it can reach over HTTPS the Anthro
 - **THEN** no network request is made and every egress row is `unobserved`
 
 ### Requirement: Harness leftovers are listed before anything is removed
-`node bin/clean.mjs` SHALL list the harness's leftover scratch with each entry's size. That is, the entries matching the harness's own name patterns directly under each work root in scope and under the system temporary directory. With `--state` it SHALL also list `.cache/`, `runs/`, `results/` and the probe outputs under the harness root. Without `--yes` it SHALL delete nothing.
+`node bin/clean.mjs` SHALL list the harness's leftover scratch: the entries matching the harness's own name patterns directly under each work root in scope (`work-*`, `work-*.arm`, `chrono-materialized-*`, `chrono-oracle-*`, `doctor-*`) and under the system temporary directory (`chrono-cfg-*`, `chrono-judge-*`, `chrono-oracle-*`, `chrono-jscpd-*`, `chronometer-grade`, `chronometer-probes`). With `--state` it SHALL also list `.cache/`, `runs/`, `results/` and the probe outputs under the harness root. Without `--yes` it SHALL list each entry with its size, counting a file with several hard links once, and SHALL delete nothing. With `--yes` it SHALL list the entries without measuring them, saying the size was not measured.
 
 #### Scenario: A dry run deletes nothing
 - **WHEN** `node bin/clean.mjs --state` runs without `--yes`
 - **THEN** it prints every matching path with its size, says nothing was deleted, and every listed path still exists
+
+#### Scenario: A hard-linked tree is not counted per link
+- **WHEN** a leftover holds one 4 KiB file under two hard links
+- **THEN** its listed size counts those 4 KiB once
+
+#### Scenario: A deleting run does not measure
+- **WHEN** `node bin/clean.mjs --yes` runs
+- **THEN** it lists the paths it will delete with `size not measured (--yes)` and walks no tree before deleting
 
 #### Scenario: Results stay unless asked for
 - **WHEN** `node bin/clean.mjs --yes` runs without `--state`
@@ -169,7 +177,7 @@ Given a phase, as a path or a phase id, the cleanup's work roots SHALL be that p
 - **THEN** every distinct work root named by a file under `phases/` is searched, each once
 
 ### Requirement: Cleanup never reaches outside its patterns
-With `--yes`, the cleanup SHALL delete only paths it listed. It SHALL never delete the kettle checkout, the harness source tree outside the state directories, or a path whose name matches no harness pattern. A matching entry that is a symlink SHALL be removed as a link, leaving its target untouched. Each deletion SHALL be reported, and a failed deletion SHALL make the command exit 1.
+With `--yes`, the cleanup SHALL delete only paths it listed. It SHALL never delete the kettle checkout, the harness source tree outside the state directories, or a path whose name matches no harness pattern; a work root itself is never deleted, even when its leftovers were all it held. A matching entry that is a symlink SHALL be removed as a link, leaving its target untouched. Each deletion SHALL be reported, and a failed deletion SHALL make the command exit 1.
 
 #### Scenario: A symlink into kettle removes only the link
 - **WHEN** a work root holds `work-abc` as a symlink to the kettle checkout and `node bin/clean.mjs --yes` runs
@@ -179,8 +187,30 @@ With `--yes`, the cleanup SHALL delete only paths it listed. It SHALL never dele
 - **WHEN** the system temporary directory holds `chrono-cfg-1`, `chronometer-grade/` and `my-notes/`
 - **THEN** the first two are removed and `my-notes/` is untouched
 
+#### Scenario: An emptied work root stays
+- **WHEN** a work root holds only `work-2` and `node bin/clean.mjs --yes` runs
+- **THEN** `work-2` is removed and the work root remains, empty
+
+### Requirement: Cleanup deletes only what the current user owns
+Before scanning a work root, the cleanup SHALL refuse it when the root is a symlink, or a directory owned by another user. A refused work root SHALL be named with the reason, nothing under it SHALL be listed or deleted, and the command SHALL exit 1. A work root that does not exist holds nothing and is not an error. A matching entry owned by another user SHALL be listed as `not yours, skipped` and never deleted; it SHALL NOT be reported as a failed deletion, and it SHALL NOT change the exit code.
+
+#### Scenario: A linked work root is not followed
+- **WHEN** a phase's work root is a symlink to a folder holding `work-x`, and `node bin/clean.mjs --yes` runs
+- **THEN** it names the work root as refused, exits 1, and `work-x` still exists
+
+#### Scenario: Another user's temporary entries are skipped
+- **WHEN** the system temporary directory holds a `chrono-cfg-*` folder owned by another user, and `node bin/clean.mjs --yes` runs
+- **THEN** that folder is listed as `not yours, skipped`, still exists, and no `FAILED` line names it
+
+### Requirement: State cleanup only in a chronometer checkout
+With `--state`, the cleanup SHALL check that the harness root is a chronometer checkout: its `package.json` parses and names `chronometer`, and it holds `bin/clean.mjs`. When it is not, the cleanup SHALL name the root and what is missing, list and delete nothing, and exit 2, with or without `--yes`.
+
+#### Scenario: A home folder named as the harness root
+- **WHEN** `CHRONOMETER_ROOT=$HOME node bin/clean.mjs --state --yes` runs and `$HOME` holds `.cache/` but no chronometer `package.json`
+- **THEN** it exits 2 and `$HOME/.cache` is untouched
+
 ### Requirement: Cleanup refuses while the harness is running
-Before deleting, the cleanup SHALL look for a running harness command (`bin/run.mjs`, `bin/grade.mjs`, `bin/judge.mjs`, `bin/probe.mjs` or `bin/tasks.mjs`) owned by the current user. When it finds one, or cannot list processes, it SHALL delete nothing, name the command or the reason, and exit 1. A dry run SHALL still list paths.
+Before deleting, the cleanup SHALL look for a running harness command (`bin/run.mjs`, `bin/grade.mjs`, `bin/judge.mjs`, `bin/probe.mjs`, `bin/tasks.mjs`, `bin/doctor.mjs` or `targets/kettle/snapshot.mjs`) owned by the current user, reading each process's whole command line however long it is. When it finds one, or cannot list processes, it SHALL delete nothing, name the command or the reason, and exit 1. A dry run SHALL still list paths.
 
 #### Scenario: A live phase blocks deletion
 - **WHEN** `node bin/run.mjs phases/plan-mode-smoke.json` is running and `node bin/clean.mjs --yes` starts

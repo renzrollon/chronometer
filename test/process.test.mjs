@@ -19,13 +19,17 @@
 //     recomputeTranscripts(cfgDir, { prices }) -> { files, perModel, scoredUsd,
 //                                    ceilingUsd, unobserved, reason }
 //     reconcileCost({ recomputeUsd, envelopeUsd }) -> { gapUsd, reason, ... }
+//     lastAssistantMessages(cfgDir, { sinceMs }) -> [{ file, event }]
+//   lib/shell.mjs
+//     shell(command, { cwd, env, timeoutMs }): the timeout contract the
+//     graders and the run driver's callers rely on
 //
 // Prices are injected so the arithmetic here does not move with the real table.
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync, mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { readFileSync, readdirSync, mkdirSync, writeFileSync, mkdtempSync, rmSync, utimesSync } from 'node:fs'
+import { join, dirname, relative } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
@@ -39,7 +43,8 @@ import {
   envelopeFigure,
   sessionFeedback
 } from '../lib/stream.mjs'
-import { recomputeTranscripts, reconcileCost } from '../lib/transcript.mjs'
+import { lastAssistantMessages, recomputeTranscripts, reconcileCost } from '../lib/transcript.mjs'
+import { shell } from '../lib/shell.mjs'
 import { MODEL_PRICES, priceUsage } from '../lib/prices.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -469,4 +474,52 @@ test('shipped Haiku 5.5 prices a short and a long prompt at their own tiers', ()
     ).perModel['claude-haiku-5-5'].usd
   close(price(50000), 0.005, 'short')
   close(price(150000), 0.075, 'long')
+})
+
+test('lastAssistantMessages: the last assistant message of each transcript modified since a time, subagents included', () => {
+  const cfg = mkdtempSync(join(tmpdir(), 'chrono-last-'))
+  try {
+    const dir = join(cfg, 'projects', '-p')
+    mkdirSync(join(dir, 'subagents'), { recursive: true })
+    const line = (id, text) => JSON.stringify({ type: 'assistant', message: { id, model: 'm-a', role: 'assistant', content: [{ type: 'text', text }] } })
+    const user = JSON.stringify({ type: 'user', message: { role: 'user', content: 'hi' } })
+    writeFileSync(join(dir, 'a.jsonl'), [line('m1', 'first'), user, line('m2', 'second'), JSON.stringify({ type: 'system', subtype: 'x' }), 'not json'].join('\n') + '\n')
+    writeFileSync(join(dir, 'subagents', 'agent-1.jsonl'), line('m3', 'sub') + '\n')
+    writeFileSync(join(dir, 'b.jsonl'), user + '\n')
+    writeFileSync(join(dir, 'old.jsonl'), line('m4', 'old') + '\n')
+    const past = new Date(Date.now() - 3_600_000)
+    utimesSync(join(dir, 'old.jsonl'), past, past)
+
+    const ids = list => list.map(({ file, event }) => [relative(cfg, file), event.message.id]).sort()
+    assert.deepEqual(ids(lastAssistantMessages(cfg, { sinceMs: Date.now() - 60_000 })), [
+      [join('projects', '-p', 'a.jsonl'), 'm2'],
+      [join('projects', '-p', 'subagents', 'agent-1.jsonl'), 'm3']
+    ])
+    assert.equal(lastAssistantMessages(cfg).length, 3, 'with no sinceMs every file with an assistant message counts')
+    assert.deepEqual(lastAssistantMessages(join(cfg, 'missing')), [])
+  } finally {
+    rmSync(cfg, { recursive: true, force: true })
+  }
+})
+
+// --- lib/shell.mjs: the timeout contract ---------------------------------------------
+
+test('shell: a timeoutMs of Infinity or 0 means no limit and a fraction is rounded up, never a throw', () => {
+  for (const timeoutMs of [Infinity, 0, 5000.5]) {
+    const run = shell('echo ok', { timeoutMs })
+    assert.equal(run.exitCode, 0, `timeoutMs ${timeoutMs}`)
+    assert.equal(run.stdout.trim(), 'ok')
+    assert.equal(run.error, null)
+  }
+  const slow = shell('sleep 5', { timeoutMs: 150.2 })
+  assert.equal(slow.exitCode, null)
+  assert.match(slow.error, /^timed out after 151 ms and was killed \(SIGKILL\)$/)
+})
+
+test('shell: a timeout while a process the command started still holds stdout is a null exit code, and says so', () => {
+  // sh exits at once with 0; its background sleep keeps the pipe open past the timeout
+  const run = shell('sleep 2 & echo started', { timeoutMs: 200 })
+  assert.equal(run.exitCode, null, 'never the exit code of a run whose output may be cut short')
+  assert.equal(run.stdout.trim(), 'started')
+  assert.match(run.error, /^timed out after 200 ms waiting for output; a process the command started still held stdout$/)
 })

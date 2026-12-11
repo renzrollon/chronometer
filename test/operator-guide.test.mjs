@@ -14,7 +14,11 @@
 //   - BASELINE_TAG, BASELINE_COMMIT and TASK_SOURCE_COMMIT;
 //   - the criterion ids the graders can emit, by scanning for `criterion('<id>'`, `const id = '<id>'` and
 //     `id: '<id>'` literals, with the scan asserted to find at least 12 so a refactor that breaks it fails
-//     loudly instead of passing with nothing to check.
+//     loudly instead of passing with nothing to check;
+//   - ROW_IDS (bin/doctor.mjs), WORK_ROOT_PATTERNS and TMP_PATTERNS (bin/clean.mjs), USAGE_LIMIT_EXIT
+//     (bin/run.mjs) and every phase's `authVar`.
+//
+// The pins are also checked in README.md and docs/workflow-test-plan.md, which restate them.
 //
 // A command block is a fenced block. A profile block is a command block that redirects into
 // ~/.zprofile, ~/.bash_profile or ~/.profile.
@@ -25,6 +29,9 @@ import { dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { TMP_PATTERNS, WORK_ROOT_PATTERNS } from '../bin/clean.mjs'
+import { ROW_IDS } from '../bin/doctor.mjs'
+import { USAGE_LIMIT_EXIT } from '../bin/run.mjs'
 import { STATIC_TOOLS } from '../graders/static.mjs'
 import { TASK_SOURCE_COMMIT } from '../lib/catalog.mjs'
 import { BASELINE_COMMIT, BASELINE_TAG } from '../targets/kettle/snapshot.mjs'
@@ -153,6 +160,59 @@ export function missingPins(guide, pins) {
     const version = new RegExp(`(?<![\\d.])${pin.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!\\d|\\.\\d)`)
     return !lines.some(line => version.test(line) && line.toLowerCase().includes(pin.near.toLowerCase()))
   })
+}
+
+/** The documents that restate pins, ids or commands, as `[path, text]`. */
+const DOCS = Object.freeze([
+  ['docs/operator-guide.md', GUIDE],
+  ['README.md', read('README.md')],
+  ['docs/workflow-test-plan.md', read('docs', 'workflow-test-plan.md')],
+])
+
+/** Every phase's authentication variable (`authVar`, or its `authVariable` alias). */
+const AUTH_VARS = Object.freeze([
+  ...new Set(
+    readdirJson('phases')
+      .filter(name => name.endsWith('.json'))
+      .map(file => readJson('phases', file))
+      .map(phase => phase.authVar ?? phase.authVariable)
+      .filter(value => typeof value === 'string')
+  ),
+])
+
+/** Lines that export the variable with a value typed on the line (`export X=…`), as `{ line, text }`. */
+export function literalExports(text, authVar) {
+  const pattern = new RegExp(`\\bexport\\s+${authVar}=`)
+  return text
+    .split('\n')
+    .map((line, index) => ({ line: index + 1, text: line.trim() }))
+    .filter(entry => pattern.test(entry.text))
+}
+
+/** `name@version` for each package on the guide's `npm install -g` line(s). Scoped names keep their `@`. */
+export function npmInstallPins(text) {
+  const pins = {}
+  for (const line of text.split('\n').filter(line => /\bnpm install -g\b/.test(line))) {
+    for (const match of line.matchAll(/(?:^|\s)((?:@[\w.-]+\/)?[\w.-]+)@(\d[\w.-]*)/g)) pins[match[1]] = match[2]
+  }
+  return pins
+}
+
+/** Row ids named in the first column of the guide's "When a step fails" table. */
+export function failureTableIds(section) {
+  const ids = []
+  for (const line of section.split('\n').filter(line => line.startsWith('| `'))) {
+    const first = line.split('|')[1]
+    for (const match of first.matchAll(/`([a-z]+(?:\.[a-z-]+|-[a-z]+))`/g)) ids.push(match[1])
+  }
+  return ids
+}
+
+/** The backticked names on the guide's cleanup line that starts with `lead`. */
+function cleanupPatterns(section, lead) {
+  const line = section.split('\n').find(text => text.startsWith(lead))
+  assert.ok(line, `section 6 has no line starting "${lead}"`)
+  return [...line.slice(line.indexOf(':') + 1).matchAll(/`([^`]+)`/g)].map(match => match[1])
 }
 
 /** Criterion ids by scanning the files that emit them. */
@@ -298,6 +358,29 @@ describe('docs/operator-guide.md: names every pin the code enforces', () => {
     })
   }
 
+  for (const [file, text] of DOCS.slice(1)) {
+    test(`${file} names every pin the guide names`, () => {
+      const missing = missingPins(text, pins)
+      assert.deepEqual(missing, [], `${file} does not name: ${missing.map(pin => `${pin.near} ${pin.value}`).join(', ')}`)
+    })
+  }
+
+  test('each version on the npm install -g line equals its pin', () => {
+    const installed = npmInstallPins(GUIDE)
+    const cli = [...new Set(readdirJson('phases').filter(name => name.endsWith('.json')).map(file => readJson('phases', file).cli))]
+    assert.equal(cli.length, 1, `the phases pin more than one CLI (${cli.join(', ')}); the guide installs one`)
+    const want = {
+      '@anthropic-ai/claude-code': cli[0],
+      '@fission-ai/openspec': readJson('arms', 'interlock', 'arm.json').pins.openspec,
+      ...STATIC_TOOLS,
+    }
+    assert.deepEqual(installed, want)
+  })
+
+  test('the npm install reader keeps scoped names and reads each version', () => {
+    assert.deepEqual(npmInstallPins('runner$ npm install -g @scope/pkg@1.2.3 tool@4.5.6\nnpm install x@9'), { '@scope/pkg': '1.2.3', tool: '4.5.6' })
+  })
+
   test('a bumped static-tool pin is reported by tool and new version', () => {
     const bumped = collectPins().map(pin => (pin.near === 'eslint' ? { ...pin, value: '99.9.9' } : pin))
     const missing = missingPins(GUIDE, bumped)
@@ -329,9 +412,26 @@ describe('docs/operator-guide.md: secrets and target paths stay out of login pro
     }
   })
 
-  test('tells the operator to export the token per session', () => {
-    assert.match(GUIDE, /export CLAUDE_CODE_OAUTH_TOKEN='<token>'/)
+  test('tells the operator to read the token per session, for zsh and for bash', () => {
+    for (const authVar of AUTH_VARS) {
+      assert.ok(GUIDE.includes(`read -rs '${authVar}?Token: ' && export ${authVar}`), `no zsh read -s line for ${authVar}`)
+      assert.ok(GUIDE.includes(`read -rsp 'Token: ' ${authVar} && export ${authVar}`), `no bash read -s line for ${authVar}`)
+    }
     assert.match(GUIDE, /per session/i)
+  })
+
+  test('no document has the operator type the token into an export line, which the shell history keeps', () => {
+    for (const [file, text] of DOCS) {
+      for (const hits of AUTH_VARS.map(authVar => literalExports(text, authVar))) {
+        assert.deepEqual(hits, [], `${file}: ${hits.map(hit => `line ${hit.line}: ${hit.text}`).join('; ')}`)
+      }
+    }
+  })
+
+  test('the export finder flags a typed token and passes a bare export', () => {
+    assert.equal(literalExports("export CLAUDE_CODE_OAUTH_TOKEN='<token>'", 'CLAUDE_CODE_OAUTH_TOKEN').length, 1)
+    assert.equal(literalExports('runner$ export CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-x', 'CLAUDE_CODE_OAUTH_TOKEN').length, 1)
+    assert.equal(literalExports('read -rs X && export CLAUDE_CODE_OAUTH_TOKEN; echo', 'CLAUDE_CODE_OAUTH_TOKEN').length, 0)
   })
 
   test('the profile-block finder flags a block that writes the token', () => {
@@ -406,6 +506,35 @@ describe('docs/operator-guide.md: explains the results', () => {
 
   test('shows bin/summary.mjs as the per-run reading', () => {
     assert.ok(section.includes('node bin/summary.mjs'))
+  })
+})
+
+describe('docs/operator-guide.md: ids, patterns and exit codes match the code', () => {
+  test('the failure table names every doctor row id, and no other', () => {
+    const ids = failureTableIds(sectionOf(GUIDE_LINES, '## When a step fails'))
+    assert.equal(new Set(ids).size, ids.length, `an id appears twice: ${ids.join(', ')}`)
+    assert.deepEqual([...ids].sort(), [...ROW_IDS].sort())
+  })
+
+  test('the cleanup patterns are the ones bin/clean.mjs matches', () => {
+    const section = sectionOf(GUIDE_LINES, HEADINGS[5])
+    assert.deepEqual(cleanupPatterns(section, "- under each phase's `workRoot`").sort(), [...WORK_ROOT_PATTERNS].sort())
+    assert.deepEqual(cleanupPatterns(section, '- under the system temporary directory').sort(), [...TMP_PATTERNS].sort())
+  })
+
+  test('every exit code given for a usage-limit stop is USAGE_LIMIT_EXIT', () => {
+    for (const [file, text] of DOCS) {
+      for (const line of text.split('\n').filter(line => /usage limit/i.test(line))) {
+        for (const match of line.matchAll(/\bexit(?:s with)?(?: code)?\s+(\d+)/gi)) {
+          assert.equal(Number(match[1]), USAGE_LIMIT_EXIT, `${file}: "${line.trim()}" gives exit ${match[1]}`)
+        }
+      }
+    }
+    assert.ok(GUIDE.includes(`exit code ${USAGE_LIMIT_EXIT}`) || GUIDE.includes(`exits with code ${USAGE_LIMIT_EXIT}`), 'the guide never gives the usage-limit exit code')
+  })
+
+  test('the failure-table reader finds ids in a row that names several', () => {
+    assert.deepEqual(failureTableIds('| `tool.uv`, `tool.openspec` | x | y |\n| `work-root` | x | y |\n| `capped (…)` | x | y |'), ['tool.uv', 'tool.openspec', 'work-root'])
   })
 })
 

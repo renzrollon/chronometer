@@ -37,7 +37,9 @@
 // An interrupt (SIGINT, SIGTERM) kills the running step's process group, removes the run's work,
 // clone and config directories, and exits without a ledger row, so a resume reruns that cell in a
 // new run directory. A step that hits a usage or rate limit (a Pro or Max subscription's window,
-// or a 429) stops the phase the same way, with exit code 75.
+// or a 429) stops the phase the same way, with exit code 75: a `claude` step by its result, a
+// `shell` step that exits non-zero by the CLI's own limit message ending one of the transcripts it
+// wrote (the interlock arm's `interlock-run` drives `claude` itself).
 //
 // Phase keys. The canonical names are the ones lib/phase.mjs validates and the shipped phases
 // use (authVar, stepMaxTurns, stepWallClockMinutes). test/driver-e2e.test.mjs was written with
@@ -53,7 +55,7 @@ import { delimiter, dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { BUILT_IN_TOKENS, discoverToken, recipeHash, substitute, templateTokens, validateArm } from '../lib/catalog.mjs'
-import { classifyStep, isUsageLimit, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode } from '../lib/claude-p.mjs'
+import { classifyStep, isUsageLimit, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode, transcriptUsageLimit } from '../lib/claude-p.mjs'
 import { cleanChildEnv, gradingEnv } from '../lib/env.mjs'
 import { decideContinuation, evaluatePredicate } from '../lib/gate.mjs'
 import { checkFired, workflowComplete } from '../lib/fired.mjs'
@@ -182,7 +184,8 @@ function checkPhase({ root, phasePath, env }) {
     if (!loaded.problems.length) arms[name] = { dir: loaded.dir, arm: loaded.arm }
   }
   for (const task of phase.tasks) {
-    for (const file of ['task.json', 'brief.md']) {
+    // contract.md is read into {brief} by every run (executeRun), so a task without it is not runnable.
+    for (const file of ['task.json', 'brief.md', 'contract.md']) {
       if (!existsSync(join(root, 'tasks', task, file))) problems.push(`tasks/${task}/${file} is missing; ${task} is not a defined task`)
     }
   }
@@ -431,8 +434,9 @@ function killChildGroups() {
 export const USAGE_LIMIT_EXIT = 75
 
 /**
- * Thrown from a step that hit a usage or rate limit (lib/claude-p.mjs `isUsageLimit`). `main`
- * stops the phase on it the way an interrupt does: no ledger row, so the cell reruns on resume.
+ * Thrown from a step that hit a usage or rate limit (lib/claude-p.mjs `isUsageLimit` for a
+ * `claude` step, `transcriptUsageLimit` for a `shell` step). `main` stops the phase on it the
+ * way an interrupt does: no ledger row, so the cell reruns on resume.
  */
 export class UsageLimitStop extends Error {
   constructor(where, text) {
@@ -774,9 +778,16 @@ async function runClaudeStepWithRules({ ctx, run, step, n, stepDir, prompt }) {
   return outcomes
 }
 
-/** Run one `shell` step under the run's environment and the transcript watchdog. */
+/**
+ * Run one `shell` step under the run's environment and the transcript watchdog. A non-zero exit
+ * whose transcripts end with the CLI's usage-limit message throws UsageLimitStop, as a `claude`
+ * step's limit does; any other non-zero exit stalls the run.
+ */
 async function runShellStepCapped({ ctx, run, n, stepDir, command }) {
   const { phase } = ctx
+  // Whole seconds, so a filesystem that keeps coarse modification times still counts a transcript
+  // written in the step's first second.
+  const startedMs = Math.floor(Date.now() / 1000) * 1000
   const spentBefore = ceilingCost(run.cfgDir)
   let spentUsd = 0
   const outcome = await runShellStep({
@@ -797,11 +808,26 @@ async function runShellStepCapped({ ctx, run, n, stepDir, command }) {
   else if (outcome.timedOut) classified = { status: 'capped', reason: `cap: wall-clock at step ${n}` }
   else if (outcome.spawnError) classified = { status: 'harness_failure', reason: `spawn: the shell step could not start: ${outcome.spawnError}` }
   else if (outcome.exitCode !== 0) classified = { status: 'stalled', reason: `shell: exit ${outcome.exitCode ?? outcome.signal} at step ${n}` }
+  const usageLimit = classified.status === 'stalled' ? transcriptUsageLimit({ cfgDir: run.cfgDir, sinceMs: startedMs }) : null
   writeFileSync(join(stepDir, 'stderr.log'), outcome.stderrTail ?? '')
   writeFileSync(
     join(stepDir, 'shell.json'),
-    JSON.stringify({ command, exitCode: outcome.exitCode, signal: outcome.signal ?? null, timedOut: outcome.timedOut, overBudget: outcome.overBudget, spawnError: outcome.spawnError, transcriptCostUsd: spentUsd }, null, 2) + '\n'
+    JSON.stringify(
+      {
+        command,
+        exitCode: outcome.exitCode,
+        signal: outcome.signal ?? null,
+        timedOut: outcome.timedOut,
+        overBudget: outcome.overBudget,
+        spawnError: outcome.spawnError,
+        transcriptCostUsd: spentUsd,
+        usageLimit: usageLimit ? { file: relative(run.cfgDir, usageLimit.file), text: usageLimit.text.slice(0, 500) } : null
+      },
+      null,
+      2
+    ) + '\n'
   )
+  if (usageLimit) throw new UsageLimitStop(`${run.cell.task}/${run.armName}/${run.cell.rep} step ${n}`, usageLimit.text)
   run.steps.push({
     index: n,
     kind: 'shell',

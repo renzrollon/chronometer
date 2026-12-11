@@ -11,10 +11,15 @@
 //     judge: <dimension> <score>, ...; verdict <verdict>      | score unobserved (<reason>) | not judged (<status>)
 //     friction <kind>: <detail>                                one line per event
 //
+// `not judged` means the run directory holds no judge.json. A judge.json that exists but cannot be
+// used (unreadable, not JSON, another schema) prints `score unobserved (judge.json unreadable: ...)`.
+//
 // The ledger and the run directories come from the harness root (this repository, or
-// CHRONOMETER_ROOT), never the current directory. Nothing is written. Every formatter is total over
-// absent fields: a missing value prints `unobserved` with the row's own reason when it has one, and
-// the word `null` or `undefined` never reaches the output.
+// CHRONOMETER_ROOT), never the current directory. A phase given as a path is the one exception: it
+// is read where the path points, a relative path against the current directory, and only its id is
+// used. Nothing is written. Every formatter is total over absent fields: a missing value prints
+// `unobserved` with the row's own reason when it has one, and the word `null` or `undefined` never
+// reaches the output.
 //
 // Importing this module runs nothing.
 
@@ -24,7 +29,7 @@ import { pathToFileURL } from 'node:url'
 
 import { harnessRoot } from '../lib/grade-run.mjs'
 import { readRows } from '../lib/ledger.mjs'
-import { readJudgeFile, runDirOf, runIdOf } from './judge.mjs'
+import { JUDGE_SCHEMA, runDirOf, runIdOf } from './judge.mjs'
 
 const USAGE = 'usage: node bin/summary.mjs <phase id | phase.json>'
 
@@ -73,8 +78,12 @@ export function formatProcessLine(row) {
   return `  process: ${cost}, ${wall}, steps ${steps}, gate resumes ${resumes}, permission denials ${denials}`
 }
 
-/** The judge's scores and verdict, its unobserved answer, or `not judged` with the row's status. */
-export function formatJudgeLine(row, judge) {
+/**
+ * The judge's scores and verdict, its unobserved answer, or `not judged` with the row's status.
+ * `problem` is why a judge file that exists could not be used; it reads unobserved, never not judged.
+ */
+export function formatJudgeLine(row, judge, problem = null) {
+  if (isText(problem)) return `  judge: score ${unobserved(problem)}`
   if (!isObject(judge)) return `  judge: not judged (${isText(row?.status) ? row.status : 'status unobserved'})`
   if (isObject(judge.excluded)) return `  judge: score ${unobserved(`excluded: ${shown(judge.excluded.reason)}`)}`
   const absolute = judge.absolute
@@ -95,14 +104,47 @@ export function formatFrictionLines(judge) {
   return [`  friction ${unobserved(friction.reason)}`]
 }
 
+/** An error message on one line, cut to a length a summary line can carry. */
+const short = message => {
+  const line = String(message).replace(/\s+/g, ' ').trim()
+  return line.length > 100 ? `${line.slice(0, 99)}…` : line
+}
+
+/**
+ * The judge file of a run directory, telling absent from unusable: `{ judge }` when it can be used,
+ * `{ absent: true }` when there is none (the run was not judged), or `{ problem }` with a short
+ * reason when it exists but cannot be read, is not JSON, or is on another schema, or when the row
+ * names no run directory to look in.
+ */
+export function readJudge(dir) {
+  if (!isText(dir)) return { problem: 'the row names no run directory, so its judge.json could not be looked for' }
+  let text
+  try {
+    text = readFileSync(join(dir, 'judge.json'), 'utf8')
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { absent: true }
+    return { problem: `judge.json unreadable: ${error.code ?? short(error.message)}` }
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    return { problem: `judge.json unreadable: not JSON, ${short(error.message)}` }
+  }
+  if (!isObject(parsed)) return { problem: 'judge.json unreadable: not a JSON object' }
+  if (parsed.schema !== JUDGE_SCHEMA) return { problem: `judge.json unreadable: schema ${isText(parsed.schema) ? parsed.schema : 'missing'}, expected ${JUDGE_SCHEMA}` }
+  return { judge: parsed }
+}
+
 /** All lines of one run. The row's run directory is read against the harness root. */
 export function summarizeRun(row, { root, runsDir = join(root, 'runs') }) {
-  let judge = null
+  let read = { problem: 'the ledger row is not an object' }
   if (isObject(row)) {
     const absolute = isText(row.runDir) && !isAbsolute(row.runDir) ? { ...row, runDir: join(root, row.runDir) } : row
-    judge = readJudgeFile(runDirOf(absolute, runsDir))
+    read = readJudge(runDirOf(absolute, runsDir))
   }
-  return [formatRunLine(row), formatOutcomeLine(row), formatProcessLine(row), formatJudgeLine(row, judge), ...formatFrictionLines(judge)]
+  const judge = read.judge ?? null
+  return [formatRunLine(row), formatOutcomeLine(row), formatProcessLine(row), formatJudgeLine(row, judge, read.problem ?? null), ...formatFrictionLines(judge)]
 }
 
 function phaseIdOf(arg) {

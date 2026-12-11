@@ -32,6 +32,8 @@ import { BASELINE_COMMIT, BASELINE_TAG } from '../targets/kettle/snapshot.mjs'
 
 const {
   API_URL,
+  FORGE_CREDENTIAL_FILES,
+  FORGE_TOKEN_NAMES,
   PYPI_URLS,
   REQUIREMENTS,
   ROW_IDS,
@@ -63,6 +65,7 @@ const {
   otherHomesRow,
   phaseConfigRow,
   probesRow,
+  redactShellText,
   row,
   staticToolRow,
   toolRow,
@@ -223,10 +226,23 @@ describe('account rows', () => {
     assert.doesNotMatch(entry.fix, /gh auth logout/)
   })
 
+  test('a ~/.netrc and a credential-store file under ~/.config/git each fail with a delete step', () => {
+    const entry = forgeCredentialsRow({ found: ['~/.config/git/credentials', '~/.netrc'] })
+    assert.equal(entry.status, 'fail')
+    assert.match(entry.detail, /~\/\.config\/git\/credentials, ~\/\.netrc/)
+    assert.match(entry.fix, /delete ~\/\.config\/git\/credentials, ~\/\.netrc/)
+    assert.doesNotMatch(entry.fix, /gh auth logout|~\/\.ssh/)
+  })
+
+  test('the lstat list covers git\'s credential stores, netrc and the GitHub CLI hosts file', () => {
+    assert.deepEqual([...FORGE_CREDENTIAL_FILES], ['.git-credentials', join('.config', 'git', 'credentials'), '.netrc', join('.config', 'gh', 'hosts.yml')])
+  })
+
   test('nothing found passes and says what was not checked; an unreadable path is unobserved', () => {
     const pass = forgeCredentialsRow({ found: [], unread: [] })
     assert.equal(pass.status, 'pass')
     assert.match(pass.detail, /keychain/)
+    assert.match(pass.detail, /~\/\.netrc/)
     const unread = forgeCredentialsRow({ found: [], unread: ['~/.ssh (EACCES)'] })
     assert.equal(unread.status, 'unobserved')
     assert.match(unread.detail, /~\/\.ssh \(EACCES\)/)
@@ -287,6 +303,19 @@ describe('environment rows', () => {
     assert.equal(isForbiddenLoginName('MY_TOKEN', []), false)
     assert.equal(isForbiddenLoginName('PATH'), false)
     assert.equal(isForbiddenLoginName('FOO'), false)
+    for (const name of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']) assert.equal(isForbiddenLoginName(name), true, name)
+    assert.deepEqual([...FORGE_TOKEN_NAMES], ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'])
+    assert.equal(isForbiddenLoginName('GH_HOST'), false)
+  })
+
+  test('a profile that exports a git-host token fails, naming it and saying never to set it', () => {
+    const entry = loginCleanRow({ passed: ['HOME'], printed: ['HOME', 'GH_TOKEN', 'GITHUB_TOKEN'], authVars: [AUTH], profile: '~/.zprofile' })
+    assert.equal(entry.status, 'fail')
+    assert.match(entry.detail, /GH_TOKEN, GITHUB_TOKEN/)
+    assert.match(entry.fix, /never set GH_TOKEN, GITHUB_TOKEN on the runner/)
+    const pass = loginCleanRow({ passed: ['HOME'], printed: ['HOME'], authVars: [AUTH], profile: '~/.zprofile' })
+    assert.match(pass.detail, /GH_TOKEN/)
+    assert.doesNotMatch(loginCleanRow({ passed: ['HOME'], printed: ['HOME', 'KETTLE_REPO'], authVars: [AUTH], profile: '~/.zprofile' }).fix, /never set/)
   })
 
   test('namesInEnvOutput keeps names and drops values and continuation lines', () => {
@@ -433,6 +462,17 @@ describe('tool rows', () => {
     assert.match(wrong.fix, /uv 0\.12\.24/)
   })
 
+  test('uv: the fix points at the guide and its checked archive, never a bare curl | sh', () => {
+    for (const pins of [{ 'spec-kit': '0.12.24' }, {}]) {
+      const entry = armToolRow({ tool: 'uv', needing: ['spec-kit'], wouldNeed: ['spec-kit'], pins, parent: { missing: true }, login: { missing: true } })
+      assert.equal(entry.status, 'fail')
+      assert.match(entry.fix, /release archive/)
+      assert.match(entry.fix, /docs\/operator-guide\.md §2 "The tools"/)
+      assert.match(entry.fix, /\.sha256/)
+      assert.doesNotMatch(entry.fix, /\| *sh/)
+    }
+  })
+
   test('openspec: an arm that declares no pin only needs the tool present', () => {
     const entry = armToolRow({ tool: 'openspec', needing: ['interlock'], wouldNeed: ['interlock'], pins: {}, parent: found('/o/openspec', '9.9.9'), login: found('/o/openspec', '9.9.9') })
     assert.equal(entry.status, 'pass')
@@ -504,6 +544,74 @@ describe('lookups with injected spawn and exists', () => {
     const failing = lookLogin('git', { loginEnv: {}, exists: allExist, spawn: () => ({ status: 3, stdout: '/usr/bin/git\n', stderr: 'boom' }) })
     assert.equal(failing.path, '/usr/bin/git')
     assert.match(failing.error, /exit 3: boom/)
+  })
+
+  test('lookLogin: only exit 1 with empty stderr is missing; any other exit before a path is unobserved with its status', () => {
+    const look = run => lookLogin('git', { loginEnv: {}, exists: allExist, spawn: () => ({ stdout: '', stderr: '', ...run }) })
+    assert.deepEqual(look({ status: 1 }), { missing: true })
+    assert.deepEqual(look({ status: 1, stderr: '  \n' }), { missing: true })
+    const profileError = look({ status: 1, stderr: '/h/.zprofile:3: no such file or directory: /h/.cargo/env' })
+    assert.match(profileError.unobserved, /^the login shell exited 1 before printing a path for git: \/h\/\.zprofile:3: no such file/)
+    assert.equal(profileError.missing, undefined)
+    assert.match(look({ status: 2 }).unobserved, /^the login shell exited 2 before printing a path for git$/)
+    assert.match(look({ status: 127, stderr: 'zsh: command not found: brew' }).unobserved, /exited 127 .*command not found: brew/)
+  })
+
+  test('the inner lookup script exits 1 with no output when the tool is absent, under every /bin shell here', () => {
+    let script
+    lookLogin('no-such-tool-xyz', { loginEnv: {}, exists: allExist, spawn: (file, args) => ((script = args[args.indexOf('/bin/sh') + 2]), { status: 1, stdout: '', stderr: '' }) })
+    assert.match(script, /command -v "\$1"/)
+    const shells = ['/bin/sh', '/bin/dash', '/bin/bash', '/bin/zsh'].filter(shell => existsSync(shell))
+    assert.ok(shells.length > 0)
+    for (const shell of shells) {
+      const run = spawnSync(shell, ['-c', script, 'sh', 'no-such-tool-xyz'], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } })
+      assert.equal(run.status, 1, `${shell}: dash's own command -v exits 127, so the script must exit 1 itself`)
+      assert.equal(run.stdout, '', shell)
+      assert.equal(run.stderr, '', shell)
+    }
+  })
+
+  test('redactShellText drops assignment values and sk-ant- tokens, and keeps the rest', () => {
+    assert.equal(redactShellText('+export X=probe-secret'), '+export X=…')
+    assert.equal(redactShellText('+/h/.zprofile:1> export X=probe-secret'), '+/h/.zprofile:1> export X=…')
+    assert.equal(redactShellText("+zsh:1> export X='probe secret'"), '+zsh:1> export X=…')
+    assert.equal(redactShellText("+ export 'X=probe secret'"), "+ export 'X=…'")
+    assert.equal(redactShellText('Y="two words" Z=3'), 'Y=… Z=…')
+    assert.equal(redactShellText('echo sk-ant-oat01-abc done'), 'echo sk-ant-… done')
+    assert.equal(redactShellText('zsh: command not found: brew'), 'zsh: command not found: brew')
+    for (const text of ['+export X=probe-secret', 'sk-ant-oat01-abc', "+ export 'X=probe secret'"]) {
+      assert.doesNotMatch(redactShellText(text), /probe|secret|oat01|abc/, text)
+    }
+  })
+
+  test('lookLogin redacts login-shell stderr on a non-zero exit, with or without a path', () => {
+    const stderr = '+export X=probe-secret\nsk-ant-oat01-abc\nprofile broke'
+    const withPath = lookLogin('git', { loginEnv: {}, exists: allExist, spawn: () => ({ status: 3, stdout: '/usr/bin/git\n', stderr }) })
+    const noPath = lookLogin('git', { loginEnv: {}, exists: allExist, spawn: () => ({ status: 3, stdout: '', stderr }) })
+    for (const text of [withPath.error, noPath.unobserved]) {
+      assert.match(text, /X=…/)
+      assert.match(text, /sk-ant-…/)
+      assert.match(text, /profile broke/)
+      assert.doesNotMatch(text, /probe-secret|oat01-abc/)
+    }
+  })
+
+  test('after one login-shell lookup times out, the next ones are not started and name the first', () => {
+    const timeout = () => ({ error: Object.assign(new Error('spawnSync /bin/zsh ETIMEDOUT'), { code: 'ETIMEDOUT' }), status: null, signal: 'SIGTERM' })
+    let spawned = 0
+    const spawn = () => ((spawned += 1), timeout())
+    const gate = { timedOut: null }
+    const first = lookLogin('node', { loginEnv: {}, exists: allExist, spawn, gate })
+    assert.match(first.unobserved, /login-shell lookup of node failed: timed out after 30 s/)
+    for (const tool of ['git', 'claude', 'uv']) {
+      const later = lookLogin(tool, { loginEnv: {}, exists: allExist, spawn, gate })
+      assert.match(later.unobserved, /^not started: the login-shell lookup of node timed out after 30 s earlier in this pass/, tool)
+    }
+    assert.equal(spawned, 1)
+    // A failure other than a timeout does not trip the gate.
+    const other = { timedOut: null }
+    lookLogin('git', { loginEnv: {}, exists: allExist, spawn: () => ({ error: new Error('EACCES') }), gate: other })
+    assert.equal(other.timedOut, null)
   })
 
   test('loginProfileOf names the profile the operator guide writes', () => {
@@ -953,6 +1061,42 @@ describe('main with injected observations', () => {
     assert.ok(result.calls.every(call => call.method === 'HEAD'))
   })
 
+  test('--network sends every HEAD request at once and keeps the net rows in order', async () => {
+    let inFlight = 0
+    let most = 0
+    const calls = []
+    const fetch = async url => {
+      calls.push(url)
+      inFlight += 1
+      most = Math.max(most, inFlight)
+      await new Promise(resolve => setTimeout(resolve, 20))
+      inFlight -= 1
+      return { status: 200 }
+    }
+    const result = await runMain(['--network', 'e2e-all'], { exists: noLoginShell, fetch })
+    assert.equal(most, calls.length, `all ${calls.length} requests were in flight together`)
+    assert.ok(calls.length >= 4)
+    assert.deepEqual(result.rows.map(entry => entry.id).slice(-3), ['net.api', 'net.github', 'net.pypi'])
+    assert.ok(result.byId['net.pypi'].detail.indexOf(PYPI_URLS[0]) < result.byId['net.pypi'].detail.indexOf(PYPI_URLS[1]), 'results keep the URL order')
+    for (const id of ['net.api', 'net.github', 'net.pypi']) assert.equal(result.byId[id].status, 'pass', id)
+  })
+
+  test('a login shell that times out once is spawned once; every later login-shell part is unobserved', async () => {
+    const spawned = []
+    const loginSpawn = (file, args) => (spawned.push([file, ...args]), { error: Object.assign(new Error('spawnSync /bin/zsh ETIMEDOUT'), { code: 'ETIMEDOUT' }), status: null, signal: 'SIGTERM' })
+    const withZsh = path => path === '/bin/zsh' || existsSync(path)
+    const result = await runMain(['e2e-all'], { exists: withZsh, loginSpawn })
+    assert.equal(spawned.length, 1, 'only the first login-shell lookup was started')
+    assert.equal(spawned[0][0], '/bin/zsh')
+    assert.deepEqual([...new Set(result.rows.map(entry => entry.id))], ROW_IDS)
+    assert.equal(result.byId['env.login-clean'].status, 'unobserved')
+    assert.match(result.byId['env.login-clean'].detail, /login shell running \/usr\/bin\/env timed out after 30 s/)
+    for (const id of ['tool.node', 'tool.git', 'tool.claude', 'tool.uv', 'tool.openspec', 'tool.jscpd', 'tool.knip', 'tool.eslint']) {
+      assert.match(result.byId[id].detail, /login shell[^:]*: unobserved \(not started: the login shell running \/usr\/bin\/env timed out after 30 s earlier in this pass/, id)
+      assert.match(result.byId[id].detail, /doctor PATH: \//, `${id} still reports the doctor's own PATH`)
+    }
+  })
+
   test('an unreachable host fails its row and the run exits 1; the other rows still ran', async () => {
     const fetch = async () => {
       throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('getaddrinfo ENOTFOUND api.anthropic.com'), { code: 'ENOTFOUND' }) })
@@ -1041,6 +1185,22 @@ describe('main against a fixture HOME and work root', () => {
     assert.equal(fail.byId['account.forge-credentials'].status, 'fail')
     assert.match(fail.byId['account.forge-credentials'].detail, /~\/\.ssh\/id_ed25519(?!\.pub)/)
     assert.ok(!fail.stdout.includes('PRIVATE KEY MATERIAL'))
+  })
+
+  test('a ~/.netrc or a ~/.config/git/credentials file fails account.forge-credentials, contents not read', async () => {
+    const files = { '.netrc': 'machine github.com login x password ghp_NETRCDOCTORSECRET\n', [join('.config', 'git', 'credentials')]: 'https://user:xdg-store-secret@github.com\n' }
+    for (const [rel, text] of Object.entries(files)) {
+      const home = newHome()
+      mkdirSync(dirname(join(home, rel)), { recursive: true })
+      writeFileSync(join(home, rel), text)
+      const result = await runMain(['e2e-pv'], { env: doctorEnv({ home }), exists: noLoginShell })
+      const entry = result.byId['account.forge-credentials']
+      assert.equal(entry.status, 'fail', rel)
+      assert.ok(entry.detail.includes(`~/${rel}`), entry.detail)
+      assert.ok(entry.fix.includes(`delete ~/${rel}`), entry.fix)
+      assert.ok(!result.stdout.includes('NETRCDOCTORSECRET') && !result.stdout.includes('xdg-store-secret'))
+      assert.equal(result.code, 1)
+    }
   })
 
   test('a ~/.git-credentials file fails account.forge-credentials', async () => {
@@ -1143,6 +1303,27 @@ describe('main through a real login shell', { skip: HAS_LOGIN_SHELL ? false : 'n
     assert.match(entry.detail, /ANTHROPIC_BASE_URL/)
     assert.ok(!result.stdout.includes('profile-secret-value'))
     assert.ok(!result.stdout.includes('gateway.invalid'))
+  })
+
+  test('a profile that exports GH_TOKEN fails env.login-clean without printing the value', async () => {
+    const home = homeWithProfile(['export GH_TOKEN=ghp_profile-forge-secret'])
+    const result = await runMain(['e2e-pv'], { env: doctorEnv({ home }) })
+    const entry = result.byId['env.login-clean']
+    assert.equal(entry.status, 'fail')
+    assert.match(entry.detail, /GH_TOKEN/)
+    assert.ok(!result.stdout.includes('profile-forge-secret'))
+    assert.ok(!result.stderr.includes('profile-forge-secret'))
+  })
+
+  test('a profile that exits non-zero under set -x is unobserved, not missing, and its secret is redacted', async () => {
+    const home = homeWithProfile(['set -x', 'export X=probe-secret', 'echo sk-ant-oat01-abc >&2', 'exit 3'])
+    const result = await runMain(['e2e-pv'], { env: doctorEnv({ home }) })
+    const entry = result.byId['tool.git']
+    assert.equal(entry.status, 'unobserved', entry.detail)
+    assert.match(entry.detail, /login shell: unobserved \(the login shell exited 3 before printing a path for git/)
+    assert.match(entry.detail, /X=…/)
+    assert.doesNotMatch(result.stdout, /probe-secret|oat01-abc/)
+    assert.doesNotMatch(result.stderr, /probe-secret|oat01-abc/)
   })
 
   test('a clean profile passes env.login-clean', async () => {

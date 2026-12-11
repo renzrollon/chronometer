@@ -90,6 +90,7 @@ After each `claude` step that ends with `subtype: success`, the driver SHALL app
 ### Requirement: Cap outcomes are reported as capped
 A run SHALL end `capped` when any of these happens:
 - a step's result `subtype` is `error_max_turns` or `error_max_budget_usd`;
+- a step's result is `success` with `is_error` and its text is a context-window or output-length error ("Context limit reached", "Prompt is too long", "… output token maximum", "… context window"): the arm overran its context, so the cause is `context`;
 - a step reaches the per-step wall-clock limit;
 - a shell step reaches its budget.
 
@@ -107,8 +108,12 @@ On a wall-clock or shell-budget cap, the driver SHALL kill the step's whole proc
 - **WHEN** a step is still running at the per-step wall-clock limit
 - **THEN** the driver kills its process group and records `capped` with reason `cap: wall-clock at step <n>`
 
+#### Scenario: A full context window counts against the arm
+- **WHEN** a step's result is `success` with `is_error` and the text "Context limit reached · /compact or /clear to continue", or "Prompt is too long" with `api_error_status` 400
+- **THEN** the run is `capped` with reason `cap: context at step <n>`, and the graders still run on the tree
+
 ### Requirement: Shell steps are capped by their transcripts
-A `shell` step SHALL receive the run's clean environment and config directory. While it runs, the driver SHALL recompute, at least every 15 seconds, the cost of the transcripts written to the config directory since the step began, charging unpriced models at the price table's highest rates. When that cost reaches the per-step budget, the driver SHALL kill the step's process group and end the run `capped`. The turn cap SHALL NOT apply to a shell step; its turn criterion is `n/a` with that reason. A non-zero exit SHALL end the run `stalled` with reason `shell: exit <code> at step <n>`.
+A `shell` step SHALL receive the run's clean environment and config directory. While it runs, the driver SHALL recompute, at least every 15 seconds, the cost of the transcripts written to the config directory since the step began, charging unpriced models at the price table's highest rates. When that cost reaches the per-step budget, the driver SHALL kill the step's process group and end the run `capped`. The turn cap SHALL NOT apply to a shell step; its turn criterion is `n/a` with that reason. A non-zero exit SHALL end the run `stalled` with reason `shell: exit <code> at step <n>`, except when a transcript the step wrote or extended (modified at or after the step began) ends with the CLI's own usage-limit message: an assistant message with model `<synthetic>` whose text is the usage, spend or rate-limit wording. The driver then stops the phase as for a usage limit in a `claude` step: exit code 75, no ledger row, and the cell runs again on resume. A limit message that a later assistant message follows, or a limit named by the model itself, does not stop the phase.
 
 #### Scenario: interlock-run is stopped at the step budget
 - **WHEN** the interlock arm's shell step has spent the per-step budget, according to its transcripts
@@ -117,6 +122,10 @@ A `shell` step SHALL receive the run's clean environment and config directory. W
 #### Scenario: Shell failure is named
 - **WHEN** a shell step exits with code 2
 - **THEN** the run is `stalled` with reason `shell: exit 2 at step <n>`, and the graders run on the tree
+
+#### Scenario: A usage limit inside a shell step stops the phase
+- **WHEN** `interlock-run` exits non-zero and the last assistant message of a session it drove is the CLI's `<synthetic>` "Claude AI usage limit reached" message
+- **THEN** the driver exits 75 with no ledger row for the cell, removes the run's work, clone and config directories, and a resumed phase runs the cell again
 
 ### Requirement: Run outcomes
 Every run the driver starts SHALL end with exactly one status and a reason. The reason's prefix SHALL come from that status's closed list. When more than one status applies, the run SHALL take the first that applies, in this order: `contaminated`, `harness_failure`, `capped`, `stalled`, `ok`. Only `ok` runs are scored.
@@ -132,7 +141,7 @@ Every run the driver starts SHALL end with exactly one status and a reason. The 
 The `harness_failure` prefixes mean:
 - `spawn`: `claude` failed to start, or exited before its first stream event or without a `result` event;
 - `setup`: `setup.sh` or the scaffold commit exited non-zero;
-- `subtype`: a result subtype other than `success` and the two cap subtypes;
+- `subtype`: a result subtype other than `success` and the two cap subtypes (`subtype: <raw value> at step <n>`); or a `success` result that carries `is_error` for any cause other than a usage limit or a context cap, such as a rejected token (401), a 403, a 5xx or no `api_error_status` at all (`subtype: success with is_error at step <n>`, followed by ` (api_error_status <code>)` when the result gives one);
 - `pin`: a model or CLI mismatch;
 - `fired`: the proof that the arm fired failed;
 - `permission`: a step that ran under `bypassPermissions` reported non-zero `permission_denials`.
@@ -150,6 +159,10 @@ For every step, the row SHALL record the raw result subtype (or `none`), the exi
 #### Scenario: Unknown subtype is not guessed
 - **WHEN** a step's result `subtype` is a value the driver does not know
 - **THEN** the run is `harness_failure` with reason `subtype: <raw value> at step <n>`
+
+#### Scenario: An API failure is not scored against the arm
+- **WHEN** a step's result is `success` with `is_error`, `api_error_status` 401 and the text "Invalid API key"
+- **THEN** the run is `harness_failure` with reason `subtype: success with is_error at step <n> (api_error_status 401)`, and it stays out of scored aggregates
 
 ### Requirement: End-of-run capture
 When a run's steps finish, the driver SHALL do the following, in order:

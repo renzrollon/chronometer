@@ -5,24 +5,37 @@
 //
 //   node bin/clean.mjs [--state] [--yes] [phase id | phase.json]
 //
-// Without --yes it lists every matching path with its size and deletes nothing. --state adds the
-// harness's own state (.cache, runs, results, probe outputs); without it those are never touched.
+// Without --yes it lists every matching path with its size and deletes nothing. With --yes it lists
+// the paths without measuring them (the walk would only repeat the one the deletion makes), then
+// deletes them. --state adds the harness's own state (.cache, runs, results, probe outputs); without
+// it those are never touched, and with it the harness root must be a chronometer checkout (its
+// package.json names `chronometer` and it holds bin/clean.mjs), else the run exits 2 before listing.
 //
-// What matches is a fixed table (SCANS below), looked for directly under each root and never
+// What matches is a fixed table (the patterns below), looked for directly under each root and never
 // deeper. A candidate's location is `join(realish(root), name)`: the root is resolved, the entry's
 // own name is not, so a symlink is judged by where it sits and removed as a link, never through it.
-// A location inside a protected root (kettle, the harness) is refused. `lstat` decides how a
-// candidate goes: unlink for a link or a file, a recursive remove for a directory.
+// A work root that is itself a symlink, or a directory another user owns, is refused whole: nothing
+// under it is listed or deleted. A location inside a protected root (kettle, the harness) is
+// refused. A candidate another user owns is listed as "not yours, skipped" and never deleted.
+// `lstat` decides how a candidate goes: unlink for a link or a file, a recursive remove for a
+// directory. A path that matches no pattern, a work root included, is never removed.
 //
-// Before any deletion (--yes only), `ps -A -o uid=,args=` is read, else /proc on Linux; a running
-// harness command owned by this user, or no way to list processes, refuses the whole run.
+// A size counts each inode once across the listing, so a hard-linked tree (uv, pnpm) is not counted
+// per link. Bytes whose other link lies outside the listed paths are still counted, though deleting
+// frees nothing for them.
+//
+// Before any deletion (--yes only), `ps -A -ww -o uid=,args=` is read (`-ww`: never cut a long
+// command line), else /proc on Linux; a running harness command owned by this user, or no way to
+// list processes, refuses the whole run.
 //
 // CHRONOMETER_ROOT names the harness root (default: this repository). Exit 0 when the run ends as
-// asked, 1 when something was refused or a deletion failed, 2 on a command line it cannot use.
+// asked; a candidate another user owns does not change that. Exit 1 when a candidate or a work root
+// was refused, the running-command guard refused, or a deletion failed. Exit 2 on a command line it
+// cannot use, an unknown phase, or --state against a root that is not a chronometer checkout.
 //
 // Importing this module runs nothing.
 
-import { lstatSync, readFileSync, readdirSync, rmSync, rmdirSync, unlinkSync } from 'node:fs'
+import { lstatSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -34,37 +47,49 @@ import { normalizePhase, phasePathOf, runProtectedRoots } from './run.mjs'
 
 const USAGE = 'usage: node bin/clean.mjs [--state] [--yes] [phase id | phase.json]'
 
-/** Harness commands whose presence means a run is live. */
-export const GUARDED_COMMANDS = Object.freeze(['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs'])
+/** Harness commands whose presence means a run is live, or that write what the cleanup removes. */
+export const GUARDED_COMMANDS = Object.freeze(['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs', 'bin/doctor.mjs', 'targets/kettle/snapshot.mjs'])
 
 /** Patterns under each phase's work root. `*` matches any run of characters within one name. */
 export const WORK_ROOT_PATTERNS = Object.freeze(['work-*', 'work-*.arm', 'chrono-materialized-*', 'chrono-oracle-*', 'doctor-*'])
 /** Patterns under the system temporary directory. */
-export const TMP_PATTERNS = Object.freeze(['chrono-cfg-*', 'chrono-judge-*', 'chrono-oracle-*', 'chronometer-grade', 'chronometer-probes'])
+export const TMP_PATTERNS = Object.freeze(['chrono-cfg-*', 'chrono-judge-*', 'chrono-oracle-*', 'chrono-jscpd-*', 'chronometer-grade', 'chronometer-probes'])
 
 const globToRegExp = pattern => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`)
 
 // --- measuring ------------------------------------------------------------------------------
 
-/** Bytes under a path by a walk that never follows a link; null when any part could not be read. */
-export function sizeOf(path) {
+/**
+ * Bytes under a path by a walk that never follows a link; null when any part could not be read.
+ * A file with more than one link is counted once per `seen` (keys `dev:ino`). A caller that shares
+ * one `seen` across paths counts a file linked into two of them once, under the first. A walk that
+ * fails adds nothing to `seen`.
+ */
+export function sizeOf(path, seen = new Set()) {
   let total = 0
+  const mine = new Set()
   const walk = current => {
     const stat = lstatSync(current)
+    if (stat.nlink > 1 && !stat.isDirectory()) {
+      const key = `${stat.dev}:${stat.ino}`
+      if (seen.has(key) || mine.has(key)) return
+      mine.add(key)
+    }
     total += stat.size
     if (!stat.isDirectory()) return
     for (const entry of readdirSync(current)) walk(join(current, entry))
   }
   try {
     walk(path)
-    return total
   } catch {
     return null
   }
+  for (const key of mine) seen.add(key)
+  return total
 }
 
 export function formatSize(bytes) {
-  if (bytes === null) return 'size unobserved'
+  if (typeof bytes !== 'number') return 'size unobserved'
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
   let value = bytes
   let unit = 0
@@ -83,7 +108,7 @@ export function guardedCommandIn(args) {
   return GUARDED_COMMANDS.find(command => tokens.some(token => token === command || token.endsWith(`/${command}`))) ?? null
 }
 
-/** `{ uid, args }` per line of `ps -A -o uid=,args=` output. */
+/** `{ uid, args }` per line of `ps -A -ww -o uid=,args=` output. */
 export function parsePs(text) {
   return text
     .split('\n')
@@ -93,7 +118,8 @@ export function parsePs(text) {
 }
 
 function psProcesses() {
-  const run = spawnSync('ps', ['-A', '-o', 'uid=,args='], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 })
+  // `-ww` (BSD and procps alike) lifts the width limit, so a long argv cannot hide bin/run.mjs
+  const run = spawnSync('ps', ['-A', '-ww', '-o', 'uid=,args='], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 })
   if (run.error || run.status !== 0 || typeof run.stdout !== 'string') return null
   const processes = parsePs(run.stdout)
   return processes.length > 0 ? processes : null
@@ -128,7 +154,7 @@ function procProcesses(procRoot) {
 export function checkNothingRunning({ uid = process.getuid?.(), listProcesses = psProcesses, procRoot = '/proc' } = {}) {
   const processes = listProcesses() ?? procProcesses(procRoot)
   if (processes === null) {
-    return { ok: false, reason: 'unobserved: neither `ps -A -o uid=,args=` nor /proc could list the running processes, so a live run cannot be ruled out' }
+    return { ok: false, reason: 'unobserved: neither `ps -A -ww -o uid=,args=` nor /proc could list the running processes, so a live run cannot be ruled out' }
   }
   for (const process_ of processes) {
     if (process_.uid !== uid) continue
@@ -166,10 +192,11 @@ function protectedFor(scan, { root, env }) {
 
 /**
  * Candidates of one scan, directly under its root. Each is
- * `{ path, name, scan, refused }`, `refused` naming the protected root it touches or null.
- * `unreadable` is set when the root exists but could not be listed.
+ * `{ path, name, scan, refused, owner, foreign }`: `refused` names the protected root it touches or
+ * is null; `owner` is its `lstat` uid; `foreign` is true when that uid is not `uid`, so it is
+ * another user's and is skipped. `unreadable` is set when the root exists but could not be listed.
  */
-export function findCandidates(scan, { root, env }) {
+export function findCandidates(scan, { root, env, uid = process.getuid?.() }) {
   const base = realish(scan.root)
   let entries
   try {
@@ -183,10 +210,58 @@ export function findCandidates(scan, { root, env }) {
     const hit = scan.patterns.some(pattern => pattern.match.test(entry.name) && (!pattern.dirsOnly || entry.isDirectory()))
     if (!hit) continue
     const path = join(base, entry.name)
+    let owner = null
+    try {
+      owner = lstatSync(path).uid
+    } catch (error) {
+      if (error.code === 'ENOENT') continue // gone since the listing
+    }
     const touched = protectedRoots.find(guarded => isInside(path, guarded) || isInside(guarded, path)) ?? null
-    candidates.push({ path, name: entry.name, scan, refused: touched ? `it touches the protected root ${touched}` : null })
+    const foreign = uid !== undefined && owner !== null && owner !== uid
+    candidates.push({ path, name: entry.name, scan, refused: touched ? `it touches the protected root ${touched}` : null, owner, foreign })
   }
   return { candidates, unreadable: null, base }
+}
+
+/**
+ * Why a work root may not be scanned, or null. The root sits at a fixed name in a world-writable
+ * folder such as /tmp, so whoever else can write there could put a link or their own folder at it
+ * for this run to delete through: a root that is a symlink is never followed, and a directory
+ * another user owns is theirs. A missing root holds nothing; one that cannot be examined is left
+ * to the scan, which reports it as unreadable.
+ */
+export function workRootRefusal(path, uid = process.getuid?.()) {
+  let stat
+  try {
+    stat = lstatSync(resolve(path))
+  } catch {
+    return null
+  }
+  if (stat.isSymbolicLink()) return 'it is a symlink, and the cleanup never deletes through one'
+  if (stat.isDirectory() && uid !== undefined && stat.uid !== uid) return `it is owned by uid ${stat.uid}, not by this user (uid ${uid})`
+  return null
+}
+
+/**
+ * Why `root` is not a chronometer checkout, or null. --state deletes .cache, runs, results and the
+ * probe outputs under it, and CHRONOMETER_ROOT may name any folder, so the folder must prove itself.
+ */
+export function harnessRootProblem(root) {
+  const manifest = join(root, 'package.json')
+  let parsed
+  try {
+    parsed = JSON.parse(readFileSync(manifest, 'utf8'))
+  } catch (error) {
+    return error.code === 'ENOENT' ? `${manifest} does not exist` : `${manifest} could not be read as JSON (${error.message})`
+  }
+  if (parsed?.name !== 'chronometer') return `${manifest} names ${typeof parsed?.name === 'string' ? `"${parsed.name}"` : 'no package'}, not "chronometer"`
+  const self = join(root, 'bin', 'clean.mjs')
+  try {
+    if (!statSync(self).isFile()) return `${self} is not a file`
+  } catch {
+    return `${self} does not exist`
+  }
+  return null
 }
 
 /** The work roots in scope: the phase's, or every distinct one named under `<root>/phases/`. Problems come back as `notes`. */
@@ -223,59 +298,43 @@ export function workRootsOf({ root, phaseArg }) {
 }
 
 /**
- * A work root that holds nothing but candidates (or nothing at all) goes with them. It is listed
- * like any candidate. The system temporary directory, a link, and a protected location never are.
+ * Everything the run would list, in order. A refused work root is not scanned and comes back in
+ * `refusedRoots`. With `measure` each removable entry carries its size (null when unreadable);
+ * without it, as under --yes, nothing is walked and `size` is undefined.
  */
-function emptiedWorkRoot({ scan, found, tmpReal, root, env }) {
-  const given = resolve(scan.root)
-  const real = found.base
-  if (real === tmpReal) return null
-  try {
-    if (!lstatSync(given).isDirectory()) return null
-    const names = new Set(found.candidates.filter(c => !c.refused).map(c => c.name))
-    const all = readdirSync(real)
-    if (!all.every(name => names.has(name))) return null
-  } catch {
-    return null
-  }
-  const touched = protectedFor(scan, { root, env }).find(guarded => isInside(real, guarded) || isInside(guarded, real))
-  return touched ? null : { path: real, name: real, scan, refused: null, emptyRoot: true }
-}
-
-/** Everything the run would list, in order, with sizes. */
-export function plan({ root, env, phaseArg, includeState }) {
+export function plan({ root, env, phaseArg, includeState, measure = true, uid = process.getuid?.() }) {
   const { roots: given, notes } = workRootsOf({ root, phaseArg })
   const seen = new Set()
   const workRoots = []
+  const refusedRoots = []
   for (const workRoot of given) {
+    const refusal = workRootRefusal(workRoot, uid)
+    if (refusal) {
+      const path = resolve(workRoot)
+      if (!refusedRoots.some(refused => refused.path === path)) refusedRoots.push({ path, reason: refusal })
+      continue
+    }
     const key = realish(workRoot)
     if (seen.has(key)) continue
     seen.add(key)
     workRoots.push(workRoot)
   }
   const tmp = tmpdir()
-  const tmpReal = realish(tmp)
   const scans = buildScans({ workRoots, tmp, root, includeState })
   const listed = new Set()
+  const counted = new Set()
   const entries = []
-  const parents = []
   for (const scan of scans) {
-    const found = findCandidates(scan, { root, env })
+    const found = findCandidates(scan, { root, env, uid })
     if (found.unreadable) notes.push(`unobserved: ${found.unreadable}`)
     for (const candidate of found.candidates) {
       if (listed.has(candidate.path)) continue
       listed.add(candidate.path)
-      entries.push({ ...candidate, size: candidate.refused ? null : sizeOf(candidate.path) })
-    }
-    if (scan.workRoot) {
-      const parent = emptiedWorkRoot({ scan, found, tmpReal, root, env })
-      if (parent && !listed.has(parent.path)) {
-        listed.add(parent.path)
-        parents.push({ ...parent, size: 0 })
-      }
+      const sized = measure && !candidate.refused && !candidate.foreign
+      entries.push({ ...candidate, size: sized ? sizeOf(candidate.path, counted) : undefined })
     }
   }
-  return { entries: [...entries, ...parents], notes, workRoots, tmp: tmpReal }
+  return { entries, notes, workRoots, refusedRoots, tmp: realish(tmp) }
 }
 
 // --- removing ----------------------------------------------------------------------------------
@@ -284,8 +343,7 @@ export function plan({ root, env, phaseArg, includeState }) {
 export function removeOne(entry) {
   try {
     const stat = lstatSync(entry.path)
-    if (entry.emptyRoot) rmdirSync(entry.path)
-    else if (stat.isDirectory()) rmSync(entry.path, { recursive: true })
+    if (stat.isDirectory()) rmSync(entry.path, { recursive: true })
     else unlinkSync(entry.path)
     return null
   } catch (error) {
@@ -305,8 +363,11 @@ function parseArgs(argv) {
   return options
 }
 
-/** Run the command line. Returns the exit code; never calls process.exit. */
-export function main(argv, { env = process.env, log = console.log, warn = console.error, listProcesses = psProcesses, procRoot = '/proc' } = {}) {
+/**
+ * Run the command line. Returns the exit code; never calls process.exit. `uid` (default: this
+ * process's) decides which work roots and candidates are this user's; tests inject it.
+ */
+export function main(argv, { env = process.env, log = console.log, warn = console.error, listProcesses = psProcesses, procRoot = '/proc', uid = process.getuid?.() } = {}) {
   let options
   try {
     options = parseArgs(argv)
@@ -315,9 +376,16 @@ export function main(argv, { env = process.env, log = console.log, warn = consol
     return 2
   }
   const root = harnessRoot(env)
+  if (options.state) {
+    const problem = harnessRootProblem(root)
+    if (problem) {
+      warn(`refusing --state: ${root} is not a chronometer checkout (${problem}); --state deletes .cache, runs, results and the probe outputs under the harness root, so CHRONOMETER_ROOT must name a chronometer checkout. Nothing was listed or deleted.`)
+      return 2
+    }
+  }
   let found
   try {
-    found = plan({ root, env, phaseArg: options.phase, includeState: options.state })
+    found = plan({ root, env, phaseArg: options.phase, includeState: options.state, measure: !options.yes, uid })
   } catch (error) {
     warn(error.message)
     return 2
@@ -326,19 +394,24 @@ export function main(argv, { env = process.env, log = console.log, warn = consol
   log(`harness root: ${root}`)
   log(`work roots: ${found.workRoots.length > 0 ? found.workRoots.join(', ') : 'none in scope'}; system temporary directory: ${found.tmp}`)
   for (const note of found.notes) warn(note)
-  const removable = found.entries.filter(entry => !entry.refused)
+  for (const workRoot of found.refusedRoots) warn(`refused work root ${workRoot.path}: ${workRoot.reason}; nothing under it was listed or deleted`)
+  const removable = found.entries.filter(entry => !entry.refused && !entry.foreign)
   const refused = found.entries.filter(entry => entry.refused)
+  const foreign = found.entries.filter(entry => !entry.refused && entry.foreign)
+  const blocked = refused.length > 0 || found.refusedRoots.length > 0
   if (found.entries.length === 0) log('nothing to clean')
-  for (const entry of removable) log(`${formatSize(entry.size).padStart(14)}  ${entry.path}${entry.emptyRoot ? '  (empty work root)' : ''}`)
+  if (options.yes && removable.length > 0) log('size not measured (--yes):')
+  for (const entry of removable) log(options.yes ? `  ${entry.path}` : `${formatSize(entry.size).padStart(14)}  ${entry.path}`)
+  for (const entry of foreign) log(`not yours, skipped ${entry.path} (owned by uid ${entry.owner})`)
   for (const entry of refused) warn(`refused ${entry.path}: ${entry.refused}`)
 
   if (!options.yes) {
     log(removable.length > 0 ? `nothing was deleted: ${removable.length} path${removable.length === 1 ? '' : 's'} listed; pass --yes to delete them` : 'nothing was deleted')
-    return refused.length > 0 ? 1 : 0
+    return blocked ? 1 : 0
   }
-  if (removable.length === 0) return refused.length > 0 ? 1 : 0
+  if (removable.length === 0) return blocked ? 1 : 0
 
-  const guard = checkNothingRunning({ listProcesses, procRoot })
+  const guard = checkNothingRunning({ uid, listProcesses, procRoot })
   if (!guard.ok) {
     warn(`nothing was deleted: ${guard.reason}`)
     return 1
@@ -353,7 +426,7 @@ export function main(argv, { env = process.env, log = console.log, warn = consol
     }
   }
   log(`removed ${removable.length - failed} of ${removable.length}`)
-  return failed > 0 || refused.length > 0 ? 1 : 0
+  return failed > 0 || blocked ? 1 : 0
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
