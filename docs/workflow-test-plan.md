@@ -87,13 +87,13 @@ The guide (§1 to §3) builds a runner that meets every row, and `node bin/docto
 | 3 | A clean login profile | `env.login-clean` | `env \| grep -E '^(ANTHROPIC_\|CLAUDE_)'` | only the token | every child is spawned through a login shell (`lib/env.mjs` `loginShellArgv`), so profile exports re-enter the "clean" environment |
 | 4 | Node | `tool.node` | `node --version` | ≥ 22.13 | `package.json` `engines.node` is `>=22.13`, the floor eslint 10.12.0 needs |
 | 5 | git | `tool.git` | `git --version` | any recent | snapshots, bundles, rebuilds |
-| 6 | Claude Code at the pin | `tool.claude` | `claude --version` | `2.1.307` exactly | `phases/*.json` `cli`; the driver refuses any other, and every run re-asserts it from `system/init` |
+| 6 | Claude Code at the pin | `tool.claude` | `claude --version` | `2.1.337` exactly | `phases/*.json` `cli`; the driver refuses any other, and every run re-asserts it from `system/init` |
 | 7 | Auto-update off | `env.updates-off` | `echo $DISABLE_UPDATES` | `1` | a self-update mid-phase breaks the pin |
 | 8 | The token | `env.auth` | `echo ${CLAUDE_CODE_OAUTH_TOKEN:+set}` | `set` | `authVar`; the only variable that reaches a run (`lib/env.mjs` `cleanChildEnv`) |
 | 9 | The disposable marker | `env.disposable-marker` | `echo $CHRONOMETER_DISPOSABLE_RUNNER` | `1` | the driver refuses without it; it also gates the four graders that execute run code |
 | 10 | uv at the pin | `tool.uv` | `uv --version` | `0.12.24` exactly | `arms/spec-kit/setup.sh:47` fails on any other version |
 | 11 | jscpd, knip, eslint | `tool.jscpd`, `tool.knip`, `tool.eslint` | `--version` each | `5.4.0`, `6.40.0`, `10.12.0` | the static deltas; any other version records `unobserved` |
-| 12 | OpenSpec CLI | `tool.openspec` | `openspec --version` | `1.15.0` exactly | `arms/interlock/arm.json` `pins.openspec`; `arms/interlock/setup.sh` fails on any other version |
+| 12 | OpenSpec CLI | `tool.openspec` | `openspec --version` | `2.3.0` exactly | `arms/interlock/arm.json` `pins.openspec`; `arms/interlock/setup.sh` fails on any other version |
 | 13 | Network | `net.api`, `net.github`, `net.pypi` | — | open egress from the runner account | the API for every arm; `github.com` for the interlock, mattpocock, pstack, superpowers and spec-kit clones; `pypi.org` and `files.pythonhosted.org` for spec-kit. Proxy variables are dropped from the child environment, so egress must be direct |
 | 14 | The kettle checkout | `target.kettle` | `git -C ~/IdeaProjects/kettle rev-parse --short demo-baseline 4a65c70` | `18a56de`, `4a65c70` | tasks are cut from these; kettle source is read into `.cache/` and never committed |
 | 15 | `workRoot` | `work-root` | `/tmp/chronometer-work` (created on the first run) | writable, outside the harness and the kettle checkout | the driver's first precondition |
@@ -135,7 +135,7 @@ Shared after-run checks, for every arm. The row is the last line of `results/run
 | Check | Where | Pass |
 |---|---|---|
 | status | row `status`, `reason` | `ok`. Anything else names a step and a prefix from the closed list (`cap`, `gate`, `repeat`, `discover`, `shell`, `spawn`, `setup`, `subtype`, `pin`, `fired`, `permission`, `leakage`) |
-| pins | row `model`, `cli`; `steps/1/stream.jsonl` first `system/init` | `init.model === "claude-opus-5-5"`, `init.claude_code_version === "2.1.307"` |
+| pins | row `model`, `cli`; `steps/1/stream.jsonl` first `system/init` | `init.model === "claude-opus-5-5"`, `init.claude_code_version === "2.1.337"` |
 | the arm fired | `audit.json` `fired` | `ok` |
 | isolation | `audit.json` `leakage`, row `outside_reads` | `ok`, and an empty list |
 | autonomy | `audit.json` `autonomy` | `pass`; a `fail` names a remote, worktree, push or PR |
@@ -183,18 +183,16 @@ Recipe: `setup.sh` is `exit 0`; one step, prompt `{brief}`, gate rule; no eviden
 
 ### 5.3 interlock
 
-Recipe: `setup.sh` clones `renzrollon/interlock` at `eff18b6`, needs `openspec` on PATH, and writes `.claude/testing/profile.json`.
+Recipe: `setup.sh` clones `renzrollon/interlock` at v1.24.0 (`f7b29006eebaca82cd9e694186deef3be1562854`), needs `openspec` on PATH, and writes `.claude/testing/profile.json`.
 
 Steps:
-1. `/interlock:spec {brief}`, with `--plugin-dir <clone>` and `<clone>/bin` first on PATH.
+1. `/interlock:spec {brief}`, with `--plugin-dir <clone>` and `<clone>/cli` first on PATH.
 2. "Resolve every needs_human row in decisions.md…" on `--resume`.
 3. A shell step, `interlock-run {change} --host claude`, bounded only by the step budget watchdog and the wall clock. `{change}` is the one new `openspec/changes/*`.
 
 Evidence: `openspec/changes/*/tasks.md`.
 
-**Fix before its first run:** set `bootstrapMarker` to `null` in `arms/interlock/arm.json`.
-- **Why:** the shipped marker (`^interlock preflight` in assistant text) is hook context, not assistant text. The driver neither passes `--include-hook-events` nor reads hook events in `lib/fired.mjs`, so every run would end `harness_failure: fired`.
-- **What still proves the plugin loaded:** `expectedPlugins: ["interlock"]`. This fix needs no driver change.
+`bootstrapMarker` is `null`; `expectedPlugins: ["interlock"]` proves the plugin loaded.
 
 Other assumptions:
 - slash expansion (covered by `plugin-slash`);
@@ -309,7 +307,7 @@ After the run:
 |---|---|---|
 | plan-mode | ready after probes | the plan-file location and `ExitPlanMode` behaviour under `-p`; `exit-plan-mode` and §1 step 7 cover them |
 | vibe | ready after probes | nothing beyond the pins |
-| interlock | ready after the §5.3 marker fix | the shipped marker is hook context, not assistant text |
+| interlock | ready after the §5.3 marker fix | the shipped marker is hook context, not assistant text; `current-release-pins` made the fix and the marker is now `null` |
 | mattpocock | ready after probes | every upstream file path and slash assumption is unverified; failures are `stalled`, not silent |
 | pstack | ready after probes | the `Read SKILL.md` marker is unverified; §5.5 says what to do if it fails |
 | superpowers | ready after the §5.6 marker fix | the hook injects the skill inline, so the Skill call may never happen |

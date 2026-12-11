@@ -22,11 +22,11 @@ This repository ships no runner image or installer. [`docs/operator-guide.md`](d
 
 | Tool | Pin | Used by |
 |---|---|---|
-| Claude Code | 2.1.307 | every arm run, probe and judge call. The driver refuses a phase when `claude --version` differs from the phase's `cli` pin, and every run asserts the pin again from `system/init`. The runner also sets `DISABLE_UPDATES=1`. |
+| Claude Code | 2.1.337 | every arm run, probe and judge call. The driver refuses a phase when `claude --version` differs from the phase's `cli` pin, and every run asserts the pin again from `system/init`. The runner also sets `DISABLE_UPDATES=1`. |
 | Node.js | ≥ 22.13 (`package.json` `engines.node`) | everything here. eslint 10.12.0 needs 22.13. The guide installs 22.20.0. |
 | git | any recent release | snapshots, work repositories, bundles and rebuilds |
 | uv | 0.12.24 | spec-kit setup. It fails on any other version (`arms/spec-kit/arm.json` `pins.uv`). |
-| OpenSpec CLI | 1.15.0 | the interlock arm. Its setup fails on any other version (`arms/interlock/arm.json` `pins.openspec`). |
+| OpenSpec CLI | 2.3.0 | the interlock arm. Its setup fails on any other version (`arms/interlock/arm.json` `pins.openspec`). OpenSpec 2.3.0 needs Node 22.20.0 or newer, the version the operator guide installs, and interlock setup refuses an older Node. |
 | jscpd | 5.4.0 | the duplication delta |
 | knip | 6.40.0 | the unused-exports delta |
 | eslint | 10.12.0 | the complexity delta, with `graders/eslint.config.mjs` |

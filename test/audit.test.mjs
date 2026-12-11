@@ -172,14 +172,36 @@ test('a bootstrap marker beyond the fifth assistant turn is a harness failure', 
   assert.equal(onTime.status, 'ok')
 })
 
-test('the interlock marker is a text line and the pstack marker a SKILL.md read', () => {
+test('the shipped interlock arm fires on its plugin alone, with no marker and no hook-line proof', () => {
+  const arm = JSON.parse(readFileSync(join(HERE, '..', 'arms', 'interlock', 'arm.json'), 'utf8'))
+  assert.equal(arm.bootstrapMarker, null)
+  const init = {
+    type: 'system',
+    subtype: 'init',
+    plugins: [{ name: 'interlock' }],
+    skills: [...BUILTINS, 'interlock:ship', 'interlock:spec']
+  }
+  // The preflight text appears only in a system hook event; no assistant turn carries it.
+  const hook = { type: 'system', subtype: 'hook_response', hook_name: 'SessionStart', output: 'interlock preflight: ok' }
+  const turn = {
+    type: 'assistant',
+    message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'Starting the change.' }] }
+  }
+  assert.equal(checkFired({ events: [init, hook, turn], arm, builtinSkills: BUILTINS }).status, 'ok')
+
+  const missing = checkFired({ events: [{ ...init, plugins: [] }, hook, turn], arm, builtinSkills: BUILTINS })
+  assert.equal(missing.status, 'harness_failure')
+  assert.match(missing.reason, /interlock/)
+})
+
+test('a text marker is matched in assistant text and the pstack marker is a SKILL.md read', () => {
   const init = {
     type: 'system',
     subtype: 'init',
     plugins: [{ name: 'interlock' }],
     skills: BUILTINS
   }
-  const interlock = {
+  const textMarkerArm = {
     expectedPlugins: ['interlock'],
     expectedSkills: [],
     bootstrapMarker: { type: 'text', match: '^interlock preflight' }
@@ -188,8 +210,8 @@ test('the interlock marker is a text line and the pstack marker a SKILL.md read'
     type: 'assistant',
     message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: 'interlock preflight: ok' }] }
   }
-  assert.equal(checkFired({ events: [init, textTurn], arm: interlock, builtinSkills: BUILTINS }).status, 'ok')
-  assert.equal(checkFired({ events: [init], arm: interlock, builtinSkills: BUILTINS }).status, 'harness_failure')
+  assert.equal(checkFired({ events: [init, textTurn], arm: textMarkerArm, builtinSkills: BUILTINS }).status, 'ok')
+  assert.equal(checkFired({ events: [init], arm: textMarkerArm, builtinSkills: BUILTINS }).status, 'harness_failure')
 
   const pstackInit = { ...init, plugins: [{ name: 'pstack' }] }
   const pstack = {

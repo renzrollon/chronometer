@@ -24,7 +24,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs'
+import { readFileSync, readdirSync, mkdirSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
@@ -40,6 +40,7 @@ import {
   sessionFeedback
 } from '../lib/stream.mjs'
 import { recomputeTranscripts, reconcileCost } from '../lib/transcript.mjs'
+import { MODEL_PRICES, priceUsage } from '../lib/prices.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const STREAMS = join(HERE, 'fixtures', 'stream')
@@ -346,4 +347,126 @@ test('session feedback with no resumes reports zero hits and no questions', () =
   assert.deepEqual(feedback.gateQuestions, [])
   assert.equal(feedback.gateHits, 0)
   assert.equal(feedback.repeats, 0)
+})
+
+// --- tiered models (priced per request by prompt length) ---------------------
+
+const TIERED = {
+  id: 'test-tiered',
+  perMillionTokens: {
+    ...PRICES.perMillionTokens,
+    'm-t': { input: 1, output: 5, longPrompt: { threshold: 100000, input: 8, output: 40 } }
+  },
+  cacheMultipliers: {
+    read: { ...PRICES.cacheMultipliers.read, 'm-t': 0.1 },
+    write: PRICES.cacheMultipliers.write
+  }
+}
+
+/** One assistant line per message, in a fresh config directory; `fn` gets the directory. */
+function withTranscripts(messages, fn) {
+  const dir = mkdtempSync(join(tmpdir(), 'chronometer-tier-'))
+  try {
+    const lines = messages.map(m => {
+      const usage = {
+        input_tokens: m.input ?? 0,
+        output_tokens: m.output ?? 0,
+        cache_read_input_tokens: m.cacheRead ?? 0
+      }
+      if (m.rawCreation) usage.cache_creation_input_tokens = m.rawCreation
+      else usage.cache_creation = { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 }
+      return JSON.stringify({
+        type: 'assistant',
+        message: { id: m.id, model: m.model ?? 'm-t', role: 'assistant', content: [], usage }
+      })
+    })
+    mkdirSync(join(dir, 'projects', 'p'), { recursive: true })
+    writeFileSync(join(dir, 'projects', 'p', 's.jsonl'), lines.join('\n') + '\n')
+    return fn(dir)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+const tiered = messages =>
+  withTranscripts(messages, dir => recomputeTranscripts(dir, { prices: TIERED }))
+
+test('a prompt of exactly the threshold is priced at the base rates', () => {
+  const run = tiered([{ id: 'a', input: 100000, output: 10000 }])
+  close(run.perModel['m-t'].usd, 0.15, 'usd')
+})
+
+test('a prompt one token over the threshold is priced at the long rates', () => {
+  const run = tiered([{ id: 'a', input: 100001, output: 10000 }])
+  close(run.perModel['m-t'].usd, 1.2, 'usd')
+})
+
+test('a long prompt made mostly of cache reads takes the long rates for every class', () => {
+  const run = tiered([{ id: 'a', input: 2000, cacheRead: 150000 }])
+  close(run.perModel['m-t'].usd, 0.136, 'usd')
+})
+
+test('two messages on either side of the threshold sum, with one token total per class', () => {
+  const run = tiered([
+    { id: 'a', input: 100000, output: 10000 },
+    { id: 'b', input: 100001, output: 10000 }
+  ])
+  const entry = run.perModel['m-t']
+  close(entry.usd, 1.35, 'usd')
+  assert.equal(entry.status, 'observed')
+  assert.equal(entry.tokens.input, 200001)
+  assert.equal(entry.tokens.output, 20000)
+})
+
+test('a tiered message with a cache-write aggregate and no split is unobserved', () => {
+  const run = tiered([{ id: 'a', input: 10, output: 10, rawCreation: 5 }])
+  assert.equal(run.perModel['m-t'].usd, null)
+  assert.equal(run.perModel['m-t'].status, 'unobserved')
+})
+
+test('the ceiling takes the long-prompt rates into account', () => {
+  const run = recomputeTranscripts(join(TRANSCRIPTS, 'run-ok'), { prices: TIERED })
+  // claude-mystery-9: 1M of each class at input 8, output 40, read 8*0.1, 5m 8*1.25, 1h 8*2
+  //   = 8 + 40 + 0.8 + 10 + 16 = 74.8, on top of the priced 11.5.
+  close(run.ceilingUsd, 11.5 + 74.8, 'ceiling')
+})
+
+// --- the shipped table --------------------------------------------------------
+
+test('the shipped table has the December 2026 id', () => {
+  assert.equal(MODEL_PRICES.id, 'anthropic-list-2026-12')
+})
+
+test('the shipped table prices the 5.5 models and every phase model', () => {
+  const priced = Object.keys(MODEL_PRICES.perMillionTokens)
+  for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) {
+    assert.ok(priced.includes(model), model)
+  }
+  for (const file of readdirSync(join(HERE, '..', 'phases')).filter(n => n.endsWith('.json'))) {
+    const phase = JSON.parse(readFileSync(join(HERE, '..', 'phases', file), 'utf8'))
+    assert.ok(priced.includes(phase.model), `${file}: ${phase.model}`)
+  }
+})
+
+test('a million Sonnet 5.5 cache reads cost $0.10', () => {
+  const priced = priceUsage(
+    {
+      inputTokens: 0,
+      outputTokens: 0,
+      cacheReadInputTokens: 1e6,
+      cacheCreationInputTokens: { ephemeral_5m: 0, ephemeral_1h: 0 }
+    },
+    'claude-sonnet-5-5',
+    MODEL_PRICES
+  )
+  close(priced.usd, 0.1, 'usd')
+})
+
+test('shipped Haiku 5.5 prices a short and a long prompt at their own tiers', () => {
+  const price = input =>
+    withTranscripts([{ id: 'a', input, model: 'claude-haiku-5-5' }], dir =>
+      recomputeTranscripts(dir, { prices: MODEL_PRICES })
+    ).perModel['claude-haiku-5-5'].usd
+  close(price(50000), 0.005, 'short')
+  close(price(150000), 0.075, 'long')
 })

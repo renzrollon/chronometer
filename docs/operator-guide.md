@@ -75,11 +75,11 @@ Install everything into the runner's own home folder. Create the account first, 
 
 | Tool | Pin | Why |
 |---|---|---|
-| Claude Code | 2.1.307 | every arm run, probe and judge call. The driver refuses a phase whose `cli` differs, and every run asserts it again from `system/init`. |
+| Claude Code | 2.1.337 | every arm run, probe and judge call. The driver refuses a phase whose `cli` differs, and every run asserts it again from `system/init`. |
 | Node.js | 22.20.0 installed; the harness floor is `>=22.13` | the harness itself. eslint 10.12.0 needs 22.13. |
 | git | any recent release | snapshots, work repositories, bundles, rebuilds |
 | uv | 0.12.24 | spec-kit setup fails on any other version |
-| OpenSpec CLI | 1.15.0 | interlock setup fails on any other version (`@fission-ai/openspec`) |
+| OpenSpec CLI | 2.3.0 | interlock setup fails on any other version (`@fission-ai/openspec`). OpenSpec 2.3.0 needs Node 22.20.0 or newer, the version this guide installs, and interlock setup refuses an older Node. |
 | jscpd | 5.4.0 | the duplication delta |
 | knip | 6.40.0 | the unused-exports delta |
 | eslint | 10.12.0 | the complexity delta |
@@ -162,7 +162,7 @@ On macOS the account's own `claude` comes ahead of Homebrew's older copy only be
 
 ```sh
 runner$ npm config set prefix ~/.npm-global
-runner$ npm install -g @anthropic-ai/claude-code@2.1.307 @fission-ai/openspec@1.15.0 jscpd@5.4.0 knip@6.40.0 eslint@10.12.0
+runner$ npm install -g @anthropic-ai/claude-code@2.1.337 @fission-ai/openspec@2.3.0 jscpd@5.4.0 knip@6.40.0 eslint@10.12.0
 runner$ curl -LsSf https://astral.sh/uv/0.12.24/install.sh | UV_NO_MODIFY_PATH=1 sh
 ```
 
@@ -229,6 +229,8 @@ runner$ node bin/probe.mjs builtin-skills --max-budget-usd 1 --max-turns 2
 runner$ node bin/probe.mjs exit-plan-mode --max-budget-usd 2 --max-turns 10
 runner$ cat probes/exit-plan-mode/*/verdict.json
 ```
+
+After any change to a phase's Claude Code pin, rerun `node bin/probe.mjs builtin-skills`, because the driver refuses a baseline recorded on another CLI.
 
 Expected: both commands exit without an error and `probes/builtin-skills.json` exists. In the printed verdict, `answer` starts with `denial:` or `no denial:`, and the evidence includes a `plan-files` line that names a `plans/….md` file. Any other answer: see "When a step fails". (`node bin/probe.mjs all` runs the full set and is needed only for `phase-0`.)
 
@@ -454,7 +456,7 @@ The table is keyed by doctor row id, then by the driver's own outcomes. Whenever
 | `env.login-clean` | the profile exports a token, an `ANTHROPIC_*`, a `CLAUDE_*` or `KETTLE_REPO` variable | remove that line from the profile, then export it per session if you need it |
 | `tool.node` | Node is below `>=22.13` in the doctor's shell or in the login shell | reinstall Node 22.20.0 and check the profile `PATH` |
 | `tool.git` | git is missing in one environment | install git (section 2) |
-| `tool.claude` | `claude` is not 2.1.307 in both environments, often an older copy ahead on the login `PATH` | `npm install -g @anthropic-ai/claude-code@2.1.307`, and put `~/.npm-global/bin` first in the profile |
+| `tool.claude` | `claude` is not 2.1.337 in both environments, often an older copy ahead on the login `PATH` | `npm install -g @anthropic-ai/claude-code@2.1.337`, and put `~/.npm-global/bin` first in the profile |
 | `tool.uv`, `tool.openspec` | wrong version for an arm in scope | reinstall the pin from section 2 |
 | `tool.jscpd`, `tool.knip`, `tool.eslint` | the doctor's `PATH` has none, or another version | reinstall the pin from section 2 |
 | `target.kettle` | the checkout, `demo-baseline` or `4a65c70` is missing | clone kettle as in section 1; if a ref is missing the owner reruns the push |
