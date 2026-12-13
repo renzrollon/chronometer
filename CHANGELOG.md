@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add `docs/eli5.md`: a plain-language page for readers who are not engineers. It says what the harness does, which part of the operator guide to follow on a new machine, what to run in order with its cost and time, and how to read the statuses, checks and report.
 - Move the Interlock arm to v1.24.0 (`f7b29006eebaca82cd9e694186deef3be1562854`): the binary directory is `cli/` and the bootstrap marker is `null`, because `expectedPlugins` proves the load.
 - Pin the OpenSpec CLI at 2.3.0; interlock setup now refuses a Node older than 22.20.0.
 - Pin Claude Code at 2.1.337 in every phase.
