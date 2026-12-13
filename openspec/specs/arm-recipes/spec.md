@@ -19,12 +19,12 @@ The harness SHALL define the arms `interlock`, `mattpocock`, `pstack`, `superpow
 - `setup.sh`: the arm's scaffold step;
 - `CLAUDE.append.md`: the eval-only autonomy block.
 
-Every `arm.json` source SHALL pin a full 40-character commit SHA, not a branch or tag. That SHA SHALL match the revision named in the eval plan. For `pstack`, the SHA SHALL be the upstream commit that ships the plan's version, v0.15.28, as a Claude Code build (decision D10).
+Every `arm.json` source SHALL pin a full 40-character commit SHA, not a branch or tag. That SHA SHALL match the revision named in the eval plan. The one exception is `interlock`: its revision is the release this requirement names, v1.24.0, which is later than the plan's. For `pstack`, the SHA SHALL be the upstream commit that ships the plan's version, v0.15.28, as a Claude Code build (decision D10).
 
 #### Scenario: Pins match the plan
 - **WHEN** the catalog validator reads every `arm.json`
 - **THEN** each external arm's pin is:
-  - `interlock`: `eff18b682904753fca6b4dbe7885924846003a91` (v1.7.0)
+  - `interlock`: `f7b29006eebaca82cd9e694186deef3be1562854` (v1.24.0, the commit the tag `v1.24.0` points at)
   - `mattpocock`: `49dd158d1076134a641b33efb035946536778336`
   - `superpowers`: `2ce8aa15d05bd57213e6f746f953aafb7ded7a8b` (v7.0.1)
   - `spec-kit`: `74be0a63e93c7087c5b06556b7561810d8f78a45` (v1.2.2)
@@ -58,11 +58,11 @@ Each run SHALL check out the arm's declared work branch, if it has one. It SHALL
 - **THEN** the work directory is on branch `eval/T3` before the first step
 
 ### Requirement: Arm-specific recipe facts
-The arm recipes SHALL encode the per-arm facts in plan §2 and its appendix. Every arm except `vibe` SHALL declare workflow evidence: the globs its workflow writes before it implements.
+The arm recipes SHALL encode the per-arm facts in plan §2 and its appendix, as this table amends them. Every arm except `vibe` SHALL declare workflow evidence: the globs its workflow writes before it implements.
 
 | Arm | Recipe |
 |---|---|
-| `interlock` | Load with `--plugin-dir` and put the clone's `bin/` first on `PATH`. Steps: `/interlock:spec`; a resume that resolves `needs_human` rows; then `interlock-run {change} --host claude`. `{change}` is the last segment of the one new directory under `openspec/changes/`. |
+| `interlock` | Load with `--plugin-dir` and put the clone's `cli/` first on `PATH`. Setup fails unless the clone holds an executable `cli/interlock-run`, unless `node --version` is at least 22.20.0, the Node that OpenSpec 2.3.0 declares, and unless `openspec --version` prints the arm's pin, 2.3.0. Steps: `/interlock:spec`; a resume that resolves `needs_human` rows; then `interlock-run {change} --host claude`. `{change}` is the last segment of the one new directory under `openspec/changes/`. |
 | `mattpocock` | One `-p` call per command, chained with `--resume`. grill-with-docs, to-spec and to-tickets each repeat until the file the README says that command writes exists. `implement-spec` runs in a fresh session and names `{specFile}`, the one new spec file. Uses the local-markdown tracker. Code review is named `mattpocock-skills:code-review`. Never `--bare`. |
 | `pstack` | Load with `--plugin-dir <clone>/harness/pstack/claude-code`. One `/pstack:poteto-mode` step that grants autonomy and pre-approves comment removal. Never "run until done". |
 | `superpowers` | Load with `--plugin-dir`. Set `SUPERPOWERS_DISABLE_TELEMETRY=1`. Work on branch `eval/{task}`. The arm-specific block pre-answers the design approval, the worktree preference (none: work in place), the execution method (subagent-driven), a baseline-test failure, and the finish menu (keep the branch as-is). Steps: the brief; a `--continue` step whose `repeatUntil` is the glob `docs/superpowers/plans/*.md`, with the continue prompt "Use your recommendation and continue."; then a `--continue` step that approves `{planFile}`, the one new plan file, and asks for implementation, repeating until the result shows the finishing skill's keep-the-branch option. |
@@ -84,3 +84,19 @@ The arm recipes SHALL encode the per-arm facts in plan §2 and its appendix. Eve
 #### Scenario: Resumed steps are counted once
 - **WHEN** a plan-mode run finishes its resumed second step
 - **THEN** the run's cost and tokens come from the transcript recompute, which counts each message once. The envelope cross-check takes the second step's result alone, because a resumed result already totals the whole conversation.
+
+#### Scenario: The shell step runs the clone's interlock-run
+- **WHEN** the interlock arm's shell step runs `interlock-run {change} --host claude`, and the driver's own `PATH` also holds an `interlock-run` of another release
+- **THEN** the command that runs is the clone's `cli/interlock-run`, because the driver puts the clone's `cli/` first on the `PATH` it hands to every child of the run
+
+#### Scenario: A clone without the pinned binaries refuses setup
+- **WHEN** the clone holds no executable `interlock-run` in the directory the arm puts first on `PATH`
+- **THEN** `setup.sh` exits non-zero and names the missing path, the run is `harness_failure` with reason `setup: exit 1`, and no step spawns
+
+#### Scenario: Another OpenSpec version refuses Interlock's setup
+- **WHEN** the interlock arm pins OpenSpec 2.3.0 and `openspec --version` prints 2.0.0
+- **THEN** `setup.sh` exits non-zero and names both versions
+
+#### Scenario: A Node older than OpenSpec's floor refuses Interlock's setup
+- **WHEN** the interlock arm pins OpenSpec 2.3.0, which declares Node 22.20.0 or newer, and `node --version` prints `v22.13.0`
+- **THEN** `setup.sh` exits non-zero and names both `22.13.0` and `22.20.0`
