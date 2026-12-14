@@ -300,6 +300,25 @@ describe('with a dependency entry', () => {
     )
   })
 
+  it('runs and replaces nothing in a project directory the arm turned into a link out of the checkout', () => {
+    const outside = mkdtempSync(join(TMP, 'outside-'))
+    writeTree(outside, { 'package.json': SNAPSHOT_FILES['app/package.json'], 'node_modules/keep.txt': 'kept\n' })
+    const run = startRun()
+    rmSync(join(run.work, 'app'), { recursive: true })
+    symlinkSync(outside, join(run.work, 'app'))
+    git(run.work, 'add', '-A')
+    git(run.work, 'commit', '-m', 'feat: link the project directory')
+    const result = grade(capture(run))
+    for (const id of ['hidden-fail-to-pass', 'pass-to-pass', 'own-suite']) {
+      const found = byId(result, id)
+      assert.equal(found.status, 'unobserved', id)
+      assert.match(found.detail, /the project directory is not usable: .*app is a link to /, id)
+    }
+    assert.deepEqual(logLines(), [], 'no test command ran')
+    assert.deepEqual(readdirSync(outside).sort(), ['node_modules', 'package.json'])
+    assert.deepEqual(readdirSync(join(outside, 'node_modules')), ['keep.txt'])
+  })
+
   it('hands the adapter paths relative to the project directory', () => {
     grade(runWith({ 'app/src/feature.ts': ORACLE_FILES['app/src/feature.ts'] }))
     const hidden = logLines().find((line) => line.files.includes('test/hidden.test.ts'))

@@ -132,15 +132,16 @@ const shellClaude = keyword => ({
 
 /**
  * An arm shaped like arms/openspec: a setup that leaves an archive folder and a skill file in the
- * scaffold, one discovered change, a planning pair in one session, then an apply step in a new
+ * scaffold, beside an archived change with an open task that no run may be judged on, one discovered change, a planning pair in one session, then an apply step in a new
  * session with the recipe's own repeat. The keywords pick what the stub does in each half.
  */
 const opsxArm = (name, plan, apply) => ({
   setupBody:
     '#!/bin/sh\nset -e\n' +
     `echo "arm=${name} task=${'$'}CHRONOMETER_TASK" > fixture-setup.txt\n` +
-    'mkdir -p openspec/changes/archive .claude/skills/openspec-apply-change\n' +
+    'mkdir -p openspec/changes/archive/2026-01-01-old .claude/skills/openspec-apply-change\n' +
     ': > openspec/changes/archive/.gitkeep\n' +
+    "printf '%s\\n' '- [x] 1.1 old' '- [ ] 1.2 left open' > openspec/changes/archive/2026-01-01-old/tasks.md\n" +
     'echo skill > .claude/skills/openspec-apply-change/SKILL.md\n',
   discover: { change: SHIPPED_OPENSPEC.discover.change },
   evidence: SHIPPED_OPENSPEC.evidence,
@@ -905,7 +906,7 @@ describe('driver end to end', { timeout: 600_000 }, () => {
       assert.equal(row.gateHits, 0)
     })
 
-    test('workflow-complete passes on a fully checked list, and the evidence file holds the counts', () => {
+    test('workflow-complete passes on a fully checked list, whatever the base tree held, and the evidence file holds the counts', () => {
       const row = rowOf(env, PHASE, 'fx-opsx')
       assert.equal(row.criteria['workflow-complete'], 'pass')
       const evidence = evidenceOf('fx-opsx')

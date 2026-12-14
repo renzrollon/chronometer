@@ -1030,7 +1030,7 @@ function captureRun({ ctx, run }) {
   attempt('workflow evidence', () => {
     const evidence = (run.arm.evidence ?? []).map(glob => glob.replaceAll('{task}', run.cell.task))
     const taskList = typeof run.arm.taskList === 'string' ? run.arm.taskList.replaceAll('{task}', run.cell.task) : undefined
-    capture.evidence = workflowComplete({ evidence, taskList, workDir: dir, cfgDir: run.cfgDir })
+    capture.evidence = workflowComplete({ evidence, taskList, workDir: dir, cfgDir: run.cfgDir, baseTree: run.baseTree })
     writeFileSync(join(run.runDir, 'evidence.json'), JSON.stringify(capture.evidence, null, 2) + '\n')
   })
 

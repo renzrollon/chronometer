@@ -10,6 +10,7 @@ import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 
 import { parseUnifiedDiff } from '../lib/diff.mjs'
+import { resolveInTree } from '../lib/scratch.mjs'
 
 /** The reason recorded by a grader that would execute run code where that is not allowed. */
 export const EXECUTES_REASON = 'executes run code: not a disposable runner'
@@ -48,9 +49,11 @@ export function assertRelativeInside(path) {
   return text
 }
 
-/** The directory a target's tests run in: `<checkout>/<projectDir>`. */
+/** The directory a target's tests run in: `<checkout>/<projectDir>`. Throws when a link takes it out of the checkout. */
 export function projectDirIn(dir, target) {
-  return target.projectDir === '.' ? dir : join(dir, target.projectDir)
+  if (target.projectDir === '.') return dir
+  resolveInTree(dir, target.projectDir)
+  return join(dir, target.projectDir)
 }
 
 /** A checkout-relative path, made relative to the target's project directory (the runner's working directory). */

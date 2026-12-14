@@ -13,18 +13,20 @@
 // `selftest` runs the target's own tests at its check commit through its runner adapter, on a copy
 // outside every protected root, and writes `.cache/<name>/selftest.json`. It is not a smoke phase:
 // no model is called. A check that cannot run is written as `unobserved` with the reason.
+// An installer or a test runner still going after SHELL_TIMEOUT_MS is killed, and the command fails.
 //
 // CHRONOMETER_ROOT names the harness root (default: this repository). Importing runs nothing.
 
-import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, posix, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { argvCommand, projectDirIn } from '../graders/common.mjs'
 import { depsKey, inputsFromSnapshot, installDeps, nodeMajorOf, nodeVersionOf, placeDeps } from '../lib/deps.mjs'
 import { gradingEnv } from '../lib/env.mjs'
 import { assertScratchRootOutside, protectedRoots, realish } from '../lib/scratch.mjs'
+import { SHELL_TIMEOUT_MS, shell } from '../lib/shell.mjs'
 import { buildArchiveSnapshot } from '../lib/snapshot.mjs'
 import { targetReadiness } from '../lib/target-readiness.mjs'
 import { cacheDir, declaredNames, loadTargets, repoPath, snapshotOf, testFilesIn } from '../lib/targets.mjs'
@@ -96,7 +98,7 @@ function commandList({ root, env, log }) {
 
 // --- install --------------------------------------------------------------------
 
-async function commandInstall({ root, env, log, error }, positional, options) {
+async function commandInstall({ root, env, log, error, timeoutMs }, positional, options) {
   const target = targetNamed(positional[0], root)
   if (!target.install) {
     log(`target ${target.name} declares no install`)
@@ -104,7 +106,7 @@ async function commandInstall({ root, env, log, error }, positional, options) {
   }
   const manifest = options.task ? taskManifest({ root, target, id: options.task }) : { task: 'check-commit', base: target.checkCommit }
   const snapshot = await ensureSnapshot({ root, target, manifest, env })
-  const result = installDeps({ root, target, snapshotDir: snapshot.dir, online: options.online, env })
+  const result = installDeps({ root, target, snapshotDir: snapshot.dir, online: options.online, env, timeoutMs })
   if (result.status === 'failed') {
     error(result.message)
     return 1
@@ -118,21 +120,20 @@ async function commandInstall({ root, env, log, error }, positional, options) {
 const runnerModule = target => import(`../lib/runners/${target.runner}.mjs`)
 
 /** Run the target's own tests on `treeDir/<projectDir>` through its adapter. */
-async function runTests({ target, treeDir, snapshotDir, depsDir, env }) {
+async function runTests({ target, treeDir, snapshotDir, depsDir, env, timeoutMs }) {
   const runner = await runnerModule(target)
-  const projectDir = join(treeDir, target.projectDir)
+  const projectDir = projectDirIn(treeDir, target)
   const prefix = target.projectDir === '.' ? '' : `${posix.normalize(target.projectDir)}/`
   const files = testFilesIn({ target, snapshotDir }).map(path => (prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path))
   if (files.length === 0) return { files, tests: [], output: 'the target lists no test file the snapshot holds', exitCode: null }
   const reportFile = join(treeDir, '.chrono-selftest-report.json')
-  const argv = runner.argv({ files, depsDir, reportFile })
-  const run = spawnSync(argv[0], argv.slice(1), { cwd: projectDir, env: gradingEnv({ parentEnv: env }), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
-  const output = `${argv.join(' ')}\nexit ${run.status ?? run.signal ?? run.error?.message}\n${tail(run.stdout)}\n${tail(run.stderr)}`
-  const parsed = runner.parse({ stdout: run.stdout ?? '', reportFile, files, projectDir })
-  return { files, tests: parsed.tests, output, exitCode: run.error ? null : run.status, runner, error: run.error?.message ?? null }
+  const run = shell(argvCommand(runner.argv({ files, depsDir, reportFile })), { cwd: projectDir, env: gradingEnv({ parentEnv: env }), timeoutMs })
+  const output = `${run.command}\nexit ${run.exitCode ?? run.error}\n${tail(run.stdout)}\n${tail(run.stderr)}`
+  const parsed = runner.parse({ stdout: run.stdout, reportFile, files, projectDir })
+  return { files, tests: parsed.tests, output, exitCode: run.exitCode, runner, error: run.error }
 }
 
-async function commandSelftest({ root, env, log, error }, positional) {
+async function commandSelftest({ root, env, log, error, timeoutMs }, positional) {
   const target = targetNamed(positional[0], root)
   const started = Date.now()
   const grading = gradingEnv({ parentEnv: env })
@@ -203,11 +204,16 @@ async function commandSelftest({ root, env, log, error }, positional) {
     } catch (failure) {
       return unobserved(failure.message)
     }
-    const result = await runTests({ target, treeDir: tree, snapshotDir: snapshot.dir, depsDir, env })
+    const result = await runTests({ target, treeDir: tree, snapshotDir: snapshot.dir, depsDir, env, timeoutMs })
     record.runner.version = result.runner ? (target.runner === 'node-test' ? record.node : result.runner.version({ depsDir })) : null
     const failing = result.tests.filter(test => !test.passed).map(test => test.name)
     record.counts = { total: result.tests.length, passed: result.tests.length - failing.length, failed: failing.length }
     record.failing = failing
+    if (result.error) {
+      record.status = 'fail'
+      record.reason = `the test command did not complete: ${result.error}`
+      return finish(1)
+    }
     if (result.tests.length === 0) {
       record.status = 'fail'
       record.reason = `no test ran; ${result.output.split('\n').slice(0, 3).join(' | ')}`
@@ -229,7 +235,7 @@ async function commandSelftest({ root, env, log, error }, positional) {
 
 // --- entry ----------------------------------------------------------------------
 
-export async function main(argv, { env = process.env, root = resolve(process.env.CHRONOMETER_ROOT ?? ROOT), log = console.log, error = console.error } = {}) {
+export async function main(argv, { env = process.env, root = resolve(process.env.CHRONOMETER_ROOT ?? ROOT), log = console.log, error = console.error, timeoutMs = SHELL_TIMEOUT_MS } = {}) {
   let parsed
   try {
     parsed = parseArgs(argv)
@@ -239,7 +245,7 @@ export async function main(argv, { env = process.env, root = resolve(process.env
     return 2
   }
   const [command, ...rest] = parsed.positional
-  const io = { root, env, log, error }
+  const io = { root, env, log, error, timeoutMs }
   try {
     if (command === 'list' && rest.length === 0) return commandList(io)
     if (command === 'install' && rest.length === 1) return await commandInstall(io, rest, parsed.options)

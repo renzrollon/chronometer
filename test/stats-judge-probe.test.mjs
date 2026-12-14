@@ -56,6 +56,7 @@
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -882,6 +883,38 @@ describe('judge: runs of another target', () => {
     assert.deepEqual(notJudged, [{ id: 'K1', target: 'griddle', reason: 'target griddle is not supported by the judge yet' }]);
     assert.ok(!excluded.some((e) => e.id === 'K1'));
     assert.ok(prompts.length > 0 && prompts.every((p) => !p.includes('K1')), 'no prompt carries the other target run');
+  });
+
+  it('counts only the kettle runs in a dry run, and names the runs it leaves out', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chrono-judge-dry-'));
+    try {
+      const write = (name, text) => {
+        fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+        fs.writeFileSync(path.join(dir, name), text);
+        return path.join(dir, name);
+      };
+      // K1 has no manifest under tasks/, so its target is unknown: not kettle, like a griddle task's.
+      const rows = ['T1', 'K1'].flatMap((task) =>
+        ['vibe', 'plan-mode'].map((arm) => {
+          const runDir = path.dirname(write(`runs/${task}/${arm}/1/diff.patch`, mk(`${task}-${arm}`, undefined, arm).diff));
+          return { phase: 'dry', runId: `${task}-${arm}-1`, task, arm, rep: 1, status: 'ok', runDir, modelUsage: { 'claude-opus-5-5': {} } };
+        })
+      );
+      write('snapshot/CLAUDE.md', '# App\n\n## Conventions\n\n- small modules\n');
+      const args = [
+        write('dry.json', JSON.stringify({ id: 'dry' })), '--dry-run',
+        '--ledger', write('runs.jsonl', rows.map((row) => JSON.stringify(row)).join('\n') + '\n'),
+        '--snapshot', path.join(dir, 'snapshot'),
+      ];
+      const run = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'judge.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined } });
+      assert.equal(run.status, 0, run.stderr);
+      assert.match(run.stdout, /^dry run: 1 pairs, \{"pair":10,"absolute":2\} calls, 0 runs set aside; nothing was sent; not judged: /);
+      assert.match(run.stdout, /K1-vibe-1 \(target \(unknown\) is not supported/);
+      assert.match(run.stdout, /K1-plan-mode-1 \(/);
+      assert.doesNotMatch(run.stdout, /T1-/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('reads the target of a run from its task manifest', () => {

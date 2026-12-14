@@ -597,6 +597,32 @@ test('without a taskList a file with unfinished tasks still passes and records n
   })
 })
 
+test('a file the run started with is neither evidence nor a task list', () => {
+  const BASE_DONE = 'openspec/changes/archive/2026-01-01-old/tasks.md'
+  const BASE_OPEN = 'openspec/changes/add-old/tasks.md'
+  const GLOB = 'openspec/changes/**/tasks.md'
+  const baseTree = new Set([BASE_DONE, BASE_OPEN])
+  withList({ [BASE_DONE]: boxes(3), [BASE_OPEN]: boxes(1, ['- [ ] 2.1 open']) }, dirs => {
+    for (const taskList of [GLOB, undefined]) {
+      const c = workflowComplete({ evidence: [GLOB], taskList, ...dirs, baseTree })
+      assert.equal(c.status, 'fail', 'the arm added no change')
+      assert.deepEqual(c.unmatched, [GLOB])
+    }
+    put(dirs.workDir, 'openspec/changes/add-new/tasks.md', boxes(2))
+    const added = workflowComplete({ evidence: [GLOB], taskList: GLOB, ...dirs, baseTree: [...baseTree] })
+    assert.equal(added.status, 'pass', 'an open task of the target repository is not the arm\'s')
+    assert.deepEqual(added.tasks, { checked: 2, total: 2 })
+  })
+})
+
+test('a config directory path is evidence even when the base tree holds the same name', () => {
+  withTempDirs(({ workDir, cfgDir }) => {
+    put(cfgDir, 'plans/a.md')
+    const c = workflowComplete({ evidence: ['{cfg}/plans/*.md'], workDir, cfgDir, baseTree: new Set(['plans/a.md']) })
+    assert.equal(c.status, 'pass')
+  })
+})
+
 // --- continuation: the question detector ------------------------------------
 
 test('the last paragraph is the text after the final blank line, trailing whitespace removed', () => {

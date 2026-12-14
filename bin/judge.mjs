@@ -269,6 +269,20 @@ const orderCache = (existing, pair, dimension, order, judgeModel) => {
 }
 
 /**
+ * The runs the judge takes, and the rest with the reason. The rubric and briefs are kettle's, so a
+ * run whose target is another one is listed, not judged; a dry run leaves out the same runs.
+ */
+export function splitByTarget(allRuns) {
+  const runs = allRuns.filter(run => run.target === undefined || run.target === JUDGED_TARGET)
+  const notJudged = allRuns
+    .filter(run => !runs.includes(run))
+    .map(run => ({ id: run.id, target: run.target, reason: notJudgedReason(run.target) }))
+  return { runs, notJudged }
+}
+
+const notJudgedText = notJudged => (notJudged.length ? `; not judged: ${notJudged.map(e => `${e.id} (${e.reason})`).join(', ')}` : '')
+
+/**
  * Judge a set of runs. `runs` are loadRun results; `call({prompt, nonce})` makes the model call
  * and returns `{stdout, stderr, exitCode, timedOut, error}`. `existing` maps a run id to its stored
  * judge.json, so a call already answered is not paid for again unless `force`.
@@ -291,11 +305,7 @@ export async function judgeBatch({
   newNonce,
   onProgress = () => {}
 }) {
-  // A run whose target is not kettle is listed, not judged: the rubric and briefs are kettle's.
-  const runs = allRuns.filter(run => run.target === undefined || run.target === JUDGED_TARGET)
-  const notJudged = allRuns
-    .filter(run => !runs.includes(run))
-    .map(run => ({ id: run.id, target: run.target, reason: notJudgedReason(run.target) }))
+  const { runs, notJudged } = splitByTarget(allRuns)
   const batch = prepareJudgeBatch({ runs, dimensions, conventions, briefs, judgeModel, friction, seed, extraTerms, ...(newNonce ? { newNonce } : {}) })
   const byId = new Map(runs.map(run => [run.id, run]))
   const files = new Map()
@@ -546,9 +556,10 @@ export async function main(argv, env = process.env) {
   }
 
   if (options.dryRun) {
-    const batch = prepareJudgeBatch({ runs, conventions, briefs, judgeModel, friction: options.friction, seed: options.seed ?? null, extraTerms })
+    const { runs: judged, notJudged } = splitByTarget(runs)
+    const batch = prepareJudgeBatch({ runs: judged, conventions, briefs, judgeModel, friction: options.friction, seed: options.seed ?? null, extraTerms })
     const kinds = batch.prompts.reduce((acc, p) => ({ ...acc, [p.kind]: (acc[p.kind] ?? 0) + 1 }), {})
-    console.log(`dry run: ${batch.pairs.length} pairs, ${JSON.stringify(kinds)} calls, ${batch.excluded.length} runs set aside; nothing was sent`)
+    console.log(`dry run: ${batch.pairs.length} pairs, ${JSON.stringify(kinds)} calls, ${batch.excluded.length} runs set aside; nothing was sent${notJudgedText(notJudged)}`)
     return 0
   }
   const claude = assertClaudeCli({ pathEnv: env.PATH, pin: phase.cli, env: { HOME: env.HOME ?? '' } })
@@ -597,7 +608,7 @@ export async function main(argv, env = process.env) {
   console.log(
     `judged ${summary.judgedRuns} runs with ${judgeModel}: ${totals.calls} calls, ${totals.reused} reused, judge cost $${cost.usd.toFixed(4)}` +
       (cost.unobservedCalls ? ` (${cost.unobservedCalls} calls had no envelope cost)` : '') +
-      (notJudged.length ? `; not judged: ${notJudged.map(e => `${e.id} (${e.reason})`).join(', ')}` : '') +
+      notJudgedText(notJudged) +
       (summary.excluded.length ? `; set aside: ${summary.excluded.map(e => `${e.id} (${e.reason})`).join(', ')}` : '')
   )
   return 0

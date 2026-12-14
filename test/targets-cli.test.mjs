@@ -54,6 +54,9 @@ import { existsSync } from 'node:fs'
 test('dependencies are placed', () => assert.ok(existsSync('node_modules/mode.txt')))
 test('second fixture test', () => assert.equal(1 + 1, 2))
 `
+const HANGING = `import { test } from 'node:test'
+test('this one never ends', () => new Promise(() => setInterval(() => {}, 1000)))
+`
 const FAILING = `import { test } from 'node:test'
 import assert from 'node:assert/strict'
 test('this one fails', () => assert.equal(1, 2))
@@ -92,13 +95,15 @@ function fixture({ install = true, lock = '{}', test: testSource = PASSING, chec
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, FIXTURE_REPO: checkout ? repo : join(repo, 'missing') }
   const out = []
   const err = []
-  const run = (...argv) => main(argv, { env, root, log: line => out.push(line), error: line => err.push(line) })
+  const io = { env, root, log: line => out.push(line), error: line => err.push(line) }
+  const run = (...argv) => main(argv, io)
+  const runWithin = (timeoutMs, ...argv) => main(argv, { ...io, timeoutMs })
   const selftest = () => JSON.parse(readFileSync(join(root, '.cache', 'fixture', 'selftest.json'), 'utf8'))
   const entries = () => {
     const dir = join(root, '.cache', 'fixture', 'deps')
     return existsSync(dir) ? readdirSync(dir).filter(name => !name.startsWith('.')) : []
   }
-  return { repo, root, env, commit, run, out, err, selftest, entries, text: () => [...out, ...err].join('\n') }
+  return { repo, root, env, commit, run, runWithin, out, err, selftest, entries, text: () => [...out, ...err].join('\n') }
 }
 
 describe('targets list', () => {
@@ -200,6 +205,17 @@ describe('targets selftest', () => {
     assert.deepEqual(record.failing, ['this one fails'])
     assert.deepEqual(record.counts, { total: 2, passed: 1, failed: 1 })
     assert.match(f.err.join('\n'), /failing: this one fails/)
+  })
+
+  test('a runner that never exits is killed at the limit, recorded as a failure, and leaves no scratch tree', async () => {
+    const f = fixture({ install: false, test: HANGING })
+    const before = readdirSync(tmpdir()).filter(name => name.startsWith('chrono-oracle-'))
+    assert.equal(await f.runWithin(2000, 'selftest', 'fixture'), 1)
+    const record = f.selftest()
+    assert.equal(record.status, 'fail')
+    assert.match(record.reason, /^the test command did not complete: timed out after 2000 ms/)
+    const after = readdirSync(tmpdir()).filter(name => name.startsWith('chrono-oracle-'))
+    assert.deepEqual(after.filter(name => !before.includes(name)), [])
   })
 
   test('a missing checkout is unobserved with the reason, and exits non-zero', async () => {

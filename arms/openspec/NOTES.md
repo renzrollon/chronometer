@@ -15,7 +15,7 @@ OpenSpec's own skills at the pinned CLI version, with no plugin. The arm has the
 
 ## What `workflow-complete` means here
 
-The workflow is complete when the change was implemented, not when it was planned. The arm names `openspec/changes/**/tasks.md` twice, as workflow evidence and as its task list: propose writes the file and apply ticks its boxes. The criterion passes only when every task in it is checked. `**` also matches a change that the model archived unasked. The kettle snapshots hold no `openspec/changes/`, so nothing matches by itself.
+The workflow is complete when the change was implemented, not when it was planned. The arm names `openspec/changes/**/tasks.md` twice, as workflow evidence and as its task list: propose writes the file and apply ticks its boxes. The criterion passes only when every task in it is checked. `**` also matches a change that the model archived unasked. The kettle snapshots hold no `openspec/changes/`, so nothing matches by itself, and on any target a file the scaffold commit already holds is not counted.
 
 ## Observed on 2026-12-14 at OpenSpec 2.3.0
 

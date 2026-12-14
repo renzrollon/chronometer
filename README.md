@@ -44,6 +44,7 @@ The harness itself has no dependencies. There is no `npm install` step.
 | `CLAUDE_CODE_OAUTH_TOKEN` | The authentication token. The variable's name is the phase's `authVar`. The driver refuses a phase when it is unset or empty. Only this variable reaches a run: `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, model overrides and every other parent variable are dropped. |
 | `CHRONOMETER_DISPOSABLE_RUNNER` | Must be `1` to run any phase, and to grade hidden fail-to-pass, pass-to-pass, own-suite and `knip`, because those execute run code. |
 | `KETTLE_REPO` | The local kettle checkout. Default: `~/IdeaProjects/kettle`. It must hold `demo-baseline` (`18a56de`) and `4a65c70`. Kettle source is read from it into `.cache/` and is never committed here. |
+| `GRIDDLE_REPO` | The local checkout of griddle, the codename of a private repository. Default: `~/IdeaProjects/griddle`. It is needed by `bin/targets.mjs` and by a griddle task, and none is shipped. Like `KETTLE_REPO`, set it per session, never in the runner's login profile. |
 | `CHRONOMETER_ROOT` | The harness root holding `arms/`, `tasks/`, `phases/`, `probes/`, `.cache/`, `runs/` and `results/`. Default: this repository. The tests point it at a throwaway root. |
 | `CHRONOMETER_WORK_ROOT` | Where `bin/grade.mjs` builds its checkouts when no phase names a work root. Default: `chronometer-grade` under the system temporary directory. |
 
@@ -171,7 +172,7 @@ Every run that finishes ends with exactly one status and gets exactly one row in
 | `harness_failure` | `spawn`, `setup`, `subtype`, `pin`, `fired`, `permission` |
 | `contaminated` | `leakage` |
 
-`workflow-complete` and `autonomy` are criteria, not statuses. A run that skipped its workflow, or tried to push, keeps its status. The report shows how often each happened. For an arm with a task list, `workflow-complete` needs every task in it checked.
+`workflow-complete` and `autonomy` are criteria, not statuses. A run that skipped its workflow, or tried to push, keeps its status. The report shows how often each happened. For an arm with a task list, `workflow-complete` needs every task in it checked. A file the run started with counts for neither.
 
 ### Resume and interruption
 
@@ -211,7 +212,7 @@ The ceiling only decides how many runs start, so you may raise it to finish a pa
   - static deltas keyed by tool version;
   - task-level sign-flip tests against `vibe`, with Holm-adjusted p-values and the seed printed.
 
-  The same ledger and seed always give a byte-identical report. A partial phase is labelled `partial`, `phase-0` is labelled `smoke`, and both are kept out of trends.
+  The same ledger and seed always give a byte-identical report. A partial phase is labelled `partial`, `phase-0` and a phase file that sets `"smoke": true` are labelled `smoke`, and all of them are kept out of trends.
 
 ## Pre-registration and the recipe freeze
 

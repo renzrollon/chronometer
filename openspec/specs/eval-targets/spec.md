@@ -108,7 +108,7 @@ For a task that names a starting commit, the harness SHALL build its snapshot fr
 - **THEN** `git cat-file -e` on the task's source commit fails inside it
 
 ### Requirement: Dependency cache built by one command
-For a target that declares an install, `node bin/targets.mjs install <target>` SHALL run the declared install command in a directory holding only the declared input files, taken from the snapshot of the check commit or, with `--task <id>`, of that task. It SHALL store the result under `.cache/<name>/deps/<key>/`, where the key combines the hash of those input files with the platform, CPU and Node major version. No other harness command SHALL install dependencies.
+For a target that declares an install, `node bin/targets.mjs install <target>` SHALL run the declared install command in a directory holding only the declared input files, taken from the snapshot of the check commit or, with `--task <id>`, of that task. An installer still running after ten minutes SHALL be killed, which is a failed install. It SHALL store the result under `.cache/<name>/deps/<key>/`, where the key combines the hash of those input files with the platform, CPU and Node major version. No other harness command SHALL install dependencies.
 
 #### Scenario: The same lockfile is installed once
 - **WHEN** the install command runs twice for snapshots whose install input files are identical
@@ -117,6 +117,10 @@ For a target that declares an install, `node bin/targets.mjs install <target>` S
 #### Scenario: A failed install leaves no entry
 - **WHEN** the declared install command exits non-zero
 - **THEN** the command exits non-zero, prints the tail of the install output, and no entry exists for that key
+
+#### Scenario: An installer that never exits is a failed install
+- **WHEN** the declared install command is still running at the limit
+- **THEN** it is killed, the command exits non-zero and names the limit, and neither an entry nor a partial directory is left
 
 #### Scenario: A target with no install has nothing to install
 - **WHEN** `node bin/targets.mjs install kettle` runs
@@ -138,11 +142,15 @@ Unless `--online` is given, the install command SHALL run the installer with the
 - **THEN** the installer's environment does not hold the offline setting
 
 ### Requirement: Dependency copies are independent
-Every tree that runs a target's code SHALL get its own copy of the cache entry at the declared dependency directory. A copy SHALL NOT be a link into the cache or into another copy, so that a write to one copy changes neither the cache nor any other copy. When the entry is missing, the tree SHALL NOT be used and the missing entry SHALL be reported with the command that installs it.
+Every tree that runs a target's code SHALL get its own copy of the cache entry at the declared dependency directory. A copy SHALL NOT be a link into the cache or into another copy, so that a write to one copy changes neither the cache nor any other copy. A copy SHALL NOT be placed, and no test SHALL run, through a link that leads out of the tree or nowhere: the graders that needed it record `unobserved` with the link named. When the entry is missing, the tree SHALL NOT be used and the missing entry SHALL be reported with the command that installs it.
 
 #### Scenario: A write stays in its own copy
 - **WHEN** a test in one checkout writes a file inside its dependency directory
 - **THEN** the cache entry and every other checkout's dependency directory are unchanged
+
+#### Scenario: A project directory linked out of the checkout is refused
+- **WHEN** a run's last commit holds the target's project directory as a link to a directory outside the checkout
+- **THEN** nothing at the other end of the link is deleted, replaced or run, and the graders that run tests are `unobserved` with the link named
 
 #### Scenario: A missing entry is reported, not installed
 - **WHEN** a tree of a task needs a dependency copy and no cache entry exists for its key
@@ -194,7 +202,7 @@ The driver SHALL refuse to start a phase, before any model call, when for any li
 - **THEN** the readiness check passes, as it did before targets were declared
 
 ### Requirement: Target self-test
-`node bin/targets.mjs selftest <target>` SHALL snapshot the target's declared check commit, add a dependency copy, and run every runnable baseline test through the target's runner. It SHALL record the commit, dependency key, Node version, runner version, passed and total counts, failing names and duration in `.cache/<name>/selftest.json`. It SHALL exit non-zero unless at least one test ran and all passed. When it cannot run, it SHALL record `unobserved` with the reason.
+`node bin/targets.mjs selftest <target>` SHALL snapshot the target's declared check commit, add a dependency copy, and run every runnable baseline test through the target's runner. It SHALL record the commit, dependency key, Node version, runner version, passed and total counts, failing names and duration in `.cache/<name>/selftest.json`. A runner still going after ten minutes SHALL be killed and recorded as a failure with that reason. It SHALL exit non-zero unless at least one test ran and all passed. When it cannot run, it SHALL record `unobserved` with the reason.
 
 #### Scenario: A green suite is recorded
 - **WHEN** the self-test runs and every baseline test passes
@@ -232,3 +240,7 @@ The judge SHALL judge kettle runs only until it is made target-aware. Given a ru
 #### Scenario: A run on another target is left unjudged
 - **WHEN** `bin/judge.mjs` is given a phase that holds a kettle run and a run of a task on another target
 - **THEN** the kettle run is judged as before, and the other run is listed as not judged with a reason naming its target
+
+#### Scenario: A dry run counts what the judge would send
+- **WHEN** `bin/judge.mjs --dry-run` is given that phase
+- **THEN** its pair and call totals cover the kettle run alone, and it names the other run as not judged

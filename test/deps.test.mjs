@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -193,6 +193,18 @@ describe('installDeps', () => {
   })
 })
 
+describe('installDeps: an installer that never exits', () => {
+  test('is killed at the limit, fails with the reason, and leaves no entry and no partial directory', () => {
+    const { root, target } = fixture()
+    const hung = { ...target, install: { ...target.install, argv: [process.execPath, '-e', "console.log('resolving...'); setInterval(() => {}, 1000)"] } }
+    const result = installDeps({ root, target: hung, snapshotDir: snapshot(root, 'a'), env, timeoutMs: 1500 })
+    assert.equal(result.status, 'failed')
+    assert.match(result.message, /timed out after 1500 ms and was killed \(SIGKILL\)/)
+    assert.doesNotMatch(result.message, /could not start/)
+    assert.deepEqual(readdirSync(dirname(result.dir)), [])
+  })
+})
+
 describe('placeDeps', () => {
   function installed() {
     const { root, target } = fixture()
@@ -259,6 +271,40 @@ describe('placeDeps', () => {
     write(join(dir, 'app'), 'a file where the directory should go\n')
     assert.throws(() => placeDeps({ root, target, snapshotDir: snap, treeDir: dir, env }))
     assert.equal(readFileSync(join(dir, 'app'), 'utf8'), 'a file where the directory should go\n')
+  })
+
+  test('a link out of the tree on the way to the destination is refused, and what it points at is untouched', () => {
+    const { root, target, snap } = installed()
+    const dir = temp('linked')
+    const outside = temp('outside')
+    write(join(outside, 'node_modules/keep.txt'), 'not the harness\'s\n')
+    symlinkSync(outside, join(dir, 'app'))
+    assert.throws(() => placeDeps({ root, target, snapshotDir: snap, treeDir: dir, env }), /app is a link to .*outside/)
+    assert.deepEqual(readdirSync(outside), ['node_modules'])
+    assert.deepEqual(readdirSync(join(outside, 'node_modules')), ['keep.txt'])
+  })
+
+  test('a link that leads nowhere is refused', () => {
+    const { root, target, snap } = installed()
+    const dir = temp('dangling')
+    const missing = join(temp('outside'), 'missing')
+    symlinkSync(missing, join(dir, 'app'))
+    assert.throws(() => placeDeps({ root, target, snapshotDir: snap, treeDir: dir, env }), /app is a link that does not resolve/)
+    assert.equal(existsSync(missing), false)
+  })
+
+  test('a link that stays in the tree is followed, and a destination that is itself a link is replaced, not followed', () => {
+    const { root, target, snap } = installed()
+    const dir = temp('inside')
+    const outside = temp('outside')
+    write(join(outside, 'keep.txt'), 'kept\n')
+    mkdirSync(join(dir, 'packages/app'), { recursive: true })
+    symlinkSync('packages/app', join(dir, 'app'))
+    symlinkSync(outside, join(dir, 'packages/app/node_modules'))
+    placeDeps({ root, target, snapshotDir: snap, treeDir: dir, env })
+    assert.ok(existsSync(join(dir, 'packages/app/node_modules/dep/index.js')))
+    assert.equal(lstatSync(join(dir, 'packages/app/node_modules')).isSymbolicLink(), false)
+    assert.deepEqual(readdirSync(outside), ['keep.txt'])
   })
 
   test('a target with no install is a no-op', () => {

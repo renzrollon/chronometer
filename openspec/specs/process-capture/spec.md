@@ -97,6 +97,8 @@ Before cleanup, the driver SHALL check each glob in the arm's declared workflow 
 - `unobserved`, with the reason, when no failure is known and a task list file cannot be read;
 - `n/a` for an arm that declares no evidence.
 
+A work tree path that the scaffold commit already holds SHALL count neither as evidence nor as a task list, because the target's repository or the arm's setup wrote it before the arm's first step.
+
 A task is a Markdown list item, under any list marker and at any indentation, that starts with a checkbox holding at most one marker. Only `x` or `X` SHALL count as checked; an empty box and every other marker SHALL count as unfinished. A link bullet is not a task. These are the rules by which OpenSpec 2.3.0 counts its own tasks. A task list glob that matches no file, or a matching file with no task, SHALL fail.
 
 The criterion SHALL NOT change the run's status. A run that skipped its workflow is still scored on what it produced, and the report shows how often that happened.
@@ -104,6 +106,11 @@ The criterion SHALL NOT change the run's status. A run that skipped its workflow
 #### Scenario: A shortcut run is visible
 - **WHEN** a spec-kit run passes every hidden test and no file matches `specs/*/tasks.md`
 - **THEN** `workflow-complete` is `fail` and names that glob, and the run stays `ok`
+
+#### Scenario: A change the run started with is not the arm's
+- **WHEN** the snapshot holds a fully checked `openspec/changes/archive/2026-01-01-old/tasks.md` and the arm adds no change
+- **THEN** `workflow-complete` is `fail` and names the glob
+- **AND** when the snapshot's file holds an open task and the arm adds a change with every task checked, `workflow-complete` is `pass` and counts the added change's tasks alone
 
 #### Scenario: An unfinished task list is visible
 - **WHEN** an arm's task list file holds 5 checked and 2 unchecked tasks at the end of the run

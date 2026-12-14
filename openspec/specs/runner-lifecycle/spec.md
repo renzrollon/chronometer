@@ -163,7 +163,7 @@ With `--network`, the doctor SHALL check that it can reach over HTTPS the Anthro
 - **THEN** no network request is made and every egress row is `unobserved`
 
 ### Requirement: Harness leftovers are listed before anything is removed
-`node bin/clean.mjs` SHALL list the harness's leftover scratch: the entries matching the harness's own name patterns directly under each work root in scope (`work-*`, `work-*.arm`, `chrono-materialized-*`, `chrono-oracle-*`, `doctor-*`) and under the system temporary directory (`chrono-cfg-*`, `chrono-judge-*`, `chrono-oracle-*`, `chrono-jscpd-*`, `chronometer-grade`, `chronometer-probes`). With `--state` it SHALL also list `.cache/`, `runs/`, `results/` and the probe outputs under the harness root. Without `--yes` it SHALL list each entry with its size, counting a file with several hard links once, and SHALL delete nothing. With `--yes` it SHALL list the entries without measuring them, saying the size was not measured.
+`node bin/clean.mjs` SHALL list the harness's leftover scratch: the entries matching the harness's own name patterns directly under each work root in scope (`work-*`, `work-*.arm`, `chrono-materialized-*`, `chrono-oracle-*`, `doctor-*`) and under the system temporary directory (`chrono-cfg-*`, `chrono-judge-*`, `chrono-oracle-*`, `chrono-report-*`, `chrono-jscpd-*`, `chronometer-grade`, `chronometer-probes`). With `--state` it SHALL also list `.cache/`, `runs/`, `results/` and the probe outputs under the harness root. Without `--yes` it SHALL list each entry with its size, counting a file with several hard links once, and SHALL delete nothing. With `--yes` it SHALL list the entries without measuring them, saying the size was not measured.
 
 #### Scenario: A dry run deletes nothing
 - **WHEN** `node bin/clean.mjs --state` runs without `--yes`
@@ -226,11 +226,15 @@ With `--state`, the cleanup SHALL check that the harness root is a chronometer c
 - **THEN** it exits 2 and `$HOME/.cache` is untouched
 
 ### Requirement: Cleanup refuses while the harness is running
-Before deleting, the cleanup SHALL look for a running harness command (`bin/run.mjs`, `bin/grade.mjs`, `bin/judge.mjs`, `bin/probe.mjs`, `bin/tasks.mjs`, `bin/doctor.mjs` or `targets/kettle/snapshot.mjs`) owned by the current user, reading each process's whole command line however long it is. When it finds one, or cannot list processes, it SHALL delete nothing, name the command or the reason, and exit 1. A dry run SHALL still list paths.
+Before deleting, the cleanup SHALL look for a running harness command (`bin/run.mjs`, `bin/grade.mjs`, `bin/judge.mjs`, `bin/probe.mjs`, `bin/tasks.mjs`, `bin/doctor.mjs`, `bin/targets.mjs` or `targets/kettle/snapshot.mjs`) owned by the current user, reading each process's whole command line however long it is. When it finds one, or cannot list processes, it SHALL delete nothing, name the command or the reason, and exit 1. A dry run SHALL still list paths.
 
 #### Scenario: A live phase blocks deletion
 - **WHEN** `node bin/run.mjs phases/plan-mode-smoke.json` is running and `node bin/clean.mjs --yes` starts
 - **THEN** the cleanup deletes nothing, names the running command and exits 1
+
+#### Scenario: A live install or self-test blocks deletion
+- **WHEN** `node bin/targets.mjs selftest griddle` or `node bin/targets.mjs install griddle` is running and `node bin/clean.mjs --state --yes` starts
+- **THEN** the cleanup deletes nothing, names `bin/targets.mjs` and exits 1
 
 ### Requirement: Dependency cache row
 For each declared target that declares an install, the doctor SHALL print a row, `deps.<name>`. It passes only when a dependency cache entry exists for every in-scope task's snapshot. A failing row SHALL name the missing keys and the command that installs each. The row SHALL be `n/a` when no task in scope uses the target. A target that declares no install has no such row.

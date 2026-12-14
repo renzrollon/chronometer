@@ -48,12 +48,12 @@ import { normalizePhase, phasePathOf, runProtectedRoots } from './run.mjs'
 const USAGE = 'usage: node bin/clean.mjs [--state] [--yes] [phase id | phase.json]'
 
 /** Harness commands whose presence means a run is live, or that write what the cleanup removes. */
-export const GUARDED_COMMANDS = Object.freeze(['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs', 'bin/doctor.mjs', 'targets/kettle/snapshot.mjs'])
+export const GUARDED_COMMANDS = Object.freeze(['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs', 'bin/doctor.mjs', 'bin/targets.mjs', 'targets/kettle/snapshot.mjs'])
 
 /** Patterns under each phase's work root. `*` matches any run of characters within one name. */
 export const WORK_ROOT_PATTERNS = Object.freeze(['work-*', 'work-*.arm', 'chrono-materialized-*', 'chrono-oracle-*', 'doctor-*'])
 /** Patterns under the system temporary directory. */
-export const TMP_PATTERNS = Object.freeze(['chrono-cfg-*', 'chrono-judge-*', 'chrono-oracle-*', 'chrono-jscpd-*', 'chronometer-grade', 'chronometer-probes'])
+export const TMP_PATTERNS = Object.freeze(['chrono-cfg-*', 'chrono-judge-*', 'chrono-oracle-*', 'chrono-report-*', 'chrono-jscpd-*', 'chronometer-grade', 'chronometer-probes'])
 
 const globToRegExp = pattern => new RegExp(`^${pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`)
 

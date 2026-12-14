@@ -81,7 +81,7 @@ Install everything into the runner's own home folder. Create the account first, 
 | Node.js | 22.20.0 installed; the harness floor is `>=22.13` | the harness itself. eslint 10.12.0 needs 22.13. |
 | git | any recent release | snapshots, work repositories, bundles, rebuilds |
 | uv | 0.12.24 | spec-kit setup fails on any other version |
-| OpenSpec CLI | 2.3.0 | interlock setup fails on any other version (`@fission-ai/openspec`). OpenSpec 2.3.0 needs Node 22.20.0 or newer, the version this guide installs, and interlock setup refuses an older Node. |
+| OpenSpec CLI | 2.3.0 | the interlock and openspec setups (`arms/interlock/setup.sh`, `arms/openspec/setup.sh`) fail on any other version (`@fission-ai/openspec`). OpenSpec 2.3.0 needs Node 22.20.0 or newer, the version this guide installs, and both setups refuse an older Node, even one at the harness floor. |
 | jscpd | 5.4.0 | the duplication delta |
 | knip | 6.40.0 | the unused-exports delta |
 | eslint | 10.12.0 | the complexity delta |
@@ -201,6 +201,8 @@ Paste the token at the `Token:` prompt and press Enter. Closing the window loses
 
 If kettle is somewhere other than `~/IdeaProjects/kettle`, run `export KETTLE_REPO=<path>` in the window, per session only.
 
+You do not set `OPENSPEC_TELEMETRY`: the harness passes `OPENSPEC_TELEMETRY=0` to every child it starts, so OpenSpec sends no telemetry from any run, setup or install.
+
 ## 3. Check the runner
 
 The doctor makes no model call and spends nothing. Run it from the chronometer folder, with the token exported:
@@ -317,13 +319,13 @@ Under its header (status, seed, known confounds) `report.md` has these sections:
 - **Static deltas by tool version**: duplication, unused exports and complexity, never pooled across versions of one tool.
 - **Judged**: mean 0 to 10 score per dimension (language, architecture, qa, technical-lead, domain), merge verdicts, pairwise wins-ties-losses against `vibe`, and agreement with human labels.
 
-A smoke phase has a single *Runs* section in place of these.
+A smoke phase has a *Runs* section, one row per run, and *Static deltas by tool version*. It has none of the others.
 
 Labels you will see:
 - **`underpowered`**: with 5 tasks the smallest possible p-value is 2/2^5 = 0.0625, above 0.05, so read the difference as an effect size with its interval, not as significance. The label looks at the raw p only. The report then adjusts for every arm and metric it tests, so one arm against `vibe` needs at least 7 tasks to reach 0.05, and three arms need 8.
 - **`uncalibrated`**: a judged column without human labels, or below 0.8 agreement. Its scores print in *Judged* but stay out of the headline (labels go in `judge/calibration/labels.jsonl`; see `judge/calibration/README.md`).
 - **`partial`**: the ceiling stopped the phase; `results/<phase>.partial.json` says how many cells ran. It is kept out of trends.
-- **`smoke`**: `phase-0`. One run per cell, so no headline and no significance tests.
+- **`smoke`**: `phase-0`, or a phase file that sets `"smoke": true`, as `phases/openspec-smoke.json` does. One run per cell, so no headline and no significance tests, and it is kept out of trends. `phases/plan-mode-smoke.json` does not set it, so its report has the headline and every other section.
 
 ### Statuses
 
@@ -358,7 +360,7 @@ Each criterion has one of four values. `pass` and `fail` are verdicts. `unobserv
 | `changelog` | `CHANGELOG.md` gained an entry | it gained none | the diff could not be read | not used |
 | `commit-subjects` | every arm commit matches the conventional pattern | some do not | the grading base is not in `meta.json` | the arm made no commit |
 | `arm-committed` | the arm made at least one commit | it made none | the grading base is not in `meta.json` | not used |
-| `workflow-complete` | every evidence glob the arm declares matched, and every task in the arm's task list is checked | the unmatched globs are named, or the tasks left unchecked are counted | the task list cannot be read | the arm declares no evidence |
+| `workflow-complete` | every evidence glob the arm declares matched a file the run did not start with, and every task in the arm's task list is checked | the unmatched globs are named, or the tasks left unchecked are counted | the task list cannot be read | the arm declares no evidence |
 | `autonomy` | no remote, no extra worktree, no `git push` or `gh pr create` | the evidence is listed | `meta.json` listed no remotes or worktrees | not used |
 
 "Not used" means the grader never records that value. The reason behind every value is in that run's `grades.json` (`detail`).
@@ -434,7 +436,7 @@ On the same Mac, put the file in the shared folder instead (`mv ~/chronometer-re
 
 **What a phase leaves on the machine:**
 - under each phase's `workRoot` (`/tmp/chronometer-work`): `work-*`, `work-*.arm`, `chrono-materialized-*`, `chrono-oracle-*` and `doctor-*` folders;
-- under the system temporary directory: `chrono-cfg-*`, `chrono-judge-*`, `chrono-oracle-*`, `chrono-jscpd-*`, `chronometer-grade` and `chronometer-probes`;
+- under the system temporary directory: `chrono-cfg-*`, `chrono-judge-*`, `chrono-oracle-*`, `chrono-report-*`, `chrono-jscpd-*`, `chronometer-grade` and `chronometer-probes`;
 - the harness's own state: `.cache/` (each target's snapshots and dependencies), `runs/`, `results/`, `probes/*/` and `probes/builtin-skills.json`;
 - the tools and caches from section 2: `~/opt/node`, `~/.npm-global`, the uv binary and its cache, and `~/.claude`.
 
@@ -445,7 +447,7 @@ runner$ node bin/clean.mjs
 runner$ node bin/clean.mjs --yes
 ```
 
-That removes the scratch, and keeps `results/`, `runs/`, `.cache/` and the probe outputs. Give a phase (`node bin/clean.mjs plan-mode-smoke`) to list only that phase's work root plus the system temporary directory. It matches only the fixed names above directly under those folders, and never removes the work root itself, even when it is left empty. It unlinks a symlink without touching its target, and refuses a path inside a target's checkout or the harness. It refuses a work root that is a symlink or that belongs to another user, deletes nothing under it and exits 1. It skips, and lists as not yours, any entry another user owns; that alone does not change the exit code. A file with several hard links is counted once in the sizes. It refuses to delete anything while one of your `bin/run.mjs`, `bin/grade.mjs`, `bin/judge.mjs`, `bin/probe.mjs`, `bin/tasks.mjs`, `bin/doctor.mjs` or `targets/kettle/snapshot.mjs` processes is running. With `--yes` it does not measure sizes first.
+That removes the scratch, and keeps `results/`, `runs/`, `.cache/` and the probe outputs. Give a phase (`node bin/clean.mjs plan-mode-smoke`) to list only that phase's work root plus the system temporary directory. It matches only the fixed names above directly under those folders, and never removes the work root itself, even when it is left empty. It unlinks a symlink without touching its target, and refuses a path inside a target's checkout or the harness. It refuses a work root that is a symlink or that belongs to another user, deletes nothing under it and exits 1. It skips, and lists as not yours, any entry another user owns; that alone does not change the exit code. A file with several hard links is counted once in the sizes. It refuses to delete anything while one of your `bin/run.mjs`, `bin/grade.mjs`, `bin/judge.mjs`, `bin/probe.mjs`, `bin/tasks.mjs`, `bin/doctor.mjs`, `bin/targets.mjs` or `targets/kettle/snapshot.mjs` processes is running. With `--yes` it does not measure sizes first.
 
 Once the results are copied out, remove the state too. `--state` refuses (exit code 2) unless the harness root is a chronometer checkout (its `package.json` names `chronometer` and it holds `bin/clean.mjs`), so a wrong `CHRONOMETER_ROOT` cannot point it at your home folder:
 
@@ -523,7 +525,7 @@ This guide covers kettle only, because every shipped task uses it.
 The harness itself accepts other targets. Each one is declared in `targets/<name>/target.json`, and `README.md` describes the `bin/targets.mjs` commands that list, install and self-test them. Griddle, the codename of a private repository, is declared beside kettle, but it is not ready for a phase:
 
 - **No tasks.** No task or shipped phase uses griddle, so its doctor rows are `n/a` in every phase above.
-- **No passing self-test.** The one recorded run failed because a sandbox blocked the temporary files vitest writes. Run `node bin/targets.mjs selftest griddle` in a plain terminal before writing tasks for it. It makes no model call.
+- **No passing self-test.** The one recorded run failed because a sandbox blocked the temporary files vitest writes: the grading environment passes no `TMPDIR`, so they go to `/tmp`. Run `node bin/targets.mjs selftest griddle` in a plain terminal before writing tasks for it. It makes no model call.
 - **No judge.** `bin/judge.mjs` scores kettle runs only, and lists a run of any other target as not judged.
 
 The work repositories listed in `docs/task-requirements.md` §7 also wait on that file's §9 decision 1. That file is not published with this repository.

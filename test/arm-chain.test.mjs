@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 
 import { judgeCall, runArmChain } from '../lib/arm-chain.mjs'
 import { SHARED_ANSWER } from '../lib/gate.mjs'
@@ -71,8 +71,9 @@ const STAGE_OF = { '/openspec-explore': 'explore', '/openspec-propose': 'propose
 /**
  * Run the chain on a copy of the shipped arm. `plans[stage]` is the list of that stage's calls in order; the
  * last entry answers every later call. `mutate(arm)` edits the copy's arm.json before the chain reads it.
+ * `baseline` maps paths to the text of files the work tree holds before the arm runs.
  */
-async function chain({ plans = {}, mutate, vars, gateLimit = 3, permissionMode = 'bypassPermissions', onCall } = {}) {
+async function chain({ plans = {}, mutate, baseline = {}, vars, gateLimit = 3, permissionMode = 'bypassPermissions', onCall } = {}) {
   const armDir = join(tempDir(), 'openspec')
   cpSync(SHIPPED, armDir, { recursive: true })
   const arm = JSON.parse(readFileSync(join(armDir, 'arm.json'), 'utf8'))
@@ -84,6 +85,10 @@ async function chain({ plans = {}, mutate, vars, gateLimit = 3, permissionMode =
   mkdirSync(join(workDir, 'openspec', 'changes', 'archive'), { recursive: true })
   writeFileSync(join(workDir, 'openspec', 'changes', 'archive', '.gitkeep'), '')
   writeFileSync(join(workDir, 'README.md'), 'base\n')
+  for (const [path, text] of Object.entries(baseline)) {
+    mkdirSync(dirname(join(workDir, path)), { recursive: true })
+    writeFileSync(join(workDir, path), text)
+  }
   git(workDir, ['add', '-A'])
   git(workDir, ['commit', '--quiet', '--no-verify', '--no-gpg-sign', '-m', 'baseline'])
 
@@ -135,6 +140,13 @@ test('a chain that implements the change answers yes with the change and its tas
   assert.equal(out.tasksTotal, 7)
   assert.equal('unobserved' in out, false)
   assert.equal(calls.length, 3)
+})
+
+test("a change the target's repository already held is not counted with the arm's", async () => {
+  const { out } = await chain({ baseline: { 'openspec/changes/archive/2026-01-01-old/tasks.md': tasksText(1, 3) } })
+  assert.equal(out.pass, true, out.answer)
+  assert.equal(out.tasksChecked, 7)
+  assert.equal(out.tasksTotal, 7)
 })
 
 test('a chain that leaves tasks unchecked answers no and names 5/7', async () => {

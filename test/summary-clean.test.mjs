@@ -332,6 +332,7 @@ function cleanFixture() {
   put(join(dirs.tmp, 'chrono-cfg-1', 'settings.json'), '{}\n')
   put(join(dirs.tmp, 'chrono-judge-1', 'x'), 'j\n')
   put(join(dirs.tmp, 'chrono-oracle-2', 'x'), 'o\n')
+  put(join(dirs.tmp, 'chrono-report-1', 'report.json'), '{}\n')
   put(join(dirs.tmp, 'chrono-jscpd-1', 'report', 'jscpd-report.json'), '{}\n')
   put(join(dirs.tmp, 'chronometer-grade', 'g', 'x'), 'g\n')
   put(join(dirs.tmp, 'chronometer-probes', 'p'), 'p\n')
@@ -409,7 +410,7 @@ describe('bin/clean.mjs', () => {
     assert.match(result.out, /size not measured \(--yes\)/)
     assert.ok(!/\d (B|KiB|MiB)\s/.test(result.out), `--yes measured a size:\n${result.out}`)
     for (const gone of ['work-1', 'work-1.arm', 'work-abc', 'chrono-materialized-1', 'chrono-oracle-1', 'doctor-1']) assert.ok(!exists(join(dirs.workA, gone)), `${gone} survived`)
-    for (const gone of ['chrono-cfg-1', 'chrono-judge-1', 'chrono-oracle-2', 'chrono-jscpd-1', 'chronometer-grade', 'chronometer-probes']) assert.ok(!exists(join(dirs.tmp, gone)), `${gone} survived`)
+    for (const gone of ['chrono-cfg-1', 'chrono-judge-1', 'chrono-oracle-2', 'chrono-report-1', 'chrono-jscpd-1', 'chronometer-grade', 'chronometer-probes']) assert.ok(!exists(join(dirs.tmp, gone)), `${gone} survived`)
     assert.ok(exists(join(dirs.workA, 'my-notes', 'todo.txt')), 'my-notes in the work root was removed')
     assert.ok(exists(join(dirs.tmp, 'my-notes', 'todo.txt')), 'my-notes in TMPDIR was removed')
     for (const kept of ['results/runs.jsonl', 'runs/s1/T1/arm/1/judge.json', '.cache/kettle/T1/hidden/x.test.mjs', 'probes/phase-0/out.json', 'probes/builtin-skills.json', 'probes/README.md', 'phases/a.json']) {
@@ -472,7 +473,7 @@ describe('bin/clean.mjs', () => {
   })
 
   test('every guarded command blocks, and another user\'s process or an unrelated command does not', () => {
-    for (const command of ['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs', 'bin/doctor.mjs', 'targets/kettle/snapshot.mjs']) {
+    for (const command of ['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs', 'bin/doctor.mjs', 'bin/targets.mjs', 'targets/kettle/snapshot.mjs']) {
       const dirs = cleanFixture()
       const blocked = clean(dirs, ['--yes'], { listProcesses: () => [{ uid: ME, args: `node /opt/chronometer/${command} x` }] })
       assert.equal(blocked.code, 1, command)

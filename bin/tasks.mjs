@@ -175,7 +175,9 @@ export function runOracleSuite({ manifest, target, snapshotDir, materializedDir,
       mkdirSync(dirname(join(dir, file)), { recursive: true })
       cpSync(from, join(dir, file))
     }
+    let projectDir
     try {
+      projectDir = projectDirIn(dir, target)
       placeDeps({ root: repoRoot, target, snapshotDir, treeDir: dir, command: `node bin/targets.mjs install ${target.name} --task ${task}`, env: parentEnv })
     } catch (error) {
       return { passed: false, output: error.message }
@@ -184,7 +186,6 @@ export function runOracleSuite({ manifest, target, snapshotDir, materializedDir,
     const others = testFilesIn({ target, snapshotDir }).filter(file => !replaced.has(file))
     const files = [...hidden, ...others].map(file => relativeToProject(target, file))
     const adapter = adapterOf(target)
-    const projectDir = projectDirIn(dir, target)
     const reportFile = join(reportDir, 'report.json')
     const depsDir = target.install ? join(dir, target.install.dir) : null
     const command = argvCommand(adapter.argv({ files, depsDir, reportFile }))
