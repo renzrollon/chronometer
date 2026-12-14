@@ -52,7 +52,7 @@ Size: **S** is a one-file edit, **M** a few files with tests, **L** a new capabi
 | A2 | Neither chronometer nor kettle has a git remote | `git remote -v` prints nothing in both | for a second machine, move both as git bundles (§5), or publish them first | S |
 | A3 | No probe verdict exists | no `probes/` folder | run the probes on the runner; every phase refuses without `probes/builtin-skills.json` on the CLI pin | S |
 | A4 | Both finished OpenSpec changes are unarchived, so `openspec/specs/` is empty | `openspec list`: both complete; `openspec/specs/` holds 0 files | archive both before the next change, so its delta specs have main specs to modify | S |
-| A5 | The guide's kettle ref check fails on a good checkout | `git rev-parse --short` takes one revision: with two, git 2.54.0 prints `fatal: Needed a single revision`. The guide then tells the operator a ref was not pushed. `docs/operator-guide.md` §1 and `docs/workflow-test-plan.md` §2 row 14 | drop `--short` and expect the full ids, or point at the doctor's `target.kettle` row, which passes | S |
+| A5 | The guide's kettle ref check fails on a good checkout | `git rev-parse --short` takes one revision: with two, git 2.54.0 prints `fatal: Needed a single revision`. The guide then tells the operator a ref was not pushed. `docs/operator-guide.md` §1 and `docs/workflow-test-plan.md` §2 row 14 | **Fixed 2026-12-14**: both files now check one ref at a time in a loop | S |
 
 ### B. plan-mode + implement
 
@@ -164,7 +164,7 @@ This is `docs/operator-guide.md` as written, with bundles in place of a clone UR
    git clone /Users/Shared/kettle.bundle ~/IdeaProjects/kettle
    ```
 
-   Skip the guide's `rev-parse --short` check (gap A5). The doctor's `target.kettle` row in step 8 checks the same refs, and it passed on a bundle clone made this way today. The chronometer clone lands on the branch that was checked out when the bundle was made.
+   The guide's ref check works on this clone (gap A5 is fixed). The doctor's `target.kettle` row in step 8 checks the same refs, and it passed on a bundle clone made this way today. The chronometer clone lands on the branch that was checked out when the bundle was made.
 6. Install into the runner's home (guide §2): Node 22.20.0 from the tarball, the login profile, then
 
    ```sh

@@ -60,7 +60,7 @@ runner$ gh auth logout
 Check that the clone holds the refs the tasks are cut from:
 
 ```sh
-runner$ git -C ~/IdeaProjects/kettle rev-parse --short 'demo-baseline^{commit}' 4a65c70
+runner$ for r in 'demo-baseline^{commit}' '4a65c70^{commit}'; do git -C ~/IdeaProjects/kettle rev-parse --short "$r"; done
 ```
 
 Expected: `18a56de`, then `4a65c70`. `demo-baseline` is the baseline tag (`18a56de`) and `4a65c70` is the task source commit. Any other output means a ref was not pushed: ask the owner to rerun the push above.
