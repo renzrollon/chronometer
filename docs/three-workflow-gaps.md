@@ -305,7 +305,7 @@ The five changes, in the order they land:
 | # | Change | §6 items | Capabilities it changes | Builds on | State |
 |---|---|---|---|---|---|
 | 1 | `current-release-pins` | 2, 5, the pin table of 4, the Interlock side of 3 | arm-recipes, process-capture | nothing | specced: `openspec/changes/current-release-pins/` |
-| 2 | `add-openspec-arm` | 1, 3, the arm list of 4, 6, 7 | arm-recipes, run-isolation, outcome-grading, runner-lifecycle | 1 | specced: `openspec/changes/add-openspec-arm/` |
+| 2 | `add-openspec-arm` | 1, 3, the arm list of 4, 6, 7 | arm-recipes, run-isolation, outcome-grading, runner-lifecycle | 1 | built: `openspec/changes/archive/2026-12-15-add-openspec-arm/` |
 | 3 | `workflow-probes` | 8 | phase-zero-probes | 1, 2 | not written |
 | 4 | `pairwise-and-stage-report` | 10, 11, 12 | eval-report, results-summary, arm-recipes, process-capture, run-driver | 2 | not written |
 | 5 | `three-workflow-phases-and-guide` | 9, 13 | operator-guide, eval-report | 2, 3, 4 | not written |
