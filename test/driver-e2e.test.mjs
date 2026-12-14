@@ -571,7 +571,8 @@ describe('driver end to end', { timeout: 600_000 }, () => {
 
       const marker = join(env.home, 'forbidden-claude-called')
       const callsBefore = stubCalls(env).length
-      const regrade = node(env, GRADE, ['phase', PHASE], join(STUB_BIN, 'forbidden'))
+      // STUB_BIN stays on PATH: the regrade must find the same stub static tools the driver graded with.
+      const regrade = node(env, GRADE, ['phase', PHASE], `${join(STUB_BIN, 'forbidden')}:${STUB_BIN}`)
       assert.equal(regrade.status, 0, `bin/grade.mjs exited ${regrade.status}\n${regrade.stdout?.slice(-1000)}\n${regrade.stderr?.slice(-1000)}`)
 
       assert.ok(!existsSync(marker), 'regrading spawned claude')
