@@ -21,6 +21,11 @@
 //               phase with exit 75 and no row; a shell step whose transcript
 //               only names a limit is stalled as usual
 //   e2e-no-contract  a task without contract.md is refused at precondition 1
+//   e2e-opsx    arms shaped like arms/openspec (discovery, a resumed planning pair, a repeat
+//               taken from the shipped arm.json, a task list): the recipe's loop end to end, and
+//               the three ways it stops short
+//   e2e-gate-*  an arm that declares a readiness probe: the phase is refused until a passing
+//               verdict on the phase's CLI exists, and a phase without the arm is not gated
 //   e2e-kettle-tree  a kettle run's work tree before its scaffold: the snapshot and .git only
 //   fxt-*       a second harness root whose task belongs to a target of its own, with a project
 //               directory and a stub install: the dependency copy is in the work tree before the
@@ -89,6 +94,10 @@ const STEP_BUDGET = 5
 const STEP_TURNS = 50
 const GATE_LIMIT = 2
 
+// What the OpenSpec fixture arms take from the shipped recipe, so a change to it is seen here.
+const SHIPPED_OPENSPEC = JSON.parse(readFileSync(join(REPO, 'arms', 'openspec', 'arm.json'), 'utf8'))
+const OPSX_REPEAT = SHIPPED_OPENSPEC.steps[2].repeatUntil
+
 const sha256 = text => createHash('sha256').update(text).digest('hex')
 
 // ---------------------------------------------------------------- fixtures
@@ -121,8 +130,37 @@ const shellClaude = keyword => ({
   command: `'${process.execPath}' '${join(STUB_BIN, 'claude')}' -p --output-format stream-json --verbose '[[stub:${keyword}]] shell step'`,
 })
 
+/**
+ * An arm shaped like arms/openspec: a setup that leaves an archive folder and a skill file in the
+ * scaffold, one discovered change, a planning pair in one session, then an apply step in a new
+ * session with the recipe's own repeat. The keywords pick what the stub does in each half.
+ */
+const opsxArm = (name, plan, apply) => ({
+  setupBody:
+    '#!/bin/sh\nset -e\n' +
+    `echo "arm=${name} task=${'$'}CHRONOMETER_TASK" > fixture-setup.txt\n` +
+    'mkdir -p openspec/changes/archive .claude/skills/openspec-apply-change\n' +
+    ': > openspec/changes/archive/.gitkeep\n' +
+    'echo skill > .claude/skills/openspec-apply-change/SKILL.md\n',
+  discover: { change: SHIPPED_OPENSPEC.discover.change },
+  evidence: SHIPPED_OPENSPEC.evidence,
+  taskList: SHIPPED_OPENSPEC.taskList,
+  steps: [
+    claudeStep(plan),
+    { kind: 'claude', prompt: 'propose the change explored above', flags: [], resume: 'last' },
+    { kind: 'claude', prompt: `/openspec-apply-change {change} [[stub:${apply}]]`, flags: [], resume: 'none', repeatUntil: OPSX_REPEAT },
+  ],
+})
+
 /** Fixture arms. `setupExit` makes setup.sh fail with that code. */
 const ARMS = {
+  'fx-opsx': opsxArm('fx-opsx', 'opsx-plan', 'opsx-apply'),
+  'fx-opsx-empty': opsxArm('fx-opsx-empty', 'opsx-plan-empty', 'opsx-apply'),
+  'fx-opsx-stuck': opsxArm('fx-opsx-stuck', 'opsx-plan', 'opsx-apply-stuck'),
+  'fx-opsx-claims': opsxArm('fx-opsx-claims', 'opsx-plan', 'opsx-apply-claims'),
+  // Declares a readiness probe, so the driver gates every phase that lists it.
+  'fx-gated': { probes: ['project-skill'], steps: [claudeStep('plain')] },
+  'fx-plain': { steps: [claudeStep('plain')] },
   'fx-flow': {
     evidence: ['done.txt'],
     steps: [
@@ -189,6 +227,8 @@ function writeArm(root, name, spec) {
     steps: spec.steps,
   }
   if (spec.branch) arm.branch = spec.branch
+  if (spec.taskList) arm.taskList = spec.taskList
+  if (spec.probes) arm.probes = spec.probes
   writeFileSync(join(dir, 'arm.json'), JSON.stringify(arm, null, 2) + '\n')
   // The setup file lands in the scaffold commit, so it must stay out of diff.patch.
   const setup = spec.setupBody
@@ -823,6 +863,140 @@ describe('driver end to end', { timeout: 600_000 }, () => {
         assert.equal(existsSync(join(env.root, 'runs')) ? readdirSync(join(env.root, 'runs')).length : 0, runsBefore, 'no run directory')
       } finally {
         rmSync(dir, { recursive: true, force: true })
+      }
+    })
+  })
+
+  describe('arms shaped like the openspec recipe', () => {
+    const PHASE = 'e2e-opsx'
+    const ARM_NAMES = ['fx-opsx', 'fx-opsx-empty', 'fx-opsx-stuck', 'fx-opsx-claims']
+    const evidenceOf = arm => readJson(join(runDirOf(env, 'T1', arm), 'evidence.json'))
+    const sessionOf = (arm, stepIndex) => {
+      const stream = readJsonl(join(runDirOf(env, 'T1', arm), 'steps', String(stepIndex), 'stream.jsonl'))
+      return stream.find(e => e.type === 'system' && e.subtype === 'init').session_id
+    }
+
+    before(() => {
+      runPhase(env, writePhase(env, PHASE, ARM_NAMES))
+    }, { timeout: 300_000 })
+
+    test('the run goes through three steps, resumes the planning session and names the discovered change', () => {
+      const row = rowOf(env, PHASE, 'fx-opsx')
+      assert.equal(row.status, 'ok', `${row.status} ${row.reason ?? ''}`)
+      assert.equal(row.steps.length, 3)
+      const calls = callsOf(env, 'fx-opsx')
+      assert.equal(calls.length, 4, `fx-opsx calls: ${calls.map(c => c.prompt.slice(0, 40))}`)
+      const [explore, propose, apply, again] = calls
+      assert.match(explore.prompt, /\[\[stub:opsx-plan\]\]/)
+      assert.equal(flagValue(explore.argv, '--resume'), undefined)
+      // Step 2 resumes step 1's session, and the stub's second turn of it is what writes the change.
+      const [first] = readdirSync(join(runDirOf(env, 'T1', 'fx-opsx'), 'steps')).sort()
+      assert.ok(propose.argv.includes('--resume') || propose.argv.includes('--continue'))
+      if (flagValue(propose.argv, '--resume')) assert.equal(flagValue(propose.argv, '--resume'), sessionOf('fx-opsx', first))
+      // Step 3 is a new session and names the change the planning pair created.
+      assert.equal(flagValue(apply.argv, '--resume'), undefined)
+      assert.ok(!apply.argv.includes('--continue'))
+      assert.ok(apply.prompt.startsWith('/openspec-apply-change add-hello '), apply.prompt)
+      assert.doesNotMatch(apply.prompt, /\{change\}/)
+      // The repeat sends the recipe's continue prompt as written.
+      assert.ok(again.argv.includes('--resume') || again.argv.includes('--continue'))
+      assert.equal(again.prompt, OPSX_REPEAT.continuePrompt)
+      assert.equal(row.repeats, 1)
+      assert.equal(row.gateHits, 0)
+    })
+
+    test('workflow-complete passes on a fully checked list, and the evidence file holds the counts', () => {
+      const row = rowOf(env, PHASE, 'fx-opsx')
+      assert.equal(row.criteria['workflow-complete'], 'pass')
+      const evidence = evidenceOf('fx-opsx')
+      assert.equal(evidence.status, 'pass')
+      assert.deepEqual(evidence.tasks, { checked: 2, total: 2 })
+    })
+
+    test("the scaffold's skill file and archive folder are outside diff.patch", () => {
+      const patch = readFileSync(join(runDirOf(env, 'T1', 'fx-opsx'), 'diff.patch'), 'utf8')
+      assert.match(patch, /openspec\/changes\/add-hello\/tasks\.md/)
+      assert.doesNotMatch(patch, /SKILL\.md/)
+      assert.doesNotMatch(patch, /archive/)
+      const [setupCall] = callsOf(env, 'fx-opsx')
+      assert.ok(setupCall.tracked.includes('.claude/skills/openspec-apply-change/SKILL.md'), 'the skill file is in the scaffold commit')
+    })
+
+    test('a planning pair that creates no change stalls the run at discovery, and the third step never spawns', () => {
+      const row = rowOf(env, PHASE, 'fx-opsx-empty')
+      assert.equal(row.status, 'stalled')
+      assert.match(row.reason, /^discover: \{change\} matched 0/)
+      assert.equal(callsOf(env, 'fx-opsx-empty').length, 2, 'explore and propose only')
+      assert.equal(row.criteria['workflow-complete'], 'fail')
+      assert.match(evidenceOf('fx-opsx-empty').detail, /openspec\/changes\/\*\*\/tasks\.md/)
+    })
+
+    test('an apply step that never finishes stalls on the repeat, and the half-checked list fails workflow-complete', () => {
+      const row = rowOf(env, PHASE, 'fx-opsx-stuck')
+      assert.equal(row.status, 'stalled')
+      assert.match(row.reason, /^repeat: /)
+      assert.equal(row.repeats, OPSX_REPEAT.max)
+      assert.equal(row.criteria['workflow-complete'], 'fail')
+      assert.match(evidenceOf('fx-opsx-stuck').detail, /1\/2/)
+    })
+
+    test('an apply step that claims completion with nothing checked is ok, and workflow-complete names 0/2', () => {
+      const row = rowOf(env, PHASE, 'fx-opsx-claims')
+      assert.equal(row.status, 'ok', `${row.status} ${row.reason ?? ''}`)
+      assert.equal(row.repeats, 0)
+      assert.equal(row.criteria['workflow-complete'], 'fail')
+      assert.match(evidenceOf('fx-opsx-claims').detail, /0\/2/)
+    })
+  })
+
+  describe('an arm that declares a readiness probe', () => {
+    const verdictDir = join(env.root, 'probes', 'project-skill', '20261214T000000Z')
+    const stubCallCount = () => stubCalls(env).length
+
+    test('a phase with no verdict is refused, naming the arm, the probe and the command, and writes no row', () => {
+      const id = 'e2e-gate-none'
+      const before = stubCallCount()
+      const result = node(env, RUN, [writePhase(env, id, ['fx-gated'])])
+      assert.equal(result.status, 1, `stdout: ${result.stdout?.slice(-1500)}\nstderr: ${result.stderr?.slice(-1500)}`)
+      assert.match(result.stdout, /refused at precondition 5/)
+      assert.match(result.stdout, /fx-gated/)
+      assert.match(result.stdout, /project-skill/)
+      assert.ok(result.stdout.includes(`node bin/probe.mjs project-skill --phase ${id}`), result.stdout)
+      assert.equal(ledger(env).filter(r => r.phase === id).length, 0, 'no ledger row')
+      assert.equal(stubCallCount(), before, 'no claude spawn')
+    })
+
+    test('a phase given as a file outside phases/ is refused with that path in the command', () => {
+      const outside = join(env.base, 'outside')
+      mkdirSync(outside, { recursive: true })
+      const file = join(outside, 'mine.json')
+      writeFileSync(file, readFileSync(writePhase(env, 'e2e-gate-path', ['fx-gated']), 'utf8'))
+      rmSync(join(env.root, 'phases', 'e2e-gate-path.json'))
+      const result = node(env, RUN, [file])
+      assert.equal(result.status, 1, `stdout: ${result.stdout?.slice(-1500)}\nstderr: ${result.stderr?.slice(-1500)}`)
+      assert.ok(result.stdout.includes(`node bin/probe.mjs project-skill --phase ${file}`), result.stdout)
+      assert.equal(ledger(env).filter(r => r.phase === 'e2e-gate-path').length, 0, 'no ledger row')
+    })
+
+    test('a phase without the arm starts as before', () => {
+      const id = 'e2e-gate-plain'
+      runPhase(env, writePhase(env, id, ['fx-plain']))
+      assert.equal(rowOf(env, id, 'fx-plain').status, 'ok')
+    })
+
+    test('with a passing verdict on the phase CLI the phase runs, and the answer is printed', () => {
+      const id = 'e2e-gate-pass'
+      mkdirSync(verdictDir, { recursive: true })
+      writeFileSync(
+        join(verdictDir, 'verdict.json'),
+        JSON.stringify({ probe: 'project-skill', cli: CLI, pass: true, answer: 'yes, the fixture skill is listed' }, null, 2) + '\n',
+      )
+      try {
+        const result = runPhase(env, writePhase(env, id, ['fx-gated']))
+        assert.match(result.stdout, /probe project-skill: yes, the fixture skill is listed/)
+        assert.equal(rowOf(env, id, 'fx-gated').status, 'ok')
+      } finally {
+        rmSync(join(env.root, 'probes', 'project-skill'), { recursive: true, force: true })
       }
     })
   })

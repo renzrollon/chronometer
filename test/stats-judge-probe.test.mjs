@@ -51,6 +51,8 @@
 //       -> { exitCode, verdictPath, verdict }
 //   probeGate({ probesDir, phase })             throws naming the first missing probe for phase-0
 //   checkBuiltinSkills({ file, cli })           throws naming both versions on a mismatch
+//   probesFor(target), readinessNotice()        the ids a command target runs; the lines `all` prints for the readiness probes
+//   probeGate({ probesDir, phase, config, phaseRef, arms })   the five checks on each probe an arm declares (change add-openspec-arm)
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -1159,22 +1161,33 @@ if (args.includes('--version')) {
   process.exit(0);
 }
 const scenario = JSON.parse(fs.readFileSync(path.join(__dirname, 'scenario.json'), 'utf8'));
+const logFile = path.join(__dirname, 'calls.log');
+const index = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').split('\\n').filter(Boolean).length : 0;
 fs.appendFileSync(
-  path.join(__dirname, 'calls.log'),
+  logFile,
   JSON.stringify({
     args,
     cwd: process.cwd(),
     cfg: process.env.CLAUDE_CONFIG_DIR || null,
     env: Object.keys(process.env),
     hasPackageJson: fs.existsSync('package.json'),
+    openspecTelemetry: process.env.OPENSPEC_TELEMETRY ?? null,
   }) + '\\n',
 );
+// A scenario may list one entry per call ({ events, writes }), the last one serving every later call;
+// \`writes\` maps a path in the work tree to the text the call leaves there. Without the list the
+// scenario itself is every call's entry.
+const entry = Array.isArray(scenario.calls) ? scenario.calls[Math.min(index, scenario.calls.length - 1)] : scenario;
+for (const [file, text] of Object.entries(entry.writes || {})) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, text);
+}
 if (scenario.planFile) {
   const planPath = path.join(process.env.CLAUDE_CONFIG_DIR, 'plans', scenario.planFile);
   fs.mkdirSync(path.dirname(planPath), { recursive: true });
   fs.writeFileSync(planPath, '# plan\\n');
 }
-for (const event of scenario.events) console.log(JSON.stringify(event));
+for (const event of entry.events) console.log(JSON.stringify(event));
 `;
 
 const INIT = (extra = {}) => ({
@@ -1345,6 +1358,442 @@ describe('probes', () => {
     assert.doesNotThrow(() => probe.checkBuiltinSkills({ file, cli: '2.1.306' }));
   });
 
+  // -------------------------------------------------------------------------------------------
+  // project-skill
+  // -------------------------------------------------------------------------------------------
+
+  describe('the project-skill probe', () => {
+    const TAG = '20261022T120000Z';
+    const MARK = { plain: `PROBE-PLAIN-${TAG}`, linked: `PROBE-LINKED-${TAG}`, resumed: `PROBE-RESUMED-${TAG}` };
+    const call = (text, { session = 'sess-plain', ...extra } = {}) => ({
+      events: [INIT({ session_id: session }), RESULT(text, { session_id: session, ...extra })],
+    });
+    const run = async (entries) => {
+      scenario({ calls: entries });
+      const opts = options();
+      const outcome = await probe.runProbe('project-skill', opts);
+      return { outcome, verdict: JSON.parse(fs.readFileSync(outcome.verdictPath, 'utf8')) };
+    };
+
+    it('is yes, with the three forms expanded and pass true, when each marker comes back', async () => {
+      const { outcome, verdict } = await run([call(MARK.plain), call(MARK.linked, { session: 'sess-linked' }), call(MARK.resumed)]);
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^yes\b/);
+      assert.deepEqual([verdict.plain, verdict.linked, verdict.resumed], ['expanded', 'expanded', 'expanded']);
+      assert.equal(verdict.pass, true);
+    });
+
+    it('calls the skills in the order plain, linked, resumed, and the third call resumes the first by its session id', async () => {
+      await run([call(MARK.plain, { session: 'sess-plain' }), call(MARK.linked, { session: 'sess-linked' }), call(MARK.resumed)]);
+      const [plain, linked, resumed] = calls();
+      assert.equal(calls().length, 3);
+      assert.equal(plain.args.at(-1), '/probe-plain');
+      assert.equal(linked.args.at(-1), '/probe-linked');
+      assert.equal(resumed.args.at(-1), '/probe-resumed');
+      for (const first of [plain, linked]) {
+        assert.ok(!first.args.includes('--resume') && !first.args.includes('--continue'), 'a new session');
+      }
+      assert.equal(resumed.args[resumed.args.indexOf('--resume') + 1], 'sess-plain', 'the plain call, not the linked one');
+    });
+
+    it('is no, naming the linked form only, when only that marker is missing; the probe exits 0', async () => {
+      const { outcome, verdict } = await run([call(MARK.plain), call('Unknown skill: probe-linked'), call(MARK.resumed)]);
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^no\b/);
+      assert.match(verdict.answer, /linked/);
+      assert.doesNotMatch(verdict.answer, /plain|resumed/);
+      assert.equal(verdict.linked, 'not expanded');
+      assert.equal(verdict.pass, false);
+    });
+
+    it('is no, naming the resumed form only, when a slash prompt on a resumed session does not expand', async () => {
+      const { verdict } = await run([call(MARK.plain), call(MARK.linked), call('Unknown skill: probe-resumed')]);
+      assert.match(verdict.answer, /^no\b/);
+      assert.match(verdict.answer, /resumed/);
+      assert.doesNotMatch(verdict.answer, /plain|linked/);
+      assert.equal(verdict.resumed, 'not expanded');
+      assert.equal(verdict.pass, false);
+    });
+
+    it('counts a marker that comes back with a permission denial as expanded', async () => {
+      const denied = { permission_denials: [{ tool_name: 'Bash', tool_use_id: 't1' }] };
+      const { verdict } = await run([call(MARK.plain, denied), call(MARK.linked), call(MARK.resumed)]);
+      assert.equal(verdict.plain, 'expanded');
+      assert.equal(verdict.pass, true);
+    });
+
+    it('is unobserved, with no pass and a non-zero exit, when a call ends without a result; the other forms keep their state', async () => {
+      const { outcome, verdict } = await run([call(MARK.plain), { events: [INIT({ session_id: 'sess-linked' })] }, call(MARK.resumed)]);
+      assert.equal(outcome.exitCode, 2);
+      assert.match(verdict.answer, /^unobserved\b/);
+      assert.match(verdict.answer, /linked/);
+      assert.equal(verdict.plain, 'expanded');
+      assert.equal(verdict.linked, 'unobserved');
+      assert.equal(Object.hasOwn(verdict, 'pass'), false, 'no pass at all');
+    });
+
+    it('is unobserved, not no, when a call ended in a cap', async () => {
+      const { outcome, verdict } = await run([call(MARK.plain), call('', { subtype: 'error_max_turns', is_error: false }), call(MARK.resumed)]);
+      assert.equal(outcome.exitCode, 2);
+      assert.match(verdict.answer, /^unobserved\b/);
+      assert.equal(verdict.linked, 'unobserved');
+      assert.equal(Object.hasOwn(verdict, 'pass'), false);
+    });
+
+    it('leaves the resumed form unobserved and makes no third call when the plain call gives no session id', async () => {
+      const noId = { events: [INIT({ session_id: undefined }), RESULT(MARK.plain, { session_id: undefined })] };
+      const { outcome, verdict } = await run([noId, call(MARK.linked)]);
+      assert.equal(calls().length, 2, 'the resumed call was not made');
+      assert.equal(outcome.exitCode, 2);
+      assert.equal(verdict.resumed, 'unobserved');
+      assert.match(verdict.answer, /^unobserved\b[\s\S]*resumed/);
+      assert.equal(Object.hasOwn(verdict, 'pass'), false);
+    });
+  });
+
+  // -------------------------------------------------------------------------------------------
+  // the command: ids, notice, root, --phase
+  // -------------------------------------------------------------------------------------------
+
+  describe('the probe command', () => {
+    it('runs the six probes phase-0 needs for "all", a readiness probe by name, and refuses an unknown id', () => {
+      assert.deepEqual(probe.probesFor('all'), [...PROBE_IDS, 'builtin-skills']);
+      assert.deepEqual(probe.PROBE_IDS, PROBE_IDS, 'PROBE_IDS stays the five');
+      assert.deepEqual(probe.ALL_PROBES, [...PROBE_IDS, 'builtin-skills']);
+      assert.deepEqual(probe.probesFor('project-skill'), ['project-skill']);
+      assert.deepEqual(probe.probesFor('openspec-chain'), ['openspec-chain']);
+      assert.throws(() => probe.probesFor('nope'), /nope/);
+    });
+
+    it('names both readiness probes, each with the command that runs it for a phase', () => {
+      const lines = probe.readinessNotice();
+      assert.ok(Array.isArray(lines) && lines.length >= 2);
+      const text = lines.join('\n');
+      for (const id of ['project-skill', 'openspec-chain']) {
+        assert.match(text, new RegExp(`node bin/probe\\.mjs ${id} --phase`));
+      }
+    });
+
+    it('prints a usage text that names the readiness probes and --phase when given no probe', async () => {
+      const errors = [];
+      const original = console.error;
+      console.error = (...args) => errors.push(args.join(' '));
+      try {
+        assert.equal(await probe.main([], options().env), 1);
+      } finally {
+        console.error = original;
+      }
+      const text = errors.join('\n');
+      for (const word of ['project-skill', 'openspec-chain', '--phase']) assert.ok(text.includes(word), `usage names ${word}`);
+    });
+
+    async function runMain(argv, env) {
+      const lines = [];
+      const original = console.log;
+      console.log = (...args) => lines.push(args.join(' '));
+      try {
+        return { code: await probe.main(argv, env), lines };
+      } finally {
+        console.log = original;
+      }
+    }
+    const SKILL_CALLS = (tag = '20261022T120000Z') => [
+      { events: [INIT({ session_id: 's1' }), RESULT(`PROBE-PLAIN-${tag}`, { session_id: 's1' })] },
+      { events: [INIT({ session_id: 's2' }), RESULT(`PROBE-LINKED-${tag}`, { session_id: 's2' })] },
+      { events: [INIT({ session_id: 's1' }), RESULT(`PROBE-RESUMED-${tag}`, { session_id: 's1' })] },
+    ];
+
+    it('takes --phase as the path of a file outside phases/, with the aliased keys and its own model', async () => {
+      scenario({ calls: SKILL_CALLS() });
+      const opts = options();
+      const phaseFile = path.join(tmp('chrono-phase-'), 'mine.json');
+      fs.writeFileSync(
+        phaseFile,
+        JSON.stringify({ id: 'mine', arms: ['openspec'], tasks: ['T1'], model: 'model-of-its-own', cli: '2.1.337', permissionMode: 'bypassPermissions', authVariable: 'CLAUDE_CODE_OAUTH_TOKEN', stepTurns: 12, stepMinutes: 3 }),
+      );
+      const { code } = await runMain(
+        ['project-skill', '--phase', phaseFile, '--probes-dir', opts.probesDir, '--scratch-root', opts.scratchRoot, '--snapshot', snapshotDir, '--stamp', opts.stamp],
+        opts.env,
+      );
+      assert.equal(code, 0);
+      const verdict = JSON.parse(fs.readFileSync(path.join(opts.probesDir, 'project-skill', opts.stamp, 'verdict.json'), 'utf8'));
+      assert.equal(verdict.model, 'model-of-its-own');
+      assert.ok(calls()[0].args.includes('model-of-its-own'), 'the call runs on that model');
+    });
+
+    it('reads the phase of CHRONOMETER_ROOT and writes the verdict under that root, where probeGate for that root accepts it', async () => {
+      scenario({ calls: SKILL_CALLS() });
+      const { root, config } = chainFixture();
+      const opts = options();
+      const { code } = await runMain(
+        ['project-skill', '--phase', 'chain-fixture', '--scratch-root', opts.scratchRoot, '--snapshot', snapshotDir, '--stamp', opts.stamp],
+        { ...opts.env, CHRONOMETER_ROOT: root },
+      );
+      assert.equal(code, 0);
+      const probesDir = path.join(root, 'probes');
+      const verdictFile = path.join(probesDir, 'project-skill', opts.stamp, 'verdict.json');
+      assert.ok(fs.existsSync(verdictFile), 'the verdict is under that root');
+      assert.ok(calls()[0].args.includes('claude-opus-5-5'));
+      const gate = probe.probeGate({
+        probesDir,
+        phase: 'chain-fixture',
+        config,
+        phaseRef: 'chain-fixture',
+        arms: [{ name: 'openspec', probes: ['project-skill'], recipe: 'unused' }],
+      });
+      assert.match(gate.verdicts['project-skill'].answer, /^yes\b/);
+    });
+
+    it('still refuses a scratch root inside this repository when the harness root is another one, before any call', async () => {
+      scenario({ calls: SKILL_CALLS() });
+      const { root } = chainFixture();
+      const inRepo = options({ scratchRoot: path.join(ROOT, '.probe-scratch-test-root'), repoRoot: root, phaseFile: path.join(root, 'phases', 'chain-fixture.json') });
+      await assert.rejects(() => probe.runProbe('project-skill', inRepo), /repository|protected|inside/i);
+      assert.equal(fs.existsSync(inRepo.scratchRoot), false, 'nothing was created inside the repository');
+      assert.deepEqual(calls(), [], 'claude was never spawned');
+    });
+  });
+
+  // -------------------------------------------------------------------------------------------
+  // openspec-chain
+  // -------------------------------------------------------------------------------------------
+
+  const CHAIN_SKILLS = ['update-config', 'openspec', 'openspec-explore', 'openspec-propose', 'openspec-apply-change'];
+  const PHASE_LIMITS = { stepBudgetUsd: 7, stepMaxTurns: 77, stepWallClockMinutes: 11, gateRepeatLimit: 2 };
+  const CHANGE = 'openspec/changes/add-thing/tasks.md';
+  const tasksMd = (checked, total) =>
+    '## 1. Tasks\n\n' + Array.from({ length: total }, (_, i) => `- [${i < checked ? 'x' : ' '}] 1.${i + 1} Task ${i + 1}`).join('\n') + '\n';
+  const chainCall = (text, { session = 'sess-e', writes, skills = CHAIN_SKILLS, ...extra } = {}) => ({
+    writes,
+    events: [INIT({ session_id: session, skills }), RESULT(text, { session_id: session, ...extra })],
+  });
+  const WHOLE_CHAIN = () => [
+    chainCall('Explored it. Recommend the plain way.'),
+    chainCall('Proposed add-thing.', { writes: { [CHANGE]: tasksMd(0, 2) } }),
+    chainCall('**Progress:** 2/2 tasks complete', { session: 'sess-a', writes: { [CHANGE]: tasksMd(2, 2) } }),
+  ];
+
+  /**
+   * A fixture harness root: the shipped arm.json and CLAUDE.append.md of the openspec arm, a stub
+   * setup.sh that writes the skill folders, the archive folder and its own OPENSPEC_TELEMETRY to a file,
+   * tasks/T1/, and a phase file. Returns { root, config, telemetryFile }.
+   */
+  function chainFixture({ phase = {}, setup } = {}) {
+    const root = tmp('chrono-root-');
+    const armDir = path.join(root, 'arms', 'openspec');
+    fs.mkdirSync(armDir, { recursive: true });
+    for (const file of ['arm.json', 'CLAUDE.append.md']) fs.copyFileSync(path.join(ROOT, 'arms', 'openspec', file), path.join(armDir, file));
+    const telemetryFile = path.join(root, 'setup-telemetry.txt');
+    fs.writeFileSync(
+      path.join(armDir, 'setup.sh'),
+      setup ??
+        `#!/bin/sh\nset -eu\nfor s in openspec openspec-explore openspec-propose openspec-apply-change; do mkdir -p ".claude/skills/$s"; echo "# $s" > ".claude/skills/$s/SKILL.md"; done\nmkdir -p openspec/changes/archive\n: > openspec/changes/archive/.gitkeep\nprintf '%s' "$OPENSPEC_TELEMETRY" > '${telemetryFile}'\n`,
+      { mode: 0o755 },
+    );
+    fs.mkdirSync(path.join(root, 'tasks', 'T1'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'tasks', 'T1', 'brief.md'), 'Build the thing.\n');
+    fs.writeFileSync(path.join(root, 'tasks', 'T1', 'contract.md'), 'Export it as thing.\n');
+    const config = {
+      id: 'chain-fixture',
+      arms: ['openspec'],
+      tasks: ['T1'],
+      repetitions: 1,
+      model: 'claude-opus-5-5',
+      cli: '2.1.337',
+      permissionMode: 'bypassPermissions',
+      authVar: 'CLAUDE_CODE_OAUTH_TOKEN',
+      workRoot: '/tmp/chronometer-work',
+      ceilingUsd: 30,
+      ...PHASE_LIMITS,
+      ...phase,
+    };
+    fs.mkdirSync(path.join(root, 'phases'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'phases', 'chain-fixture.json'), JSON.stringify(config));
+    return { root, config, telemetryFile };
+  }
+
+  describe('the openspec-chain probe', () => {
+    let catalog;
+    before(async () => {
+      catalog = await load('lib/catalog.mjs');
+    });
+
+    /** Run the probe on a fixture root. `skills` writes builtin-skills.json; `extra` goes to runProbe. */
+    async function chain({ entries = WHOLE_CHAIN(), fixture = chainFixture(), builtin = { cli: '2.1.337', skills: ['update-config'] }, extra = {}, env = {} } = {}) {
+      scenario({ calls: entries });
+      const base = options();
+      const opts = {
+        ...base,
+        env: { ...base.env, ...env },
+        repoRoot: fixture.root,
+        phaseFile: path.join(fixture.root, 'phases', 'chain-fixture.json'),
+        ...extra,
+      };
+      if (builtin) fs.writeFileSync(path.join(opts.probesDir, 'builtin-skills.json'), JSON.stringify(builtin));
+      const outcome = await probe.runProbe('openspec-chain', opts);
+      return { outcome, opts, fixture, verdict: JSON.parse(fs.readFileSync(outcome.verdictPath, 'utf8')) };
+    }
+
+    it('passes a whole chain, and records the stages, the change, its tasks, the recipe, the phase, the model and the limits', async () => {
+      const fixture = chainFixture();
+      const { outcome, verdict } = await chain({ fixture });
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^yes\b/);
+      assert.equal(verdict.pass, true);
+      assert.deepEqual(verdict.stages.map((s) => [s.name, s.outcome]), [
+        ['/openspec-explore', 'done'],
+        ['/openspec-propose', 'done'],
+        ['/openspec-apply-change', 'done'],
+      ]);
+      assert.equal(verdict.change, 'add-thing');
+      assert.equal(verdict.tasksChecked, 2);
+      assert.equal(verdict.tasksTotal, 2);
+      assert.equal(verdict.phase, 'chain-fixture');
+      assert.equal(verdict.model, 'claude-opus-5-5');
+      assert.deepEqual(verdict.limits, PHASE_LIMITS);
+      assert.equal(verdict.recipe, await catalog.recipeHash(path.join(fixture.root, 'arms', 'openspec')));
+      assert.equal(calls().length, 3);
+    });
+
+    it("sends every call under the phase's budget and turn caps, and resumes the explore session for propose", async () => {
+      await chain();
+      for (const c of calls()) {
+        assert.equal(c.args[c.args.indexOf('--max-budget-usd') + 1], '7');
+        assert.equal(c.args[c.args.indexOf('--max-turns') + 1], '77');
+      }
+      const [explore, propose, apply] = calls();
+      assert.equal(explore.args.at(-1).startsWith('/openspec-explore '), true);
+      assert.equal(propose.args[propose.args.indexOf('--resume') + 1], 'sess-e');
+      assert.equal(apply.args.includes('--resume'), false, 'apply starts a new session');
+    });
+
+    it('lets a flag replace one cap, in the call and in the limits, and leaves the others', async () => {
+      const { verdict } = await chain({ extra: { maxTurns: 5 } });
+      for (const c of calls()) {
+        assert.equal(c.args[c.args.indexOf('--max-turns') + 1], '5');
+        assert.equal(c.args[c.args.indexOf('--max-budget-usd') + 1], '7');
+      }
+      assert.deepEqual(verdict.limits, { ...PHASE_LIMITS, stepMaxTurns: 5 });
+    });
+
+    it('sets OPENSPEC_TELEMETRY to 0 for setup.sh and for every call, whatever the parent has', async () => {
+      const fixture = chainFixture();
+      await chain({ fixture, env: { OPENSPEC_TELEMETRY: '1' } });
+      assert.equal(fs.readFileSync(fixture.telemetryFile, 'utf8'), '0');
+      assert.equal(calls().length, 3);
+      for (const c of calls()) assert.equal(c.openspecTelemetry, '0');
+    });
+
+    it('reads a phase file outside phases/ that sets its turn cap as stepTurns and its wall clock as stepMinutes', async () => {
+      const fixture = chainFixture();
+      const phaseFile = path.join(tmp('chrono-phase-'), 'mine.json');
+      const { stepMaxTurns, stepWallClockMinutes, ...rest } = fixture.config;
+      fs.writeFileSync(phaseFile, JSON.stringify({ ...rest, id: 'mine', stepTurns: 33, stepMinutes: 4 }));
+      const { verdict } = await chain({ fixture, extra: { phaseFile } });
+      assert.equal(verdict.phase, 'mine');
+      assert.equal(verdict.limits.stepMaxTurns, 33);
+      assert.equal(verdict.limits.stepWallClockMinutes, 4);
+      assert.equal(calls()[0].args[calls()[0].args.indexOf('--max-turns') + 1], '33');
+    });
+
+    it('answers no, naming 5/7, when the chain leaves tasks unchecked', async () => {
+      const entries = WHOLE_CHAIN();
+      entries[2] = chainCall('**Progress:** 7/7 tasks complete', { session: 'sess-a', writes: { [CHANGE]: tasksMd(2, 7) } });
+      const { outcome, verdict } = await chain({ entries });
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^no\b/);
+      assert.match(verdict.answer, /2\/7/);
+      assert.equal(verdict.pass, false);
+      assert.equal(verdict.tasksChecked, 2);
+      assert.equal(verdict.tasksTotal, 7);
+    });
+
+    it('answers no, naming the apply stage that could not start, when propose leaves no new change; the probe exits 0', async () => {
+      const entries = [chainCall('Explored.'), chainCall('Proposed nothing.')];
+      const { outcome, verdict } = await chain({ entries });
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^no\b/);
+      assert.match(verdict.answer, /openspec-apply-change/);
+      assert.equal(verdict.pass, false);
+      assert.deepEqual(verdict.stages.map((s) => s.outcome), ['done', 'done', 'stalled']);
+      assert.equal(verdict.stoppedAt, '/openspec-apply-change');
+      assert.equal(calls().length, 2, 'apply never spawned');
+    });
+
+    it('is unobserved, with no pass and a non-zero exit, when a usage limit ends the apply stage', async () => {
+      const entries = WHOLE_CHAIN();
+      entries[2] = chainCall("You've hit your usage limit", { session: 'sess-a', is_error: true });
+      const { outcome, verdict } = await chain({ entries });
+      assert.equal(outcome.exitCode, 2);
+      assert.match(verdict.answer, /^unobserved\b/);
+      assert.match(verdict.answer, /openspec-apply-change/);
+      assert.equal(Object.hasOwn(verdict, 'pass'), false);
+    });
+
+    it('answers no, naming the stage and the denial, when a stage ends in success with a permission denial', async () => {
+      const entries = WHOLE_CHAIN();
+      entries[1] = chainCall('Proposed add-thing.', { writes: { [CHANGE]: tasksMd(0, 2) }, permission_denials: [{ tool_name: 'Bash', tool_use_id: 't1' }] });
+      const { verdict } = await chain({ entries });
+      assert.match(verdict.answer, /^no\b/);
+      assert.match(verdict.answer, /openspec-propose/);
+      assert.match(verdict.answer, /permission/);
+      assert.equal(verdict.pass, false);
+      assert.equal(verdict.stages.at(-1).outcome, 'not run');
+    });
+
+    it('answers no, naming the skill, when the first stage loads a skill outside the arm and the built-in list', async () => {
+      const entries = WHOLE_CHAIN();
+      entries[0] = chainCall('Explored it. Recommend the plain way.', { skills: [...CHAIN_SKILLS, 'stray-skill'] });
+      const { verdict } = await chain({ entries });
+      assert.match(verdict.answer, /^no\b/);
+      assert.match(verdict.answer, /stray-skill/);
+      assert.deepEqual(verdict.stages.map((s) => s.outcome), ['not fired', 'not run', 'not run']);
+    });
+
+    it('is unobserved, quotes the setup message, and logs no call when setup.sh fails', async () => {
+      const fixture = chainFixture({ setup: '#!/bin/sh\necho "arm openspec setup: openspec is not on PATH" >&2\nexit 1\n' });
+      const { outcome, verdict } = await chain({ fixture });
+      assert.equal(outcome.exitCode, 2);
+      assert.match(verdict.answer, /^unobserved\b/);
+      assert.match(verdict.answer, /openspec is not on PATH/);
+      assert.equal(Object.hasOwn(verdict, 'pass'), false);
+      assert.deepEqual(calls(), []);
+    });
+
+    it('refuses, before any call and with no verdict directory, a phase with null caps and no flag, naming the caps and --phase', async () => {
+      const fixture = chainFixture({ phase: { stepBudgetUsd: null, stepMaxTurns: null, stepWallClockMinutes: null } });
+      scenario({ calls: WHOLE_CHAIN() });
+      const base = options();
+      fs.writeFileSync(path.join(base.probesDir, 'builtin-skills.json'), JSON.stringify({ cli: '2.1.337', skills: ['update-config'] }));
+      const opts = { ...base, repoRoot: fixture.root, phaseFile: path.join(fixture.root, 'phases', 'chain-fixture.json') };
+      await assert.rejects(() => probe.runProbe('openspec-chain', opts), (error) => {
+        for (const word of ['stepBudgetUsd', 'stepMaxTurns', 'stepWallClockMinutes', '--phase']) assert.ok(error.message.includes(word), `names ${word}`);
+        return true;
+      });
+      assert.deepEqual(calls(), []);
+      assert.equal(fs.existsSync(path.join(opts.probesDir, 'openspec-chain')), false, 'no verdict directory');
+    });
+
+    it('accepts a phase with null caps when flags set all three', async () => {
+      const fixture = chainFixture({ phase: { stepBudgetUsd: null, stepMaxTurns: null, stepWallClockMinutes: null } });
+      const { verdict } = await chain({ fixture, extra: { maxBudgetUsd: 3, maxTurns: 9, timeoutMinutes: 2 } });
+      assert.deepEqual(verdict.limits, { stepBudgetUsd: 3, stepMaxTurns: 9, stepWallClockMinutes: 2, gateRepeatLimit: 2 });
+    });
+
+    it('refuses, before any call and with no verdict directory, when builtin-skills.json is missing or recorded on another CLI', async () => {
+      for (const builtin of [null, { cli: '2.1.1', skills: [] }]) {
+        const fixture = chainFixture();
+        scenario({ calls: WHOLE_CHAIN() });
+        const base = options();
+        if (builtin) fs.writeFileSync(path.join(base.probesDir, 'builtin-skills.json'), JSON.stringify(builtin));
+        const opts = { ...base, repoRoot: fixture.root, phaseFile: path.join(fixture.root, 'phases', 'chain-fixture.json') };
+        await assert.rejects(() => probe.runProbe('openspec-chain', opts), /builtin-skills/);
+        assert.deepEqual(calls(), []);
+        assert.equal(fs.existsSync(path.join(opts.probesDir, 'openspec-chain')), false);
+      }
+    });
+  });
+
   describe('the phase-0 gate', () => {
     function probesWith(missing) {
       const dir = tmp('chrono-gate-');
@@ -1376,6 +1825,135 @@ describe('probes', () => {
     it('does not gate the later phases on probe verdicts', () => {
       const probesDir = tmp('chrono-empty-probes-');
       assert.doesNotThrow(() => probe.probeGate({ probesDir, phase: 'phase-1' }));
+    });
+
+    describe('declared probes', () => {
+      const CONFIG = { id: 'gate-phase', cli: '2.1.337', model: 'claude-opus-5-5', stepBudgetUsd: 10, stepMaxTurns: 200, stepWallClockMinutes: 45, gateRepeatLimit: 3 };
+      const ARMS = [{ name: 'openspec', probes: ['project-skill', 'openspec-chain'], recipe: 'recipe-now' }];
+      const GOOD = {
+        'project-skill': { answer: 'yes: all three forms expand', pass: true, cli: '2.1.337' },
+        'openspec-chain': {
+          answer: 'yes: every stage is done',
+          pass: true,
+          cli: '2.1.337',
+          model: 'claude-opus-5-5',
+          recipe: 'recipe-now',
+          limits: { stepBudgetUsd: 10, stepMaxTurns: 200, stepWallClockMinutes: 45, gateRepeatLimit: 3 },
+        },
+      };
+      /** A probes directory holding the given verdicts, one per probe id (a value of null leaves it out). */
+      function declared(overrides = {}) {
+        const dir = tmp('chrono-declared-');
+        for (const id of Object.keys(GOOD)) {
+          const verdict = Object.hasOwn(overrides, id) ? overrides[id] : GOOD[id];
+          if (verdict === null) continue;
+          const stampDir = path.join(dir, id, '20261022T120000Z');
+          fs.mkdirSync(stampDir, { recursive: true });
+          fs.writeFileSync(path.join(stampDir, 'verdict.json'), JSON.stringify(verdict));
+        }
+        return dir;
+      }
+      const gate = (probesDir, extra = {}) => probe.probeGate({ probesDir, phase: 'gate-phase', config: CONFIG, phaseRef: 'gate-phase', arms: ARMS, ...extra });
+      const chainWith = (change) => ({ 'openspec-chain': { ...GOOD['openspec-chain'], ...change } });
+
+      it('refuses a phase with no verdict, naming the arm, the probe and the command', () => {
+        assert.throws(() => gate(declared({ 'project-skill': null })), (error) => {
+          assert.match(error.message, /openspec/);
+          assert.match(error.message, /project-skill/);
+          assert.ok(error.message.includes('node bin/probe.mjs project-skill --phase gate-phase'), error.message);
+          return true;
+        });
+      });
+
+      it('names the phase file by its path when phaseRef is a path', () => {
+        assert.throws(() => gate(declared({ 'openspec-chain': null }), { phaseRef: '/srv/phases/mine.json' }), (error) => {
+          assert.ok(error.message.includes('node bin/probe.mjs openspec-chain --phase /srv/phases/mine.json'), error.message);
+          return true;
+        });
+      });
+
+      it('refuses a verdict that failed, quoting its answer', () => {
+        const probesDir = declared(chainWith({ pass: false, answer: 'no: the chain stopped at /openspec-propose' }));
+        assert.throws(() => gate(probesDir), /no: the chain stopped at \/openspec-propose/);
+      });
+
+      it('refuses a verdict with no pass as one that could not observe its answer', () => {
+        const { pass, ...unobserved } = GOOD['project-skill'];
+        assert.throws(() => gate(declared({ 'project-skill': { ...unobserved, answer: 'unobserved: no result event' } })), /could not observe/);
+      });
+
+      it('refuses a verdict from another CLI, naming both versions', () => {
+        assert.throws(() => gate(declared({ 'project-skill': { ...GOOD['project-skill'], cli: '2.1.307' } })), (error) => {
+          assert.match(error.message, /2\.1\.307/);
+          assert.match(error.message, /2\.1\.337/);
+          return true;
+        });
+      });
+
+      it('refuses a chain verdict recorded on another recipe hash', () => {
+        assert.throws(() => gate(declared(chainWith({ recipe: 'recipe-before' }))), /recipe changed/);
+      });
+
+      it('refuses a chain verdict from another model, naming both', () => {
+        assert.throws(() => gate(declared(chainWith({ model: 'claude-other-1' }))), (error) => {
+          assert.match(error.message, /claude-other-1/);
+          assert.match(error.message, /claude-opus-5-5/);
+          return true;
+        });
+      });
+
+      it('refuses a limit above the phase\'s, naming the limit and both values', () => {
+        const limits = { ...GOOD['openspec-chain'].limits, stepBudgetUsd: 40 };
+        assert.throws(() => gate(declared(chainWith({ limits }))), (error) => {
+          assert.match(error.message, /stepBudgetUsd/);
+          assert.match(error.message, /\b40\b/);
+          assert.match(error.message, /\b10\b/);
+          return true;
+        });
+        for (const key of ['stepMaxTurns', 'stepWallClockMinutes', 'gateRepeatLimit']) {
+          const above = { ...GOOD['openspec-chain'].limits, [key]: CONFIG[key] + 1 };
+          assert.throws(() => gate(declared(chainWith({ limits: above }))), new RegExp(key), key);
+        }
+      });
+
+      it('accepts every limit at or below the phase\'s', () => {
+        const tighter = { stepBudgetUsd: 5, stepMaxTurns: 100, stepWallClockMinutes: 30, gateRepeatLimit: 1 };
+        assert.doesNotThrow(() => gate(declared(chainWith({ limits: tighter }))));
+        assert.doesNotThrow(() => gate(declared()), 'equal limits');
+      });
+
+      it('does not compare a cap the phase leaves null', () => {
+        const looser = { ...GOOD['openspec-chain'].limits, stepBudgetUsd: 400, stepMaxTurns: 4000 };
+        const config = { ...CONFIG, stepBudgetUsd: null, stepMaxTurns: null };
+        assert.doesNotThrow(() => gate(declared(chainWith({ limits: looser })), { config }));
+      });
+
+      it('judges the newest verdict, not an older passing one', () => {
+        const probesDir = declared();
+        const stampDir = path.join(probesDir, 'project-skill', '20261023T120000Z');
+        fs.mkdirSync(stampDir, { recursive: true });
+        fs.writeFileSync(path.join(stampDir, 'verdict.json'), JSON.stringify({ ...GOOD['project-skill'], pass: false, answer: 'no: the linked form did not expand' }));
+        assert.throws(() => gate(probesDir), /linked form did not expand/);
+      });
+
+      it('returns the passing verdicts for the driver to print', () => {
+        const { verdicts } = gate(declared());
+        assert.equal(verdicts['project-skill'].answer, GOOD['project-skill'].answer);
+        assert.equal(verdicts['openspec-chain'].answer, GOOD['openspec-chain'].answer);
+      });
+
+      it('does not gate a phase whose arms declare no probe', () => {
+        const empty = tmp('chrono-empty-probes-');
+        assert.deepEqual(gate(empty, { arms: [{ name: 'vibe', probes: [], recipe: 'x' }, { name: 'plan-mode', recipe: 'y' }] }).verdicts, {});
+      });
+
+      it('does not require a readiness verdict for phase-0, which lists no arm that declares one', () => {
+        const probesDir = probesWith(null);
+        fs.mkdirSync(path.join(probesDir, 'project-skill'), { recursive: true });
+        const outcome = probe.probeGate({ probesDir, phase: 'phase-0', config: { ...CONFIG, id: 'phase-0' }, arms: [{ name: 'vibe', probes: [], recipe: 'x' }] });
+        for (const id of PROBE_IDS) assert.equal(outcome.verdicts[id].answer, `answer for ${id}`);
+        assert.equal(Object.hasOwn(outcome.verdicts, 'project-skill'), false);
+      });
     });
   });
 });

@@ -1,0 +1,40 @@
+{
+  "schema": "interlock.depends-on/1",
+  "dependsOn": [
+    {
+      "change": "pluggable-eval-targets",
+      "why": "writeScaffold moves that change's commitTree and withoutDeps, and needs the task's target; both edit prepareRun, captureRun, validateCatalog and the probes",
+      "recordedAt": "2026-12-14T12:56:08.752Z",
+      "specs": [
+        {
+          "path": "specs/eval-targets/spec.md",
+          "sha256": "b781e58ea3ebdf991767508d68ce1dbde4d188a36edd50f638c916241bbda780"
+        },
+        {
+          "path": "specs/outcome-grading/spec.md",
+          "sha256": "f05c50e8be056dee025d74f1f7cea9042be1a31ed8531a83f01e34176078519d"
+        },
+        {
+          "path": "specs/process-capture/spec.md",
+          "sha256": "71c724a9cf32ab3edc18f7b9f4300eef8748698f0b308b2685484da5f91cea12"
+        },
+        {
+          "path": "specs/run-driver/spec.md",
+          "sha256": "e6d922e6f324ec02378e819da1abe3e7889ac2f87c7a1f824f9aa5011c642138"
+        },
+        {
+          "path": "specs/run-isolation/spec.md",
+          "sha256": "f3934a353d15e958abb0087096aefd5098d377c86da938e1cc0a90c82bf25873"
+        },
+        {
+          "path": "specs/runner-lifecycle/spec.md",
+          "sha256": "b2b2aeddd3815087cdce246693d0a0a84b3bf36a57fa4a8be499ccdbf79fab73"
+        },
+        {
+          "path": "specs/task-catalog/spec.md",
+          "sha256": "be247181e56e3af790d9889f1bbe064ae79353bac7283ec8bd3403bef729504b"
+        }
+      ]
+    }
+  ]
+}

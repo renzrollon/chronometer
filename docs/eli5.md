@@ -6,10 +6,11 @@ This page is for readers who are not engineers. It explains what chronometer doe
 
 Chronometer is a fair taste-test for ways of getting an AI to write code.
 
-People have different "recipes" for using Claude Code. Chronometer calls them **arms** and has seven:
+People have different "recipes" for using Claude Code. Chronometer calls them **arms** and has eight:
 
 - **vibe**: just ask Claude to do the job.
 - **plan-mode**: make Claude write a plan before it starts.
+- **openspec**: use OpenSpec's own skills to explore the job, write a change, then build it.
 - **superpowers, spec-kit, mattpocock, pstack, interlock**: install a published workflow plugin and follow its steps.
 
 Each arm gets the same job on the same practice app, and every result is graded the same way. Chronometer then reports which arm did better and what it cost.

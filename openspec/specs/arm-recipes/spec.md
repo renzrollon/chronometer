@@ -1,7 +1,7 @@
 # arm-recipes Specification
 
 ## Purpose
-Defines how each of the seven workflows is installed, scaffolded and prompted. All of this is fixed before any run, so no arm is tuned after its results are seen and every arm follows its own published instructions.
+Defines how each workflow is installed, scaffolded and prompted. All of this is fixed before any run, so no arm is tuned after its results are seen and every arm follows its own published instructions.
 
 ## Requirements
 

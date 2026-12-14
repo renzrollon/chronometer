@@ -26,7 +26,7 @@ import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import * as doctor from '../bin/doctor.mjs'
-import { TASK_SOURCE_COMMIT } from '../lib/catalog.mjs'
+import { TASK_SOURCE_COMMIT, recipeHash } from '../lib/catalog.mjs'
 import { STATUS } from '../lib/criterion.mjs'
 import { DISPOSABLE_RUNNER_VAR, validatePhase } from '../lib/phase.mjs'
 import { readTargetDeclarations, snapshotOf } from '../lib/targets.mjs'
@@ -530,10 +530,27 @@ describe('tool rows', () => {
     assert.match(entry.detail, /requires present/)
   })
 
-  test('arms that pin different versions of the tool are unobserved', () => {
+  test('arms that pin different versions of the tool fail, naming each arm and pin', () => {
     const entry = armToolRow({ tool: 'uv', needing: ['a', 'b'], wouldNeed: ['a', 'b'], pins: { a: '1.0.0', b: '2.0.0' }, parent: found('/u/uv', '1.0.0'), login: found('/u/uv', '1.0.0') })
-    assert.equal(entry.status, 'unobserved')
+    assert.equal(entry.status, 'fail')
     assert.match(entry.detail, /a 1\.0\.0, b 2\.0\.0/)
+    assert.match(entry.fix, /make the arms pin one version; one binary serves every arm on the runner/)
+  })
+
+  test('interlock 2.3.0 and openspec 2.0.0 fail the tool.openspec row with both arms and versions', () => {
+    const entry = armToolRow({ tool: 'openspec', needing: ['interlock', 'openspec'], wouldNeed: ['interlock', 'openspec'], pins: { interlock: '2.3.0', openspec: '2.0.0' }, parent: found('/o/openspec', '2.3.0'), login: found('/o/openspec', '2.3.0') })
+    assert.equal(entry.id, 'tool.openspec')
+    assert.equal(entry.status, 'fail')
+    assert.match(entry.detail, /interlock 2\.3\.0/)
+    assert.match(entry.detail, /openspec 2\.0\.0/)
+    assert.match(entry.fix, /one version/)
+  })
+
+  test('interlock and openspec both on 2.3.0 require 2.3.0 and name both arms as needing it', () => {
+    const entry = armToolRow({ tool: 'openspec', needing: ['interlock', 'openspec'], wouldNeed: ['interlock', 'openspec'], pins: { interlock: '2.3.0', openspec: '2.3.0' }, parent: found('/o/openspec', '2.3.0'), login: found('/o/openspec', '2.3.0') })
+    assert.equal(entry.status, 'pass')
+    assert.match(entry.detail, /requires pin 2\.3\.0/)
+    assert.match(entry.detail, /needed by interlock, openspec/)
   })
 
   test('the shipped arms: spec-kit needs uv and interlock needs openspec; vibe and plan-mode need neither', () => {
@@ -825,7 +842,10 @@ describe('phase rows', () => {
     const refused = probesRow({ given: true, result: { refused: 'phase-0 is refused: probes/exit-plan-mode/ holds no verdict; run `node bin/probe.mjs exit-plan-mode`' } })
     assert.equal(refused.status, 'fail')
     assert.match(refused.fix, /bin\/probe\.mjs/)
-    assert.equal(probesRow({ given: true, result: { verdicts: {} } }).status, 'n/a')
+    const none = probesRow({ given: true, result: { verdicts: {} } })
+    assert.equal(none.status, 'n/a')
+    assert.equal(none.detail, 'no probe gates this phase')
+    assert.match(refused.fix, /--phase/)
     const pass = probesRow({ given: true, result: { verdicts: { 'exit-plan-mode': {}, 'builtin-skills': {} } } })
     assert.equal(pass.status, 'pass')
     assert.match(pass.detail, /2 verdict/)
@@ -1743,6 +1763,71 @@ describe('bin/doctor.mjs spawned', () => {
     const calls = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     assert.ok(calls.length >= 1, 'the doctor did call claude')
     for (const argv of calls) assert.deepEqual(argv, ['--version'])
+  })
+
+  describe('the arm gate row', () => {
+    /** A harness root of its own, so each case's verdicts stay out of the others'. */
+    function gateRoot(label, verdicts) {
+      const root = join(world.base, `gate-${label}`)
+      mkdirSync(join(root, 'phases'), { recursive: true })
+      for (const dir of ['arms', 'probes', 'tasks']) cpSync(join(world.root, dir), join(root, dir), { recursive: true })
+      for (const [id, verdict] of Object.entries(verdicts)) {
+        mkdirSync(join(root, 'probes', id, '2026-12-14T00-00-00Z'), { recursive: true })
+        writeFileSync(join(root, 'probes', id, '2026-12-14T00-00-00Z', 'verdict.json'), JSON.stringify({ probe: id, cli: CLI, answer: 'ok', ...verdict }))
+      }
+      return root
+    }
+
+    /** Run the doctor on a phase with a claude that logs its argv, and check that only --version reached it. */
+    function runGate(root, phase) {
+      writePhase(phase, { arms: ['openspec'] }, root)
+      const logBin = join(world.base, `gate-bin-${phase}`)
+      const logFile = join(world.base, `gate-argv-${phase}.jsonl`)
+      mkdirSync(logBin, { recursive: true })
+      writeFileSync(
+        join(logBin, 'claude'),
+        [
+          '#!/usr/bin/env node',
+          "import { appendFileSync } from 'node:fs'",
+          `appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(process.argv.slice(2)) + '\\n')`,
+          `if (process.argv.includes('--version')) console.log(${JSON.stringify(`${CLI} (Claude Code)`)})`,
+          'else process.exit(64)',
+          ''
+        ].join('\n')
+      )
+      chmodSync(join(logBin, 'claude'), 0o755)
+      const result = spawnDoctor([phase], doctorEnv({ stubDirs: [logBin, STUB_BIN], extra: { CHRONOMETER_ROOT: root } }))
+      const calls = existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
+      assert.ok(calls.length >= 1, 'the doctor did call claude')
+      for (const argv of calls) assert.deepEqual(argv, ['--version'])
+      return result.byId['phase.probes']
+    }
+
+    test('a declared probe with no passing verdict fails, naming the arm, the probe and the command', () => {
+      const root = gateRoot('failed', { 'project-skill': { pass: false, answer: 'plain prompting' } })
+      const entry = runGate(root, 'e2e-gate-fail')
+      assert.equal(entry.status, 'fail')
+      assert.match(entry.detail, /arm openspec declares the probe project-skill/)
+      assert.match(entry.detail, /node bin\/probe\.mjs project-skill --phase e2e-gate-fail/)
+      assert.match(entry.fix, /--phase/)
+    })
+
+    test('every declared probe passing on the pin and the recipe passes', async () => {
+      const recipe = await recipeHash(join(world.root, 'arms', 'openspec'))
+      const root = gateRoot('pass', { 'project-skill': { pass: true, recipe }, 'openspec-chain': { pass: true, recipe } })
+      const entry = runGate(root, 'e2e-gate-pass')
+      assert.equal(entry.status, 'pass', entry.detail)
+      assert.match(entry.detail, /project-skill/)
+      assert.match(entry.detail, /openspec-chain/)
+    })
+
+    test('a phase whose arms declare no probe is n/a', () => {
+      const root = gateRoot('na', {})
+      writePhase('e2e-gate-na', { arms: ['vibe', 'plan-mode'] }, root)
+      const result = spawnDoctor(['e2e-gate-na'], doctorEnv({ extra: { CHRONOMETER_ROOT: root } }))
+      assert.equal(result.byId['phase.probes'].status, 'n/a')
+      assert.match(result.byId['phase.probes'].detail, /no probe gates this phase/)
+    })
   })
 
   test('the fixture claude answers --version and the doctor starts no session', () => {

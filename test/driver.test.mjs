@@ -112,6 +112,7 @@ test('the child env holds only HOME, USER, PATH, TERM, one auth variable and the
     'CLAUDE_CONFIG_DIR',
     'DISABLE_UPDATES',
     'HOME',
+    'OPENSPEC_TELEMETRY',
     'PATH',
     'SUPERPOWERS_DISABLE_TELEMETRY',
     'TERM',
@@ -129,6 +130,29 @@ test('auto memory and updates are disabled in every child env', async () => {
   const env = cleanChildEnv({ parentEnv: PARENT, authVar: 'CLAUDE_CODE_OAUTH_TOKEN', runEnv: {} })
   assert.equal(env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, '1')
   assert.equal(env.DISABLE_UPDATES, '1')
+})
+
+test('OpenSpec telemetry is off in every child, whatever the parent or the run sets', async () => {
+  const { cleanChildEnv, gradingEnv } = await load('../lib/env.mjs')
+  const fromParent = cleanChildEnv({
+    parentEnv: { ...PARENT, OPENSPEC_TELEMETRY: '1' },
+    authVar: 'CLAUDE_CODE_OAUTH_TOKEN',
+    runEnv: {}
+  })
+  assert.equal(fromParent.OPENSPEC_TELEMETRY, '0')
+  const fromRun = cleanChildEnv({
+    parentEnv: { ...PARENT, OPENSPEC_TELEMETRY: '1' },
+    authVar: 'CLAUDE_CODE_OAUTH_TOKEN',
+    runEnv: { OPENSPEC_TELEMETRY: '1' }
+  })
+  assert.equal(fromRun.OPENSPEC_TELEMETRY, '0')
+  const grading = gradingEnv({
+    parentEnv: { ...PARENT, OPENSPEC_TELEMETRY: '1' },
+    authVars: ['CLAUDE_CODE_OAUTH_TOKEN'],
+    runEnv: { OPENSPEC_TELEMETRY: '1' }
+  })
+  assert.equal(grading.OPENSPEC_TELEMETRY, '0')
+  for (const name of ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY']) assert.ok(!(name in grading))
 })
 
 test('gateway, model, node-test and unrelated variables in the parent never reach the child', async () => {

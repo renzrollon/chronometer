@@ -305,7 +305,7 @@ The five changes, in the order they land:
 | # | Change | §6 items | Capabilities it changes | Builds on | State |
 |---|---|---|---|---|---|
 | 1 | `current-release-pins` | 2, 5, the pin table of 4, the Interlock side of 3 | arm-recipes, process-capture | nothing | specced: `openspec/changes/current-release-pins/` |
-| 2 | `add-openspec-arm` | 1, 3, the arm list of 4, 6, 7 | arm-recipes, run-isolation, outcome-grading, runner-lifecycle | 1 | not written |
+| 2 | `add-openspec-arm` | 1, 3, the arm list of 4, 6, 7 | arm-recipes, run-isolation, outcome-grading, runner-lifecycle | 1 | specced: `openspec/changes/add-openspec-arm/` |
 | 3 | `workflow-probes` | 8 | phase-zero-probes | 1, 2 | not written |
 | 4 | `pairwise-and-stage-report` | 10, 11, 12 | eval-report, results-summary, arm-recipes, process-capture, run-driver | 2 | not written |
 | 5 | `three-workflow-phases-and-guide` | 9, 13 | operator-guide, eval-report | 2, 3, 4 | not written |
@@ -320,6 +320,9 @@ Found while writing change 1. Each line names the change it is for.
 - **2, Node.** OpenSpec 2.3.0 declares Node 22.20.0 or newer. Change 1 keeps the harness floor at 22.13 and says so in the guide.
 - **2, a runner with its own Interlock.** The clone's `cli/` is first on `PATH` for the shell step. A `claude` step starts through a login shell, whose profile can put another `interlock` ahead. A doctor row that fails when the login shell resolves `interlock` or `interlock-run` would close that.
 - **2, the arm list.** `ARM_NAMES` has three readers: the catalog validator, the report's arm order (`bin/report.mjs` `orderArms`) and the plot colours (`lib/svg.mjs` `armStyles`). The last two already accept an arm outside the list.
+- **2, probes taken from change 3.** Change 2 took the two OpenSpec probes, `project-skill` and `openspec-chain`, from change 3, because the arm declares them and the doctor and the driver gate on them.
+- **2, a smoke phase taken from change 5.** Change 2 took a one-arm smoke phase, `phases/openspec-smoke.json`, from change 5, so the arm can be run before the comparison phases exist.
+- **2, the arm ends at apply.** By the owner's decision of 2026-12-14 the arm does not archive, and its workflow is complete when every task in `tasks.md` is checked. §6 item 7 is therefore not done, because no arm archives.
 - **3, the OpenSpec pin.** The `interlock-chain` probe at the new pins decides whether OpenSpec stays at 2.3.0. The fallback is 2.0.0 for both arms. Interlock v1.24.0 accepts any OpenSpec from 1.8.0 up, and 2.0.0 is the one version it tests.
 - **3, model ids.** Which ids the CLI resolves `haiku`, `sonnet` and `opus` to is unobserved. A probe that lists the models its transcripts name would show whether the price table covers them.
 - **4, cost pairs.** One unpriced model makes a run's whole cost `unobserved` (`bin/run.mjs` `costFigures`), and the cost test drops that pair. The pairwise tables should count those drops per pair of arms.

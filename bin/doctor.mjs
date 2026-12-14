@@ -40,10 +40,11 @@ import { pathToFileURL } from 'node:url'
 
 import { STATIC_TOOLS } from '../graders/static.mjs'
 import { STATUS, criterion } from '../lib/criterion.mjs'
+import { recipeHash } from '../lib/catalog.mjs'
 import { installCommand } from '../lib/deps.mjs'
 import { gradingEnv, loginShellArgv } from '../lib/env.mjs'
 import { harnessRoot, REPO_ROOT } from '../lib/grade-run.mjs'
-import { assertAuth, assertBypassGuard, assertClaudeCli, DISPOSABLE_RUNNER_VAR, ONLY_PERMISSION_MODE, validatePhase } from '../lib/phase.mjs'
+import { assertAuth, assertBypassGuard, assertClaudeCli, DISPOSABLE_RUNNER_VAR, ONLY_PERMISSION_MODE, phaseRefOf, validatePhase } from '../lib/phase.mjs'
 import { assertScratchRootOutside, realish } from '../lib/scratch.mjs'
 import { resolveCommit } from '../lib/target-git.mjs'
 import { targetReadiness } from '../lib/target-readiness.mjs'
@@ -128,7 +129,7 @@ export function requirementsFor(targets) {
   Object.assign(rows, {
     'work-root': 'the work root lies outside every protected root and this user can create a directory in it',
     'phase.config': "the phase's schema is valid and every cap is a positive number",
-    'phase.probes': 'every probe has a verdict, where the driver requires one (phase-0)',
+    'phase.probes': 'every probe the phase gates on has a passing verdict: the phase-0 probes for phase-0, and each probe an arm in the phase declares',
     'phase.builtin-skills': 'probes/builtin-skills.json was recorded on the phase CLI pin',
     'net.api': 'the Anthropic API is reachable over HTTPS',
     'net.github': 'the hosts the arms clone their source from are reachable over HTTPS',
@@ -436,7 +437,12 @@ export function armToolRow({ tool, needing, wouldNeed, pins, unreadArms = [], pa
   }
   const declared = [...new Set(Object.values(pins))]
   if (declared.length > 1) {
-    return unobserved(id, `the arms in scope pin different ${tool} versions (${list(Object.entries(pins).map(([arm, pin]) => `${arm} ${pin}`))}); pass a phase to check one`)
+    return row(
+      id,
+      STATUS.FAIL,
+      `the arms in scope pin different ${tool} versions (${list(Object.entries(pins).map(([arm, pin]) => `${arm} ${pin}`))})`,
+      'make the arms pin one version; one binary serves every arm on the runner'
+    )
   }
   const need = declared.length === 1 ? { kind: 'equal', pin: declared[0] } : { kind: 'present' }
   const pin = need.kind === 'equal' ? need.pin : null
@@ -561,9 +567,9 @@ export function phaseConfigRow({ given, phase }) {
 export function probesRow({ given, result }) {
   const id = 'phase.probes'
   if (!given) return unobserved(id, NO_PHASE)
-  if (result.refused) return row(id, STATUS.FAIL, result.refused, 'run the probes the message names (node bin/probe.mjs <id>) until each verdict answers its question')
+  if (result.refused) return row(id, STATUS.FAIL, result.refused, 'run the probes the message names (node bin/probe.mjs <id> --phase <phase>) until each verdict passes')
   const ids = Object.keys(result.verdicts)
-  if (ids.length === 0) return row(id, STATUS.NOT_APPLICABLE, 'the driver gates only phase-0 on probe verdicts')
+  if (ids.length === 0) return row(id, STATUS.NOT_APPLICABLE, 'no probe gates this phase')
   return row(id, STATUS.PASS, `${ids.length} verdict(s): ${list(ids)}`)
 }
 
@@ -1162,11 +1168,24 @@ export async function collect({ phaseArg = null, network = false, env = process.
   const probesDir = join(root, 'probes')
   rows.push(await guarded('phase.config', () => phaseConfigRow({ given: scope.given, phase: scope.phase })))
   rows.push(
-    await guarded('phase.probes', () => {
+    await guarded('phase.probes', async () => {
       if (!scope.given) return probesRow({ given: false })
       let result
       try {
-        result = probeGate({ probesDir, phase: scope.phase.id })
+        const phaseRef = phaseRefOf({ root, path: phasePathOf(root, phaseArg), phase: scope.phase })
+        const arms = []
+        for (const name of Array.isArray(scope.phase.arms) ? scope.phase.arms : []) {
+          const declared = catalog.arms[name]?.arm?.probes
+          if (!Array.isArray(declared) || declared.length === 0) continue
+          let recipe
+          try {
+            recipe = await recipeHash(join(root, 'arms', name))
+          } catch {
+            // an unreadable recipe leaves the hash unknown; the gate then refuses a verdict that records one
+          }
+          arms.push({ name, probes: declared, recipe })
+        }
+        result = probeGate({ probesDir, phase: scope.phase.id, config: scope.phase, phaseRef, arms })
       } catch (error) {
         result = { refused: messageOf(error) }
       }

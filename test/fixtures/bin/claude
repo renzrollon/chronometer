@@ -22,6 +22,14 @@
 //   deny          writes src/hello.mjs, ends `success` with two permission_denials
 //   api-error     touches nothing, ends `success` with is_error true and an
 //                 api_error_status, the CLI's shape for a rejected token
+//   opsx-plan     the OpenSpec planning pair, one keyword for both turns because the second
+//                 step resumes the first: turn 0 replies as explore and changes nothing;
+//                 turn 1 creates openspec/changes/add-hello/tasks.md with two unchecked tasks
+//   opsx-plan-empty  the same turn 0; turn 1 creates nothing
+//   opsx-apply    turn 0 edits src/hello.mjs, checks one task and replies `1/2 tasks complete`
+//                 with a question; turn 1 checks the other and replies `2/2 tasks complete`
+//   opsx-apply-stuck  checks one task and replies `1/2 tasks complete` on every turn
+//   opsx-apply-claims replies `2/2 tasks complete` and checks nothing
 //   usage-limit   touches nothing, ends `success` with is_error true, api_error_status
 //                 429 and the CLI's "usage limit reached" text; its assistant message is the
 //                 one the real CLI writes for an API error: model `<synthetic>`, zero usage,
@@ -153,6 +161,23 @@ function writeHello() {
   writeFileSync(join(cwd, 'src', 'hello.mjs'), "export const hello = () => 'hello'\n")
 }
 
+// The OpenSpec scenarios share one change folder and one task list.
+function opsxTasks() {
+  return join(cwd, 'openspec', 'changes', 'add-hello', 'tasks.md')
+}
+function writeOpsxTasks() {
+  mkdirSync(join(cwd, 'openspec', 'changes', 'add-hello'), { recursive: true })
+  writeFileSync(opsxTasks(), '# Tasks\n\n- [ ] 1.1 Add hello\n- [ ] 1.2 Test hello\n')
+}
+/** Check the first unchecked task, if there is one. */
+function checkOneTask() {
+  if (!existsSync(opsxTasks())) return
+  writeFileSync(opsxTasks(), readFileSync(opsxTasks(), 'utf8').replace('- [ ]', '- [x]'))
+}
+function checkedTasks() {
+  return existsSync(opsxTasks()) ? (readFileSync(opsxTasks(), 'utf8').match(/- \[x\]/g) ?? []).length : 0
+}
+
 function finish() {
   let text = 'Done.'
   let subtype = 'success'
@@ -190,6 +215,30 @@ function finish() {
         commit('feat: add hello')
         text = 'Implemented.'
       }
+      break
+    case 'opsx-plan':
+    case 'opsx-plan-empty':
+      if (turn === 0) {
+        text = 'Explored the request. Nothing is written yet.'
+      } else if (state.scenario === 'opsx-plan') {
+        writeOpsxTasks()
+        text = 'Proposed add-hello with its tasks.'
+      } else {
+        text = 'Proposed nothing.'
+      }
+      break
+    case 'opsx-apply':
+      writeHello()
+      checkOneTask()
+      text = turn === 0 ? '1/2 tasks complete\n\nShall I go on with the second task?' : '2/2 tasks complete'
+      break
+    case 'opsx-apply-stuck':
+      writeHello()
+      if (checkedTasks() === 0) checkOneTask()
+      text = '1/2 tasks complete'
+      break
+    case 'opsx-apply-claims':
+      text = '2/2 tasks complete'
       break
     case 'budget':
       writeHello()

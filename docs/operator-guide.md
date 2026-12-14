@@ -219,7 +219,7 @@ The second command adds one HEAD request per host that an arm in the phase needs
     fix: what to do   (on a fail only)
 ```
 
-The status is `pass`, `fail`, `unobserved` (the doctor could not tell, with the reason) or `n/a` (no arm in scope needs it). The last line counts each. The exit code is 0 when no row is `fail` and 1 otherwise; `unobserved` does not fail, but it is counted. It exits 2, before any row, when its command line is unusable (an unknown flag, a phase that does not resolve). Fix every `fail` row from its `fix` line, or look it up in "When a step fails", then rerun until no row fails except `phase.builtin-skills`. That row stays `fail` on a fresh runner until the `builtin-skills` probe in section 4 records `probes/builtin-skills.json`, and the probe is the first step that costs anything. (For `phase-0`, `phase.probes` also stays `fail` until `node bin/probe.mjs all` has run.) The token's value is never printed, only the variable's name.
+The status is `pass`, `fail`, `unobserved` (the doctor could not tell, with the reason) or `n/a` (no arm in scope needs it). The last line counts each. The exit code is 0 when no row is `fail` and 1 otherwise; `unobserved` does not fail, but it is counted. It exits 2, before any row, when its command line is unusable (an unknown flag, a phase that does not resolve). Fix every `fail` row from its `fix` line, or look it up in "When a step fails", then rerun until no row fails except `phase.builtin-skills`. That row stays `fail` on a fresh runner until the `builtin-skills` probe in section 4 records `probes/builtin-skills.json`, and the probe is the first step that costs anything. (For `phase-0`, or a phase whose arm declares probes, `phase.probes` also stays `fail` until the probes have run.) The token's value is never printed, only the variable's name.
 
 Then build and prove the tasks. No model calls are made in this step.
 
@@ -259,7 +259,7 @@ Expected: both commands exit without an error and `probes/builtin-skills.json` e
 runner$ node bin/doctor.mjs phases/plan-mode-smoke.json
 ```
 
-In the printed verdict, `answer` starts with `denial:` or `no denial:`, and the evidence includes a `plan-files` line that names a `plans/….md` file. Any other answer: see "When a step fails". (`node bin/probe.mjs all` runs the full set and is needed only for `phase-0`.)
+In the printed verdict, `answer` starts with `denial:` or `no denial:`, and the evidence includes a `plan-files` line that names a `plans/….md` file. Any other answer: see "When a step fails". (`node bin/probe.mjs all` runs the six probes `phase-0` needs and is needed only for `phase-0`.)
 
 **Smoke phase.** One plan-mode run on T1. On macOS wrap the command in `caffeinate -i` so the machine stays awake; on Linux it is optional.
 
@@ -356,7 +356,7 @@ Each criterion has one of four values. `pass` and `fail` are verdicts. `unobserv
 | `changelog` | `CHANGELOG.md` gained an entry | it gained none | the diff could not be read | not used |
 | `commit-subjects` | every arm commit matches the conventional pattern | some do not | the grading base is not in `meta.json` | the arm made no commit |
 | `arm-committed` | the arm made at least one commit | it made none | the grading base is not in `meta.json` | not used |
-| `workflow-complete` | every evidence glob the arm declares matched | the unmatched globs are named | not used | the arm declares no evidence |
+| `workflow-complete` | every evidence glob the arm declares matched, and every task in the arm's task list is checked | the unmatched globs are named, or the tasks left unchecked are counted | the task list cannot be read | the arm declares no evidence |
 | `autonomy` | no remote, no extra worktree, no `git push` or `gh pr create` | the evidence is listed | `meta.json` listed no remotes or worktrees | not used |
 
 "Not used" means the grader never records that value. The reason behind every value is in that run's `grades.json` (`detail`).
@@ -499,7 +499,7 @@ The table is keyed by doctor row id, then by the driver's own outcomes. Whenever
 | `deps.griddle` | the dependency cache holds no entry for a griddle task in scope; the row is `n/a` when no task in scope uses griddle | run the install command the row prints, once for each task it names |
 | `work-root` | the work root is not creatable, or is inside kettle or the harness | the row names the owner or the ancestor; create the folder for this user or set another `workRoot` |
 | `phase.config` | a cap is null, zero or negative | use a phase whose caps are set |
-| `phase.probes` | a probe verdict is missing (`phase-0`) | `node bin/probe.mjs all` |
+| `phase.probes` | a probe verdict is missing (`phase-0`), or a probe the arm declares has not passed | `node bin/probe.mjs all` for `phase-0`; for a declared probe, the command in the row's detail |
 | `phase.builtin-skills` | `probes/builtin-skills.json` is missing or recorded on another CLI | `node bin/probe.mjs builtin-skills --max-budget-usd 1 --max-turns 2` |
 | `net.api`, `net.github`, `net.pypi` | a host is unreachable | open egress for it; proxy variables are dropped, so egress must be direct |
 | section 3, any task command fails, or `fail` is not 0 | the harness or the kettle copy is broken; nothing was spent | stop and report the output |
