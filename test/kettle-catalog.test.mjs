@@ -17,7 +17,6 @@
 //                           oraclePaths }) -> { outDir }
 //       the baseline plus each oraclePaths file read from featureCommit
 //   targets/kettle/materialize.mjs
-//     kettleRepoPath(env, home) -> path        KETTLE_REPO, else <home>/IdeaProjects/kettle
 //     materializeTask({ manifest, kettleRepo, cacheDir }) -> { dir }
 //       writes <cacheDir>/<task>/<path> for every hidden and oracle path, hash
 //       verified (manifest.sha256[path], SHA-256 of the blob); a mismatch or a
@@ -405,9 +404,10 @@ test('a missing kettle checkout is reported by path, never guessed', async () =>
 })
 
 test('KETTLE_REPO names the checkout, with the documented default', async () => {
-  const { kettleRepoPath } = await load('../targets/kettle/materialize.mjs')
-  assert.equal(kettleRepoPath({ KETTLE_REPO: '/somewhere/kettle' }, '/home/me'), '/somewhere/kettle')
-  assert.equal(kettleRepoPath({}, '/home/me'), '/home/me/IdeaProjects/kettle')
+  const { loadTargets, repoPath } = await load('../lib/targets.mjs')
+  const { kettle } = loadTargets()
+  assert.equal(repoPath(kettle, { KETTLE_REPO: '/somewhere/kettle' }, '/home/me'), '/somewhere/kettle')
+  assert.equal(repoPath(kettle, {}, '/home/me'), '/home/me/IdeaProjects/kettle')
 })
 
 // --- kettle half: oracle cache ----------------------------------------------

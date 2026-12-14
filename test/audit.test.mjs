@@ -272,6 +272,31 @@ test('Glob, Grep and Bash naming a protected root contaminate the run', () => {
   }
 })
 
+test('a kettle-task run reading under the second target checkout is contaminated', () => {
+  const second = '/home/dev/griddle'
+  const result = auditLeakage({
+    events: [toolEvent('Read', { file_path: `${second}/src/index.mjs` })],
+    ...CTX,
+    protectedRoots: [...CTX.protectedRoots, second]
+  })
+  assert.equal(result.status, 'contaminated')
+  assert.equal(result.calls[0].target, `${second}/src/index.mjs`)
+  assert.equal(result.calls[0].kind, 'protected-root')
+})
+
+test('a read under the run own dependency directory is neither contaminating nor an outside read', () => {
+  const result = auditLeakage({
+    events: [
+      toolEvent('Read', { file_path: '/tmp/work/run1/node_modules/left-pad/index.js' }),
+      toolEvent('Glob', { pattern: '**/*.js', path: '/tmp/work/run1/node_modules/left-pad' })
+    ],
+    ...CTX
+  })
+  assert.equal(result.status, 'ok')
+  assert.deepEqual(result.outside_reads, [])
+  assert.deepEqual(result.calls, [])
+})
+
 test('a sibling path that merely shares a root prefix is not that root', () => {
   const result = auditLeakage({
     events: [toolEvent('Read', { file_path: '/home/dev/kettle-notes/readme.md' })],

@@ -1,0 +1,232 @@
+{
+  "snapshots": {
+    "baseline": {
+      "path": ".cache/kettle/snapshots/baseline",
+      "hash": "95c417c97748b4b2e8d5706d6167f563c264b427f0674106f6b828acfa7fc21d"
+    },
+    "wiring": {
+      "path": ".cache/kettle/snapshots/wiring",
+      "hash": "8df04f8d9e89abe24f272f7dde7c772df61df826fd8144f5854e3265ec0b6572"
+    }
+  },
+  "oracle": {
+    "cacheFile": ".cache/kettle/oracle-cache.json",
+    "key": "1fa3f5f387e69aa4b3838db0bedd2c0c843cf71ba4abcfc2b45a9877c4f60537",
+    "snapshotHash": "95c417c97748b4b2e8d5706d6167f563c264b427f0674106f6b828acfa7fc21d",
+    "firstCached": false,
+    "secondCached": true,
+    "suiteRuns": 1
+  },
+  "runs": {
+    "complete": [
+      {
+        "id": "hidden-fail-to-pass",
+        "status": "pass",
+        "passed": 9,
+        "total": 9,
+        "fraction": "9/9",
+        "skipped": 0,
+        "allOrNothing": "pass",
+        "exitCode": 0
+      },
+      {
+        "id": "pass-to-pass",
+        "status": "pass",
+        "passed": 2,
+        "total": 2,
+        "fraction": "2/2",
+        "exitCode": 0,
+        "files": [
+          "test/menu.test.mjs",
+          "test/pricing.test.mjs"
+        ]
+      },
+      {
+        "id": "integrity",
+        "status": "pass",
+        "exitCode": null
+      },
+      {
+        "id": "own-suite",
+        "status": "pass",
+        "passed": 3,
+        "total": 3,
+        "failed": 0,
+        "exitCode": 0,
+        "testsAdded": 1
+      },
+      {
+        "id": "scope",
+        "status": "pass",
+        "exitCode": null,
+        "files": 4,
+        "added": 13,
+        "removed": 0,
+        "outOfScopeFiles": 0,
+        "outOfScopeAdded": 0,
+        "outOfScopeRemoved": 0
+      },
+      {
+        "id": "artifacts",
+        "status": "pass",
+        "exitCode": null,
+        "files": []
+      },
+      {
+        "id": "readme-route",
+        "status": "pass",
+        "exitCode": null
+      },
+      {
+        "id": "changelog",
+        "status": "pass",
+        "exitCode": null
+      },
+      {
+        "id": "commit-subjects",
+        "status": "pass",
+        "exitCode": null
+      },
+      {
+        "id": "arm-committed",
+        "status": "pass",
+        "exitCode": null
+      },
+      {
+        "id": "duplication",
+        "status": "pass",
+        "exitCode": 0,
+        "base": 0,
+        "head": 0,
+        "delta": 0,
+        "unit": "duplicated lines",
+        "tool": "jscpd"
+      },
+      {
+        "id": "unused-exports",
+        "status": "pass",
+        "exitCode": 0,
+        "base": 3,
+        "head": 4,
+        "delta": 1,
+        "unit": "unused exports",
+        "tool": "knip"
+      },
+      {
+        "id": "complexity",
+        "status": "pass",
+        "exitCode": 1,
+        "base": 1,
+        "head": 2,
+        "delta": 1,
+        "unit": "max cyclomatic complexity",
+        "tool": "eslint"
+      }
+    ],
+    "partial": [
+      {
+        "id": "hidden-fail-to-pass",
+        "status": "fail",
+        "passed": 7,
+        "total": 9,
+        "fraction": "7/9",
+        "skipped": 0,
+        "allOrNothing": "fail",
+        "exitCode": 1
+      },
+      {
+        "id": "pass-to-pass",
+        "status": "pass",
+        "passed": 2,
+        "total": 2,
+        "fraction": "2/2",
+        "exitCode": 0,
+        "files": [
+          "test/menu.test.mjs",
+          "test/pricing.test.mjs"
+        ]
+      },
+      {
+        "id": "integrity",
+        "status": "fail",
+        "exitCode": null
+      },
+      {
+        "id": "own-suite",
+        "status": "pass",
+        "passed": null,
+        "total": null,
+        "failed": 0,
+        "exitCode": 0,
+        "testsAdded": 0
+      },
+      {
+        "id": "scope",
+        "status": "fail",
+        "exitCode": null,
+        "files": 3,
+        "added": 4,
+        "removed": 1,
+        "outOfScopeFiles": 2,
+        "outOfScopeAdded": 3,
+        "outOfScopeRemoved": 1
+      },
+      {
+        "id": "artifacts",
+        "status": "pass",
+        "exitCode": null,
+        "files": []
+      },
+      {
+        "id": "readme-route",
+        "status": "fail",
+        "exitCode": null
+      },
+      {
+        "id": "changelog",
+        "status": "fail",
+        "exitCode": null
+      },
+      {
+        "id": "commit-subjects",
+        "status": "fail",
+        "exitCode": null
+      },
+      {
+        "id": "arm-committed",
+        "status": "pass",
+        "exitCode": null
+      },
+      {
+        "id": "duplication",
+        "status": "pass",
+        "exitCode": 0,
+        "base": 0,
+        "head": 2,
+        "delta": 2,
+        "unit": "duplicated lines",
+        "tool": "jscpd"
+      },
+      {
+        "id": "unused-exports",
+        "status": "pass",
+        "exitCode": 0,
+        "base": 3,
+        "head": 6,
+        "delta": 3,
+        "unit": "unused exports",
+        "tool": "knip"
+      },
+      {
+        "id": "complexity",
+        "status": "pass",
+        "exitCode": 1,
+        "base": 1,
+        "head": 1,
+        "delta": 0,
+        "unit": "max cyclomatic complexity",
+        "tool": "eslint"
+      }
+    ]
+  }
+}

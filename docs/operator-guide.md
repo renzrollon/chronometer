@@ -495,6 +495,8 @@ The table is keyed by doctor row id, then by the driver's own outcomes. Whenever
 | `tool.uv`, `tool.openspec` | wrong version for an arm in scope | reinstall the pin from section 2 |
 | `tool.jscpd`, `tool.knip`, `tool.eslint` | the doctor's `PATH` has none, or another version | reinstall the pin from section 2 |
 | `target.kettle` | the checkout, `demo-baseline` or `4a65c70` is missing | clone kettle as in section 1; if a ref is missing the owner reruns the push |
+| `target.griddle` | the griddle checkout, or a commit a griddle task starts from, is missing; the row is `n/a` when no task in scope uses griddle | clone griddle with every branch and tag (no shallow or single-branch clone) to the path the row prints, or fetch the missing commit there |
+| `deps.griddle` | the dependency cache holds no entry for a griddle task in scope; the row is `n/a` when no task in scope uses griddle | run the install command the row prints, once for each task it names |
 | `work-root` | the work root is not creatable, or is inside kettle or the harness | the row names the owner or the ancestor; create the folder for this user or set another `workRoot` |
 | `phase.config` | a cap is null, zero or negative | use a phase whose caps are set |
 | `phase.probes` | a probe verdict is missing (`phase-0`) | `node bin/probe.mjs all` |

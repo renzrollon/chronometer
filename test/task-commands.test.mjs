@@ -1,0 +1,244 @@
+// bin/tasks.mjs and bin/grade.mjs resolve everything through the target (pluggable-eval-targets
+// task 2.7; task-catalog "Oracle check"; eval-targets "Targets resolve in one place").
+//
+// The fixture root declares one target, `fixture`: a project directory `app`, the node-test runner
+// and a stub install that writes `app/node_modules/mode.txt`. Its checkout is a two-commit git
+// repository (the starting commit and the commit that holds the oracle and the hidden test). The
+// task ids are `fx-1` and `fx-2`, never `T<n>`. Nothing here reads kettle or runs a package manager.
+
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { after, describe, test } from 'node:test'
+
+import { main as gradeMain } from '../bin/grade.mjs'
+import { main as targetsMain } from '../bin/targets.mjs'
+import { main, oracleCacheFile, runOracleSuite } from '../bin/tasks.mjs'
+import { loadTargets } from '../lib/targets.mjs'
+
+const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'chrono-task-commands-')))
+after(() => rmSync(TMP, { recursive: true, force: true }))
+
+const sha256 = text => createHash('sha256').update(text).digest('hex')
+const write = (path, text) => {
+  mkdirSync(dirname(path), { recursive: true })
+  writeFileSync(path, text)
+}
+
+const GIT_ENV = {
+  PATH: process.env.PATH,
+  HOME: TMP,
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_SYSTEM: '/dev/null',
+  GIT_AUTHOR_NAME: 't',
+  GIT_AUTHOR_EMAIL: 't@example.invalid',
+  GIT_COMMITTER_NAME: 't',
+  GIT_COMMITTER_EMAIL: 't@example.invalid'
+}
+const git = (repo, ...args) => execFileSync('git', ['-c', 'commit.gpgsign=false', '-C', repo, ...args], { env: GIT_ENV, encoding: 'utf8' }).trim()
+
+// The stub install: the project directory gets a dependency directory with one marker file.
+const INSTALL = "const fs = require('node:fs'); fs.mkdirSync('node_modules', { recursive: true }); fs.writeFileSync('node_modules/mode.txt', 'stub')"
+
+// The baseline test and the hidden test both fail unless they run in `app` with the copy placed.
+const BASELINE_TEST = `import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { basename } from 'node:path'
+test('the baseline test runs in the project directory', () => assert.equal(basename(process.cwd()), 'app'))
+`
+const HIDDEN_TEST = `import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { value } from '../src/thing.mjs'
+test('the dependency copy is placed', () => assert.ok(existsSync('node_modules/mode.txt')))
+test('the oracle source is overlaid', () => assert.equal(value, 1))
+`
+const SOURCE_BASE = 'export const value = 0\n'
+const SOURCE_ORACLE = 'export const value = 1\n'
+
+const HIDDEN = 'app/test/thing.test.mjs'
+const ORACLE = 'app/src/thing.mjs'
+
+/** A harness root with the fixture target, two tasks and a checkout; returns the pieces and a runner. */
+function fixture() {
+  const repo = join(mkdtempSync(join(TMP, 'repo-')), 'checkout')
+  const root = mkdtempSync(join(TMP, 'root-'))
+  mkdirSync(repo, { recursive: true })
+  git(repo, 'init', '-q', '-b', 'main')
+  write(join(repo, 'app', 'lock.json'), '{}\n')
+  write(join(repo, 'app', 'package.json'), `${JSON.stringify({ name: 'fixture-app', private: true, scripts: { test: 'node --test' } }, null, 2)}\n`)
+  write(join(repo, 'app', 'src', 'thing.mjs'), SOURCE_BASE)
+  write(join(repo, 'app', 'test', 'a.test.mjs'), BASELINE_TEST)
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-q', '-m', 'base')
+  const base = git(repo, 'rev-parse', 'HEAD')
+  write(join(repo, ORACLE), SOURCE_ORACLE)
+  write(join(repo, HIDDEN), HIDDEN_TEST)
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-q', '-m', 'feature')
+  const commit = git(repo, 'rev-parse', 'HEAD')
+
+  const declaration = {
+    name: 'fixture',
+    repo: { env: 'FIXTURE_REPO', default: join(repo, 'unused') },
+    projectDir: 'app',
+    node: '20.0.0',
+    runner: 'node-test',
+    install: { argv: ['node', '-e', INSTALL], inputs: ['app/lock.json'], dir: 'app/node_modules' },
+    testFiles: ['app/test/**/*.test.mjs'],
+    testPaths: ['app/test/**'],
+    sourcePaths: ['app/src/**'],
+    frozen: [],
+    strip: [],
+    requiredAllowed: [],
+    staticTools: [],
+    briefLine: 'fixture',
+    checkCommit: base
+  }
+  write(join(root, 'targets', 'fixture', 'target.json'), `${JSON.stringify(declaration, null, 2)}\n`)
+  for (const task of ['fx-1', 'fx-2']) {
+    const manifest = {
+      task,
+      target: 'fixture',
+      base,
+      commit,
+      hidden: [HIDDEN],
+      oracle: [ORACLE],
+      sha256: { [HIDDEN]: sha256(HIDDEN_TEST), [ORACLE]: sha256(SOURCE_ORACLE) }
+    }
+    write(join(root, 'tasks', task, 'task.json'), `${JSON.stringify(manifest, null, 2)}\n`)
+    write(join(root, 'tasks', task, 'allowed.txt'), 'app/src/**\napp/test/**\n')
+    write(join(root, 'tasks', task, 'brief.md'), 'Make the value one.\n\nfixture\n')
+    write(join(root, 'tasks', task, 'contract.md'), 'app/src/thing.mjs holds the value.\n')
+  }
+
+  const env = { PATH: process.env.PATH, HOME: TMP, FIXTURE_REPO: repo }
+  const out = []
+  const err = []
+  const run = (...argv) => main(argv, { env, root, log: line => out.push(line), error: line => err.push(line) })
+  const install = (...argv) => targetsMain(argv, { env, root, log: line => out.push(line), error: line => err.push(line) })
+  const text = () => [...out, ...err].join('\n')
+  return { repo, root, env, base, commit, run, install, out, err, text, target: () => loadTargets(root).fixture }
+}
+
+describe('oracle: the suite runs through the runner adapter in the project directory', () => {
+  test('a missing dependency entry is not a pass, is not recorded, and names the install command', async () => {
+    const f = fixture()
+    assert.equal(await f.run('oracle', 'fx-1'), 1)
+    assert.match(f.text(), /node bin\/targets\.mjs install fixture --task fx-1/)
+    assert.ok(!f.out.some(line => /oracle check passed/.test(line)), f.text())
+    const file = oracleCacheFile(f.root, f.target())
+    const recorded = existsSync(file) ? Object.keys(JSON.parse(readFileSync(file, 'utf8'))) : []
+    assert.deepEqual(recorded, [], 'a failed check records nothing')
+  })
+
+  test('with the dependency entry placed, the hidden and baseline tests pass from the project directory', async () => {
+    const f = fixture()
+    await f.run('oracle', 'fx-1')
+    assert.equal(await f.install('install', 'fixture', '--task', 'fx-1'), 0, f.text())
+    f.out.length = 0
+    f.err.length = 0
+    assert.equal(await f.run('oracle', 'fx-1'), 0, f.text())
+    assert.deepEqual(f.out, ['fx-1: oracle check passed'])
+  })
+
+  test('runOracleSuite takes the target and reports every test it ran', async () => {
+    const f = fixture()
+    await f.run('materialize', 'fx-1')
+    await f.run('oracle', 'fx-1')
+    await f.install('install', 'fixture', '--task', 'fx-1')
+    const snapshotDir = join(f.root, '.cache', 'fixture', 'snapshots', readdirSync(join(f.root, '.cache', 'fixture', 'snapshots'))[0])
+    const manifest = JSON.parse(readFileSync(join(f.root, 'tasks', 'fx-1', 'task.json'), 'utf8'))
+    const ran = runOracleSuite({
+      manifest,
+      target: f.target(),
+      snapshotDir,
+      materializedDir: join(f.root, '.cache', 'fixture', 'fx-1'),
+      parentEnv: f.env,
+      repoRoot: f.root,
+      scratchBase: mkdtempSync(join(TMP, 'scratch-'))
+    })
+    assert.deepEqual(ran, { passed: true, output: '3 tests passed' })
+  })
+})
+
+describe('oracle cache and snapshots are per target', () => {
+  test('the cache file is <cacheDir>/oracle-cache.json, and a second run reuses the pass', async () => {
+    const f = fixture()
+    await f.run('oracle', 'fx-1')
+    await f.install('install', 'fixture', '--task', 'fx-1')
+    assert.equal(await f.run('oracle', 'fx-1'), 0, f.text())
+
+    const file = oracleCacheFile(f.root, f.target())
+    assert.equal(file, join(f.root, '.cache', 'fixture', 'oracle-cache.json'))
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, 'utf8'))), ['fx-1'])
+    assert.ok(!existsSync(join(f.root, '.cache', 'kettle')), 'nothing was written under another target')
+
+    f.out.length = 0
+    assert.equal(await f.run('oracle', 'fx-1'), 0)
+    assert.match(f.out[0], /reusing the cached pass/)
+  })
+
+  test('the snapshot of a base task is built from the base commit under the target cache', async () => {
+    const f = fixture()
+    await f.run('oracle', 'fx-1')
+    const snapshots = join(f.root, '.cache', 'fixture', 'snapshots')
+    const [id] = readdirSync(snapshots)
+    assert.match(id, new RegExp(`^${f.base.slice(0, 12)}-[0-9a-f]{8}$`))
+    assert.ok(existsSync(join(snapshots, id, 'app', 'src', 'thing.mjs')))
+    assert.equal(readFileSync(join(snapshots, id, 'app', 'src', 'thing.mjs'), 'utf8'), SOURCE_BASE)
+  })
+})
+
+describe('a task id that is not T<n>', () => {
+  test('materialize accepts it, and `all` means every directory under tasks/', async () => {
+    const f = fixture()
+    assert.equal(await f.run('materialize', 'fx-1'), 0, f.text())
+    assert.deepEqual(readFileSync(join(f.root, '.cache', 'fixture', 'fx-1', ORACLE), 'utf8'), SOURCE_ORACLE)
+    assert.ok(!existsSync(join(f.root, '.cache', 'fixture', 'fx-2')))
+    assert.equal(await f.run('materialize', 'all'), 0, f.text())
+    assert.ok(existsSync(join(f.root, '.cache', 'fixture', 'fx-2', HIDDEN)))
+  })
+
+  test('an id that is not a directory under tasks/ is refused with the list', async () => {
+    const f = fixture()
+    await assert.rejects(f.run('materialize', 'T1'), /T1 is not a task; use one of fx-1, fx-2 or "all"/)
+    await assert.rejects(f.run('oracle', 'nope'), /use one of fx-1, fx-2/)
+  })
+
+  test('oracle accepts it, and `all` runs every task', async () => {
+    const f = fixture()
+    await f.run('oracle', 'all')
+    await f.install('install', 'fixture', '--task', 'fx-1')
+    f.out.length = 0
+    f.err.length = 0
+    assert.equal(await f.run('oracle', 'all'), 0, f.text())
+    assert.deepEqual(f.out.map(line => line.split(':')[0]), ['fx-1', 'fx-2'])
+  })
+
+  test('grade oracle accepts it, and `all` grades every task', async () => {
+    const f = fixture()
+    await f.run('materialize', 'all')
+    await f.run('oracle', 'all')
+    await f.install('install', 'fixture', '--task', 'fx-1')
+    const lines = []
+    const code = gradeMain(['oracle', 'all', '--work-root', mkdtempSync(join(TMP, 'work-'))], {
+      env: { ...f.env, CHRONOMETER_ROOT: f.root },
+      log: line => lines.push(line)
+    })
+    assert.equal(code, 0, lines.join('\n'))
+    assert.deepEqual(lines.filter(line => /oracle grade/.test(line)).map(line => line.split(':')[0]), ['fx-1', 'fx-2'])
+    assert.ok(lines.every(line => !/not a defined task|not a task/.test(line)), lines.join('\n'))
+  })
+})
+
+describe('validate', () => {
+  test('prints the task count and the target count of the shipped catalog', async () => {
+    const out = []
+    assert.equal(await main(['validate'], { env: {}, log: line => out.push(line), error: line => out.push(line) }), 0, out.join('\n'))
+    assert.deepEqual(out, ['catalog valid: 10 tasks, 2 targets'])
+  })
+})

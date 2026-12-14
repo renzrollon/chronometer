@@ -31,6 +31,7 @@ import { runShellStep } from '../lib/claude-p.mjs'
 import { cleanChildEnv, loginShellArgv } from '../lib/env.mjs'
 import { assertBypassGuard, assertClaudeCli } from '../lib/phase.mjs'
 import { assertScratchRootOutside, protectedRoots, realish } from '../lib/scratch.mjs'
+import { cacheDir, loadTargets, repoPath } from '../lib/targets.mjs'
 import { dedupeByMessageId, findInit, parseStream } from '../lib/stream.mjs'
 import { checkoutWorkBranch, createWorkDir, initBaseline } from '../lib/workdir.mjs'
 
@@ -397,7 +398,6 @@ function loadPhase(phaseFile) {
  * @param {string} [o.probesDir] default <repo>/probes
  * @param {string} [o.scratchRoot] default <system tmp>/chronometer-probes
  * @param {string} [o.snapshotDir] the baseline snapshot, default .cache/kettle/snapshots/baseline
- * @param {string} [o.kettleRepo]
  * @param {string} [o.stamp]
  * @param {string} [o.phaseFile] default phases/phase-0.json
  * @param {number} [o.maxTurns] @param {number} [o.maxBudgetUsd] @param {number} [o.timeoutMinutes]
@@ -410,13 +410,13 @@ export async function runProbe(id, o = {}) {
   const repoRoot = o.repoRoot ?? ROOT
   const probesDir = o.probesDir ?? join(repoRoot, 'probes')
   const scratchRoot = o.scratchRoot ?? join(tmpdir(), 'chronometer-probes')
-  const snapshotDir = o.snapshotDir ?? join(repoRoot, '.cache', 'kettle', 'snapshots', 'baseline')
+  const snapshotDir = o.snapshotDir ?? join(cacheDir(repoRoot, loadTargets(repoRoot).kettle), 'snapshots', 'baseline')
   const stamp = o.stamp ?? new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
   const phase = loadPhase(o.phaseFile ?? join(repoRoot, 'phases', `${DEFAULT_PHASE}.json`))
 
   // Everything that can refuse does so before anything is created or spawned.
   assertBypassGuard(phase, env)
-  const roots = protectedRoots({ repoRoot, kettleRepo: o.kettleRepo, env })
+  const roots = protectedRoots({ repoRoot, env })
   assertScratchRootOutside(scratchRoot, roots)
   if (!existsSync(snapshotDir) || !statSync(snapshotDir).isDirectory()) {
     throw new Error(`the baseline snapshot ${snapshotDir} does not exist; build it first (node bin/tasks.mjs oracle T1)`)
@@ -584,12 +584,12 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
     timeoutMinutes: number(flags['timeout-minutes'], 'timeout-minutes'),
     keep: flags.keep === true
   }
-  if (!options.snapshotDir && !existsSync(join(ROOT, '.cache', 'kettle', 'snapshots', 'baseline'))) {
+  const kettle = loadTargets(ROOT).kettle
+  const baselineDir = join(cacheDir(ROOT, kettle), 'snapshots', 'baseline')
+  if (!options.snapshotDir && !existsSync(baselineDir)) {
     const { buildBaselineSnapshot } = await import('../targets/kettle/snapshot.mjs')
-    const { kettleRepoPath } = await import('../targets/kettle/materialize.mjs')
-    await buildBaselineSnapshot({ kettleRepo: kettleRepoPath(env), outDir: join(ROOT, '.cache', 'kettle', 'snapshots', 'baseline') })
+    await buildBaselineSnapshot({ kettleRepo: repoPath(kettle, env), outDir: baselineDir })
   }
-  options.kettleRepo = (await import('../targets/kettle/materialize.mjs')).kettleRepoPath(env)
 
   let worst = 0
   for (const id of target === 'all' ? ALL_PROBES : [target]) {

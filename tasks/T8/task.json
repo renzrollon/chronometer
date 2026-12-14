@@ -1,5 +1,6 @@
 {
   "task": "T8",
+  "target": "kettle",
   "snapshot": "baseline",
   "commit": "4a65c70c8b8b270054231ea966c5c71b0c6db768",
   "hidden": [

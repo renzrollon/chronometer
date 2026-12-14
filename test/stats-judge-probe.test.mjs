@@ -47,7 +47,7 @@
 //     minP, underpowered, droppedPairs, reason }], seed.  Markdown sections: ## Runs (smoke only), ## Headline, per-task, per-arm, static.
 //
 // bin/probe.mjs
-//   runProbe(id, { env, probesDir, scratchRoot, snapshotDir, kettleRepo, stamp })
+//   runProbe(id, { env, probesDir, scratchRoot, snapshotDir, stamp })
 //       -> { exitCode, verdictPath, verdict }
 //   probeGate({ probesDir, phase })             throws naming the first missing probe for phase-0
 //   checkBuiltinSkills({ file, cli })           throws naming both versions on a mismatch
@@ -851,6 +851,43 @@ describe('judge prep: prompts', () => {
 // Calibration
 // ---------------------------------------------------------------------------------------------
 
+describe('judge: runs of another target', () => {
+  let judge;
+  before(async () => {
+    judge = await load('bin/judge.mjs');
+  });
+
+  const mk = (id, target, arm) => ({
+    id, task: id, rep: 1, arm, status: 'ok', target, modelUsage: { 'claude-opus-5-5': {} },
+    diff: `diff --git a/src/f.mjs b/src/f.mjs\n--- /dev/null\n+++ b/src/f.mjs\n@@ -0,0 +1 @@\n+// ${id}\n`,
+  });
+
+  it('judges the kettle run and lists the other target run as not judged, with the target named', async () => {
+    const prompts = [];
+    const call = async ({ prompt }) => {
+      prompts.push(prompt);
+      return { stdout: '', stderr: '', exitCode: 1, timedOut: false, error: 'stub' };
+    };
+    const { files, notJudged, excluded } = await judge.judgeBatch({
+      runs: [mk('T1', 'kettle', 'vibe'), mk('K1', 'griddle', 'vibe')],
+      phaseId: 'mixed',
+      judgeModel: 'claude-fable-5-1',
+      conventions: 'conventions',
+      briefs: Object.fromEntries(['language', 'architecture', 'qa', 'technical-lead', 'domain', 'friction'].map((d) => [d, `brief ${d}`])),
+      call,
+    });
+    assert.deepEqual([...files.keys()], ['T1'], 'one judged run, with a judge.json');
+    assert.deepEqual(notJudged, [{ id: 'K1', target: 'griddle', reason: 'target griddle is not supported by the judge yet' }]);
+    assert.ok(!excluded.some((e) => e.id === 'K1'));
+    assert.ok(prompts.length > 0 && prompts.every((p) => !p.includes('K1')), 'no prompt carries the other target run');
+  });
+
+  it('reads the target of a run from its task manifest', () => {
+    assert.equal(judge.targetNameOfTask('T1'), 'kettle');
+    assert.equal(judge.targetNameOfTask('no-such-task'), null);
+  });
+});
+
 describe('judge calibration', () => {
   let prep;
   before(async () => {
@@ -1192,8 +1229,9 @@ describe('probes', () => {
       ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l))
       : [];
   };
-  const options = (extra = {}) => ({
+  const options = ({ kettleRepo = path.join(tmp('chrono-kettle-'), 'kettle'), ...extra } = {}) => ({
     env: {
+      KETTLE_REPO: kettleRepo,
       HOME: home,
       USER: 'tester',
       PATH: `${stubDir}${path.delimiter}${process.env.PATH}`,
@@ -1206,7 +1244,6 @@ describe('probes', () => {
     probesDir: tmp('chrono-probes-'),
     scratchRoot: tmp('chrono-scratch-'),
     snapshotDir,
-    kettleRepo: path.join(tmp('chrono-kettle-'), 'kettle'),
     stamp: '20261022T120000Z',
     ...extra,
   });

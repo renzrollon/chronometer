@@ -1,17 +1,20 @@
 // Own suite (outcome-grading spec; design D26, D29): the arm's own test command on the tree as the
 // arm left it, in a checkout of HEAD that no other grader has touched.
 //
-// The command is the run tree's `scripts.test`, run through the shell with node_modules/.bin on
-// PATH, as `npm test` would. (Unlike the hidden and pass-to-pass graders, this one is meant to
-// follow what the arm wrote; integrity is what flags a changed script.)
+// The command is the project's `scripts.test` (the package.json in the target's project directory
+// of the run tree), run through the shell in that directory with its node_modules/.bin on PATH,
+// as `npm test` would; for a target with an install that directory is the dependency copy.
+// (Unlike the hidden and pass-to-pass graders, this one is meant to follow what the arm wrote;
+// integrity is what flags a changed script.)
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { STATUS, criterion } from '../lib/criterion.mjs'
 import { gradingEnv } from '../lib/env.mjs'
-import { parseNodeTestCounts, shell } from '../lib/shell.mjs'
-import { brief, executionGate, isTestPath, readDiff } from './common.mjs'
+import { adapterOf } from '../lib/runners/index.mjs'
+import { shell } from '../lib/shell.mjs'
+import { brief, executionGate, isTestPath, projectDirIn, readDiff } from './common.mjs'
 
 const TEST_DECLARATION = /^\s*(?:test|it)(?:\.(?:only|todo|skip))?\s*\(/
 
@@ -29,18 +32,19 @@ export function countAddedTests(files) {
 }
 
 /**
- * @param {{ dir: string, base: string, oracle?: boolean, parentEnv?: object, diff?: object[] }} o
+ * @param {{ dir: string, base: string, target: object, oracle?: boolean, parentEnv?: object, diff?: object[] }} o
  */
-export function gradeOwnSuite({ dir, base, oracle = false, parentEnv = process.env, diff }) {
+export function gradeOwnSuite({ dir, base, target, oracle = false, parentEnv = process.env, diff }) {
   const id = 'own-suite'
   const gate = executionGate({ oracle, parentEnv })
   if (!gate.allowed) return criterion(id, { status: STATUS.UNOBSERVED, detail: gate.reason })
 
+  const projectDir = projectDirIn(dir, target)
   let command
   try {
-    command = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')).scripts?.test
+    command = JSON.parse(readFileSync(join(projectDir, 'package.json'), 'utf8')).scripts?.test
   } catch (error) {
-    return criterion(id, { status: STATUS.FAIL, detail: `no readable package.json in the run tree: ${error.code ?? error.message}` })
+    return criterion(id, { status: STATUS.FAIL, detail: `no readable package.json in the project directory of the run tree: ${error.code ?? error.message}` })
   }
   if (typeof command !== 'string' || command.trim() === '') {
     return criterion(id, { status: STATUS.FAIL, detail: 'package.json has no scripts.test' })
@@ -54,10 +58,12 @@ export function gradeOwnSuite({ dir, base, oracle = false, parentEnv = process.e
   }
 
   const env = gradingEnv({ parentEnv })
-  env.PATH = [join(dir, 'node_modules', '.bin'), env.PATH].filter(Boolean).join(':')
-  const run = shell(command, { cwd: dir, env })
-  const counts = parseNodeTestCounts(run.stdout + '\n' + run.stderr)
-  const failed = counts.failed ?? (run.exitCode === 0 ? 0 : null)
+  env.PATH = [join(projectDir, 'node_modules', '.bin'), env.PATH].filter(Boolean).join(':')
+  const run = shell(command, { cwd: projectDir, env })
+  const read = adapterOf(target).counts(run.stdout + '\n' + run.stderr, { exitCode: run.exitCode })
+  const counts = read ?? { total: null, passed: null, failed: null, failures: [] }
+  const countsReason = read === null ? `the output held no counts the ${target.runner} runner reads` : null
+  const failed = counts.failed
   const pass = !run.error && run.exitCode === 0
   let detail
   if (run.error) detail = `the test command did not complete: ${run.error}`
@@ -72,6 +78,7 @@ export function gradeOwnSuite({ dir, base, oracle = false, parentEnv = process.e
     passed: counts.passed,
     failed,
     failures: counts.failures,
+    ...(countsReason === null ? {} : { countsReason }),
     testsAdded
   })
 }

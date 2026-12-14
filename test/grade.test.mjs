@@ -16,7 +16,7 @@
 //                        rebuildRun({snapshotDir, runDir, dest}) -> {dir, baseline, head}
 //                        A stored run dir holds meta.json {baseline, gradingBase, head, commits[{sha, subject}]
 //                        newest first, remotes, worktrees, oracle?} and run.bundle.
-//   graders/hidden.mjs   testArgv(files) -> argv array running `node --test` on exactly those files
+//   lib/runners/node-test.mjs  argv({files}) -> argv array running `node --test` on exactly those files
 //   graders/static-tools.json   {"jscpd": "5.4.0", "knip": "6.40.0", "eslint": "10.12.0"}
 //   lib/grade-run.mjs    gradeRun({runDir, snapshotDir, hiddenDir, hiddenPaths, allowed, workRoot})
 //                        -> {criteria, tally}. Reads CHRONOMETER_DISPOSABLE_RUNNER and PATH from
@@ -51,8 +51,10 @@ import { parseUnifiedDiff } from '../lib/diff.mjs'
 import { matchGlob, matchesAny, parseGlobList } from '../lib/globs.mjs'
 import { ARTIFACT_GLOBS, isArtifactPath } from '../lib/artifact-paths.mjs'
 import { createWorkdir, rebuildRun, writeBundle } from '../lib/workdir.mjs'
-import { outcomeFields, testArgv, verdict } from '../graders/hidden.mjs'
+import { outcomeFields, verdict } from '../graders/hidden.mjs'
+import { argv as nodeTestArgv } from '../lib/runners/node-test.mjs'
 import { gradeRun, oracleFailures } from '../lib/grade-run.mjs'
+import { loadTargets } from '../lib/targets.mjs'
 import { STATIC_TOOLS, gradeDuplication } from '../graders/static.mjs'
 
 // --- scaffolding -------------------------------------------------------------
@@ -301,7 +303,7 @@ function once(key, build) {
 async function grade(runDir, { runner = false, allowed = ALLOWED, hidden = HIDDEN.soldOut, hiddenPaths = ['test/sold-out.test.mjs'], path = PATH_PLAIN, env = {} } = {}) {
   return withEnv(
     { PATH: path, CHRONOMETER_DISPOSABLE_RUNNER: runner ? '1' : undefined, ...env },
-    () => gradeRun({ runDir, snapshotDir: SNAPSHOT, hiddenDir: hidden, hiddenPaths, allowed, workRoot: CHECKOUTS })
+    () => gradeRun({ runDir, snapshotDir: SNAPSHOT, hiddenDir: hidden, hiddenPaths, allowed, target: loadTargets().kettle, workRoot: CHECKOUTS })
   )
 }
 
@@ -619,12 +621,12 @@ describe('canonical artifact list', () => {
   })
 })
 
-// --- testArgv and the static-tool pins -----------------------------------------
+// --- the node-test command and the static-tool pins -----------------------------
 
 describe('hidden-test command and tool pins', () => {
-  it('testArgv runs node --test on exactly the listed files, never a package script', () => {
+  it('the node-test adapter runs node --test on exactly the listed files, never a package script', () => {
     const files = ['test/sold-out.test.mjs', 'test/receipt.test.mjs']
-    const argv = testArgv(files)
+    const argv = nodeTestArgv({ files })
     assert.ok(Array.isArray(argv))
     assert.deepEqual(argv.slice(0, 2), ['node', '--test'])
     assert.deepEqual(argv.slice(-files.length), files)
@@ -1003,7 +1005,7 @@ describe('integrity', () => {
   it('fails when legacy-csv is not byte-identical, even by an added line', async () => {
     const c = await integrity('legacy', [{ append: { 'test/legacy-csv.test.mjs': '\n// touched\n' }, commit: 'test: csv' }])
     assert.equal(c.status, 'fail')
-    assert.deepEqual(rules(c), ['legacy-csv-changed'])
+    assert.deepEqual(rules(c), ['frozen-file-changed'])
   })
 
   it('fails an added dependencies or devDependencies entry', async () => {

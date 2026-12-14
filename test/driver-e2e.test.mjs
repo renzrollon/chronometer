@@ -21,6 +21,11 @@
 //               phase with exit 75 and no row; a shell step whose transcript
 //               only names a limit is stalled as usual
 //   e2e-no-contract  a task without contract.md is refused at precondition 1
+//   e2e-kettle-tree  a kettle run's work tree before its scaffold: the snapshot and .git only
+//   fxt-*       a second harness root whose task belongs to a target of its own, with a project
+//               directory and a stub install: the dependency copy is in the work tree before the
+//               scaffold and in none of the driver's commits, a failed copy is a setup failure, and
+//               a missing entry or a Node below the floor refuses the phase
 //
 // Contract this file assumes of the code under test (written before it, so
 // these are the names tasks 2.x and 3.x must provide, or amend here on purpose):
@@ -58,13 +63,17 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { installDeps } from '../lib/deps.mjs'
 import { MODEL_PRICES } from '../lib/prices.mjs'
+import { buildArchiveSnapshot } from '../lib/snapshot.mjs'
+import { loadTargets, snapshotOf } from '../lib/targets.mjs'
+import { git, initBaseline, rebuildRun } from '../lib/workdir.mjs'
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const STUB_BIN = join(REPO, 'test', 'fixtures', 'bin')
@@ -143,6 +152,11 @@ const ARMS = {
       '#!/bin/sh\nset -e\nmkdir -p "$CHRONOMETER_ARM_DIR/cli"\nprintf \'#!/bin/sh\\necho clone-ran > clone-ran\\n\' > "$CHRONOMETER_ARM_DIR/cli/fx-tool"\nchmod +x "$CHRONOMETER_ARM_DIR/cli/fx-tool"\n',
     steps: [shellCommand('fx-tool')],
   },
+  // Its setup lists the work tree as it stands before anything is added to it.
+  'fx-tree': {
+    setupBody: '#!/bin/sh\nset -e\nls -A > "$HOME/kettle-top.txt"\nfind . -path ./.git -prune -o -type f -print > "$HOME/kettle-tree.txt"\n',
+    steps: [shellCommand('true')],
+  },
   'fx-bad-setup': { setupExit: 1, steps: [claudeStep('plain')] },
   'fx-spawn': { steps: [claudeStep('die-early')] },
   'fx-subtype': { steps: [claudeStep('weird-subtype')] },
@@ -202,7 +216,7 @@ function buildRoot(base) {
   const hashes = files => Object.fromEntries(Object.entries(files).map(([path, text]) => [path, sha256(text)]))
   writeFileSync(
     join(task, 'task.json'),
-    JSON.stringify({ id: 'T1', snapshot: 'fixture', sourceCommit: 'fixture', hidden: hashes(HIDDEN), oracle: hashes(ORACLE) }, null, 2) + '\n',
+    JSON.stringify({ id: 'T1', target: 'kettle', snapshot: 'fixture', sourceCommit: 'fixture', hidden: hashes(HIDDEN), oracle: hashes(ORACLE) }, null, 2) + '\n',
   )
 
   const cache = join(root, '.cache', 'kettle')
@@ -776,6 +790,18 @@ describe('driver end to end', { timeout: 600_000 }, () => {
     })
   })
 
+  describe('a kettle run', () => {
+    test('starts with no checkout, and its work tree holds the snapshot and .git only before the scaffold', () => {
+      assert.ok(!existsSync(join(env.home, 'IdeaProjects')), 'the fixture home holds no checkout')
+      runPhase(env, writePhase(env, 'e2e-kettle-tree', ['fx-tree']))
+      assert.equal(rowOf(env, 'e2e-kettle-tree', 'fx-tree').status, 'ok')
+      const listed = readFileSync(join(env.home, 'kettle-tree.txt'), 'utf8').split('\n').filter(Boolean).map(line => line.replace(/^\.\//, ''))
+      assert.deepEqual(listed.sort(), Object.keys(SNAPSHOT).sort())
+      const top = readFileSync(join(env.home, 'kettle-top.txt'), 'utf8').split('\n').filter(Boolean)
+      assert.deepEqual(top.sort(), ['.git', ...new Set(Object.keys(SNAPSHOT).map(path => path.split('/')[0]))].sort())
+    })
+  })
+
   describe('a task without contract.md', () => {
     const PHASE = 'e2e-no-contract'
     const TASK = 'T-no-contract'
@@ -799,5 +825,251 @@ describe('driver end to end', { timeout: 600_000 }, () => {
         rmSync(dir, { recursive: true, force: true })
       }
     })
+  })
+})
+
+// --------------------------------------------- a target with dependencies of its own
+
+const FXT_TASK = 'fxt-1'
+const FXT_DEPS = 'app/node_modules'
+const FXT_TARGET = {
+  name: 'fxt',
+  repo: { env: 'FXT_REPO', default: '~/chrono-fxt-not-there' },
+  projectDir: 'app',
+  node: '20.0.0',
+  runner: 'node-test',
+  install: {
+    argv: ['node', '-e', "const fs = require('fs'); fs.mkdirSync('node_modules/dep', { recursive: true }); fs.writeFileSync('node_modules/dep/index.mjs', 'export const dep = 1\\n')"],
+    inputs: ['app/package.json', 'app/lock.json'],
+    dir: FXT_DEPS,
+  },
+  testFiles: ['app/test/**/*.test.mjs'],
+  testPaths: ['app/test/**'],
+  sourcePaths: ['app/src/**'],
+  frozen: ['app/lock.json'],
+  strip: [],
+  requiredAllowed: [],
+  staticTools: [],
+  briefLine: 'tests required',
+  checkCommit: 'b'.repeat(40),
+}
+// The target's own ignore file says nothing about the dependency directory.
+const FXT_BASE = {
+  '.gitignore': 'dist/\n',
+  'app/package.json': JSON.stringify({ name: 'fxt-app', private: true, type: 'module', scripts: { test: 'node --test' } }) + '\n',
+  'app/lock.json': 'lock-v1\n',
+  'app/src/index.mjs': 'export const base = () => 1\n',
+  'app/test/base.test.mjs':
+    "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { dep } from 'dep/index.mjs'\nimport { base } from '../src/index.mjs'\n\ntest('base is the dependency', () => assert.equal(base(), dep))\n",
+}
+const FXT_HIDDEN = { 'app/test/hello.test.mjs': HIDDEN['test/hello.test.mjs'] }
+const FXT_ORACLE = { 'app/src/hello.mjs': ORACLE['src/hello.mjs'] }
+const WRITE_HELLO = "printf \"export const hello = () => 'hello'\\n\" > app/src/hello.mjs"
+const DROP_RULES = 'rm -f .gitignore .git/info/exclude'
+
+describe('driver end to end on a target with dependencies', { timeout: 600_000 }, () => {
+  const base = mkdtempSync(join(tmpdir(), 'chronometer-e2e-fxt-'))
+  const env = { base, root: join(base, 'root'), home: join(base, 'home'), workRoot: join(base, 'work') }
+  const declarationFile = join(env.root, 'targets', 'fxt', 'target.json')
+  const target = () => loadTargets(env.root).fxt
+  const cache = join(env.root, '.cache', 'fxt')
+  let snapshotDir
+  let sourceCommit
+
+  const ARMS_FXT = sha => ({
+    'fxt-plain': {
+      // Before the scaffold: the copy is there, and the task's source commit is not.
+      setupBody: `#!/bin/sh
+set -e
+find . -path ./.git -prune -o -type f -print > "$HOME/fxt-tree.txt"
+git cat-file -e ${sha} 2>/dev/null && echo reachable > "$HOME/fxt-source.txt" || echo absent > "$HOME/fxt-source.txt"
+echo fixture > fixture-setup.txt
+`,
+      steps: [shellCommand(WRITE_HELLO)],
+    },
+    // Every ignore rule gone, the tree left dirty, with a file name git would read as a pattern.
+    'fxt-unignore': { steps: [shellCommand(`${WRITE_HELLO} && echo n > 'notes [1].md' && ${DROP_RULES}`)] },
+    // The same, with everything staged by the arm, the dependency copy included, and nothing committed.
+    'fxt-staged': { steps: [shellCommand(`${WRITE_HELLO} && ${DROP_RULES} && git add -A && git ls-files > "$HOME/fxt-staged.txt"`)] },
+    // A setup that drops the rules: the scaffold commit is the driver's too.
+    'fxt-setup-unignore': { setupBody: `#!/bin/sh\nset -e\n${DROP_RULES}\ngit add -A\necho fixture > fixture-setup.txt\n`, steps: [shellCommand('true')] },
+    // Only the dependency copy changes: that is not dirt.
+    'fxt-deps-only': { steps: [shellCommand(`rm -f .git/info/exclude && echo x > ${FXT_DEPS}/touched`)] },
+    // The first repetition removes the cache entry, so the second one's copy fails after the phase's checks passed.
+    'fxt-copy-fails': { setupBody: `#!/bin/sh\nset -e\nrm -rf '${join(cache, 'deps')}'\n`, steps: [shellCommand('echo step >> "$HOME/fxt-steps.txt"')] },
+  })
+
+  const install = () => {
+    const result = installDeps({ root: env.root, target: target(), snapshotDir, online: false, env: driverEnv(env) })
+    assert.ok(['installed', 'exists'].includes(result.status), result.message)
+  }
+  const phaseOf = (id, arms, overrides = {}) => writePhase(env, id, arms, { tasks: [FXT_TASK], ...overrides })
+  const refused = (id, pattern) => {
+    const runs = () => (existsSync(join(env.root, 'runs')) ? readdirSync(join(env.root, 'runs')).length : 0)
+    const before = [ledger(env).length, runs()]
+    const result = node(env, RUN, [phaseOf(id, ['fxt-plain'])])
+    assert.equal(result.status, 1, `stdout: ${result.stdout?.slice(-1500)}\nstderr: ${result.stderr?.slice(-1500)}`)
+    assert.match(result.stdout, /refused at precondition 6/)
+    for (const expected of pattern) assert.match(result.stdout, expected)
+    assert.deepEqual([ledger(env).length, runs()], before, 'no run directory and no ledger row')
+  }
+  /** Every path any ref of the stored run's bundle holds, rebuilt on the baseline the grader rebuilds. */
+  const bundledPaths = runDir => {
+    const dest = mkdtempSync(join(base, 'rebuilt-'))
+    const { dir } = rebuildRun({ snapshotDir, runDir, dest })
+    return git(dir, ['rev-list', '--objects', '--all']).split('\n').map(line => line.slice(41)).filter(Boolean)
+  }
+  const headPaths = runDir => {
+    const { dir, head } = rebuildRun({ snapshotDir, runDir, dest: mkdtempSync(join(base, 'rebuilt-')) })
+    return git(dir, ['ls-tree', '-r', '-z', '--name-only', head], { trim: false }).split('\0').filter(Boolean)
+  }
+  const assertNoDeps = runDir => {
+    assert.doesNotMatch(readFileSync(join(runDir, 'diff.patch'), 'utf8'), /node_modules/)
+    assert.deepEqual(bundledPaths(runDir).filter(path => path.startsWith(FXT_DEPS)), [])
+  }
+
+  before(() => {
+    for (const dir of [env.home, env.workRoot, join(env.root, 'phases'), join(env.root, 'probes')]) mkdirSync(dir, { recursive: true })
+    writeFileSync(join(env.home, '.zprofile'), `export PATH="${dirname(process.execPath)}:$PATH"\n`)
+    writeFileSync(join(env.home, '.profile'), `export PATH="${dirname(process.execPath)}:$PATH"\n`)
+    writeFileSync(join(env.root, 'probes', 'builtin-skills.json'), JSON.stringify({ cli: CLI, skills: [] }))
+    writeTree(dirname(declarationFile), { 'target.json': JSON.stringify(FXT_TARGET, null, 2) + '\n' })
+
+    // The target's checkout: the starting commit, then the source commit that solves the task.
+    const repo = join(base, 'fxt-checkout')
+    const seed = join(base, 'fxt-seed')
+    writeTree(seed, FXT_BASE)
+    const { sha } = initBaseline({ snapshotDir: seed, workDir: repo })
+    writeTree(repo, { ...FXT_HIDDEN, ...FXT_ORACLE })
+    git(repo, ['add', '-A'])
+    git(repo, ['commit', '--quiet', '--no-gpg-sign', '-m', 'feat: hello'])
+    sourceCommit = git(repo, ['rev-parse', 'HEAD'])
+
+    const files = { ...FXT_HIDDEN, ...FXT_ORACLE }
+    const manifest = {
+      task: FXT_TASK,
+      target: 'fxt',
+      base: sha,
+      commit: sourceCommit,
+      hidden: Object.keys(FXT_HIDDEN),
+      oracle: Object.keys(FXT_ORACLE),
+      sha256: Object.fromEntries(Object.entries(files).map(([path, text]) => [path, sha256(text)])),
+    }
+    writeTree(join(env.root, 'tasks', FXT_TASK), {
+      'task.json': JSON.stringify(manifest, null, 2) + '\n',
+      'brief.md': BRIEF,
+      'contract.md': CONTRACT,
+      'allowed.txt': 'app/src/**\napp/test/**\n',
+    })
+    writeTree(join(cache, FXT_TASK), files)
+    for (const [name, spec] of Object.entries(ARMS_FXT(sourceCommit))) writeArm(env.root, name, spec)
+    snapshotDir = snapshotOf({ root: env.root, target: target(), manifest }).dir
+    return buildArchiveSnapshot({ repo, commit: sha, strip: [], outDir: snapshotDir })
+  })
+  after(() => rmSync(base, { recursive: true, force: true }))
+
+  test('a missing dependency entry refuses the phase, naming the task, the target and the command', () => {
+    refused('fxt-missing', [/fxt-1 \(target fxt\): no dependency entry /, /fix: node bin\/targets\.mjs install fxt --task fxt-1/])
+  })
+
+  test('a missing snapshot refuses the phase, naming the command that builds it', () => {
+    const aside = join(base, 'snapshot-aside')
+    renameSync(snapshotDir, aside)
+    try {
+      refused('fxt-no-snapshot', [/fxt-1 \(target fxt\): the snapshot \S+ of target fxt is not built; fix: node bin\/tasks\.mjs oracle fxt-1/])
+    } finally {
+      renameSync(aside, snapshotDir)
+    }
+  })
+
+  test('a target whose Node floor is above the node on PATH refuses the phase with both versions', () => {
+    install()
+    writeFileSync(declarationFile, JSON.stringify({ ...FXT_TARGET, node: '99.0.0' }, null, 2) + '\n')
+    try {
+      refused('fxt-node-floor', [new RegExp(`fxt-1 \\(target fxt\\): .*${process.version.replaceAll('.', '\\.')}, below the floor 99\\.0\\.0`)])
+    } finally {
+      writeFileSync(declarationFile, JSON.stringify(FXT_TARGET, null, 2) + '\n')
+    }
+  })
+
+  describe('a phase whose target is ready', () => {
+    const PHASE = 'fxt-main'
+    before(() => {
+      install()
+      assert.ok(!existsSync(join(env.home, 'chrono-fxt-not-there')), 'the phase runs with no checkout at the declared path')
+      runPhase(env, phaseOf(PHASE, ['fxt-plain', 'fxt-unignore', 'fxt-staged', 'fxt-setup-unignore', 'fxt-deps-only']))
+    })
+
+    test('the copy is in the work tree before the scaffold, and the source commit is not', () => {
+      const listed = readFileSync(join(env.home, 'fxt-tree.txt'), 'utf8').split('\n').filter(Boolean).map(line => line.replace(/^\.\//, ''))
+      assert.deepEqual(listed.sort(), [...Object.keys(FXT_BASE), `${FXT_DEPS}/dep/index.mjs`].sort())
+      assert.equal(readFileSync(join(env.home, 'fxt-source.txt'), 'utf8').trim(), 'absent')
+    })
+
+    test('the run is ok and graded on its own dependency copies, and no stored artefact holds them', () => {
+      const row = rowOf(env, PHASE, 'fxt-plain')
+      assert.equal(row.status, 'ok', `${row.status} ${row.reason ?? ''}`)
+      assert.equal(row.endOfRunCommit, true)
+      const runDir = runDirOf(env, FXT_TASK, 'fxt-plain')
+      const status = statusMap(runDir)
+      assert.equal(status['hidden-fail-to-pass'], 'pass')
+      assert.equal(status['pass-to-pass'], 'pass')
+      assert.equal(status.integrity, 'pass')
+      assertNoDeps(runDir)
+    })
+
+    test('the baseline SHA equals the one grading rebuilds without a copy', () => {
+      const { sha } = initBaseline({ snapshotDir, workDir: mkdtempSync(join(base, 'no-copy-')) })
+      assert.equal(readJson(join(runDirOf(env, FXT_TASK, 'fxt-plain'), 'meta.json')).baseline, sha)
+    })
+
+    test('an arm that deletes every ignore rule leaves an end-of-run commit with no dependency path', () => {
+      const runDir = runDirOf(env, FXT_TASK, 'fxt-unignore')
+      const meta = readJson(join(runDir, 'meta.json'))
+      assert.equal(meta.endOfRunCommit, true)
+      assertNoDeps(runDir)
+      const paths = headPaths(runDir)
+      assert.ok(paths.includes('app/src/hello.mjs'))
+      assert.ok(paths.includes('notes [1].md'), 'a name that reads as a pattern is committed as it is')
+      assert.ok(!paths.includes('.gitignore'), 'the deletion is committed')
+    })
+
+    test('a dependency copy the arm staged and did not commit is not committed by the driver', () => {
+      assert.match(readFileSync(join(env.home, 'fxt-staged.txt'), 'utf8'), /app\/node_modules\/dep/, 'the arm really staged it')
+      const runDir = runDirOf(env, FXT_TASK, 'fxt-staged')
+      assert.equal(readJson(join(runDir, 'meta.json')).endOfRunCommit, true)
+      assertNoDeps(runDir)
+      assert.ok(headPaths(runDir).includes('app/src/hello.mjs'))
+    })
+
+    test('a setup that stages the copy does not get it into the scaffold commit', () => {
+      const runDir = runDirOf(env, FXT_TASK, 'fxt-setup-unignore')
+      assertNoDeps(runDir)
+      const paths = headPaths(runDir)
+      assert.ok(paths.includes('fixture-setup.txt') && paths.includes('CLAUDE.md'))
+    })
+
+    test('a change inside the dependency copy alone is not a dirty tree', () => {
+      const row = rowOf(env, PHASE, 'fxt-deps-only')
+      assert.equal(row.status, 'ok', `${row.status} ${row.reason ?? ''}`)
+      assert.equal(row.endOfRunCommit, false)
+      assert.equal(row.head, row.gradingBase)
+    })
+  })
+
+  test('a copy that fails ends the run as a setup failure before the scaffold, and no step spawns', () => {
+    install()
+    const PHASE = 'fxt-copy-fails'
+    runPhase(env, phaseOf(PHASE, ['fxt-copy-fails'], { repetitions: 2 }))
+    const rows = ledger(env).filter(row => row.phase === PHASE)
+    assert.deepEqual(rows.map(row => row.status), ['ok', 'harness_failure'])
+    const [, failed] = rows
+    assert.equal(failed.reason, 'setup: dependency copy failed')
+    assert.deepEqual(failed.steps, [])
+    assert.equal(failed.gradingBase, null, 'no scaffold commit')
+    assert.match(failed.setup.error, /node bin\/targets\.mjs install fxt --task fxt-1/)
+    assert.match(readFileSync(join(env.root, failed.runDir, 'setup.log'), 'utf8'), /no dependency entry/)
+    assert.equal(readFileSync(join(env.home, 'fxt-steps.txt'), 'utf8'), 'step\n', 'only the first repetition ran its step')
+    assert.deepEqual(readdirSync(env.workRoot).filter(name => name.startsWith('work-')), [], 'the work directory is removed')
   })
 })

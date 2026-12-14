@@ -2,8 +2,9 @@
 // Readiness report for a disposable runner (spec: runner-lifecycle "Readiness report without a model
 // call", "Row shape and exit code", "Secrets are never printed", "Tools resolve where the runs
 // resolve them", "Tool requirements", "Account checks", "No stored forge credentials",
-// "Environment checks", "Target checkout holds the pinned refs", "Work root is usable",
-// "Phase-specific checks", "Egress checks are opt-in"; design D9, D10, D18, D19).
+// "Environment checks", "Target checkout holds the pinned refs", "Dependency cache row", "Dependency
+// keys are read without writing", "Work root is usable", "Phase-specific checks", "Egress checks are
+// opt-in"; design D9, D10, D18, D19, D24).
 //
 //   node bin/doctor.mjs [--network] [phase id | phase.json]
 //
@@ -13,7 +14,7 @@
 // `main` gathers the observations, prints a header, the rows and a count per status.
 //
 // What it runs: `claude --version` (the only claude invocation), `<tool> --version` for the other
-// tools, `/usr/bin/env` through the login shell, read-only git commands against the kettle checkout
+// tools, `/usr/bin/env` through the login shell, read-only git commands against each target's checkout
 // and the harness, and with --network one HEAD request per host. What it writes: one `doctor-*`
 // directory under each existing work root, removed before the row is built. It prints variable
 // names, never their values.
@@ -24,7 +25,12 @@
 // reason. Exit 1 when any row is `fail`, 0 otherwise; 2 on a command line it cannot use, before
 // any row. CHRONOMETER_ROOT names the harness root (default: this repository).
 //
-// Importing this module runs nothing.
+// The row list is a function of the declared targets (lib/targets.mjs): `target.<name>` for each
+// target and `deps.<name>` for each one with an install, in name order, where `target.kettle` used to
+// stand. `REQUIREMENTS` and `ROW_IDS` are that list for the shipped declarations. Both rows are filled
+// from `targetReadiness` (lib/target-readiness.mjs); nothing is installed and no snapshot is built.
+//
+// Importing this module runs nothing but reading the shipped declarations.
 
 import { spawnSync, execFileSync } from 'node:child_process'
 import { accessSync, constants, existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, statSync } from 'node:fs'
@@ -34,14 +40,14 @@ import { pathToFileURL } from 'node:url'
 
 import { STATIC_TOOLS } from '../graders/static.mjs'
 import { STATUS, criterion } from '../lib/criterion.mjs'
+import { installCommand } from '../lib/deps.mjs'
 import { gradingEnv, loginShellArgv } from '../lib/env.mjs'
 import { harnessRoot, REPO_ROOT } from '../lib/grade-run.mjs'
 import { assertAuth, assertBypassGuard, assertClaudeCli, DISPOSABLE_RUNNER_VAR, ONLY_PERMISSION_MODE, validatePhase } from '../lib/phase.mjs'
-import { TASK_SOURCE_COMMIT } from '../lib/catalog.mjs'
 import { assertScratchRootOutside, realish } from '../lib/scratch.mjs'
-import { resolveCommit } from '../targets/kettle/git.mjs'
-import { kettleRepoPath } from '../targets/kettle/materialize.mjs'
-import { BASELINE_COMMIT, BASELINE_TAG } from '../targets/kettle/snapshot.mjs'
+import { resolveCommit } from '../lib/target-git.mjs'
+import { targetReadiness } from '../lib/target-readiness.mjs'
+import { readTargetDeclarations, repoPath } from '../lib/targets.mjs'
 import { checkBuiltinSkills, probeGate } from './probe.mjs'
 import { normalizePhase, phasePathOf, runProtectedRoots } from './run.mjs'
 
@@ -68,32 +74,74 @@ export const FORGE_TOKEN_NAMES = Object.freeze(['GH_TOKEN', 'GITHUB_TOKEN', 'GH_
 export const API_URL = 'https://api.anthropic.com'
 export const PYPI_URLS = Object.freeze(['https://pypi.org', 'https://files.pythonhosted.org'])
 
-/** Every row id, in print order, with the requirement it checks. */
-export const REQUIREMENTS = Object.freeze({
-  'account.not-root': 'the doctor runs as a non-root user (Claude Code refuses bypassPermissions as root)',
-  'account.other-homes': "no other user's home folder beside this account's can be listed",
-  'account.forge-credentials': 'this account stores no credential for a git host',
-  'env.disposable-marker': `${DISPOSABLE_RUNNER_VAR}=1 declares this machine disposable`,
-  'env.auth': "the phase's authentication variable is set and non-empty",
-  'env.updates-off': 'DISABLE_UPDATES=1, so the CLI cannot update itself mid-phase',
-  'env.login-clean': 'the login profile adds no authentication, git-host token, ANTHROPIC_*, CLAUDE_* or KETTLE_REPO variable',
-  'tool.node': 'node meets the package.json engines.node floor in both environments',
-  'tool.git': 'git is on PATH in both environments',
-  'tool.claude': 'claude equals the phase CLI pin in both environments',
-  'tool.uv': 'uv equals the pin an in-scope arm declares (else is present) in both environments',
-  'tool.openspec': 'openspec equals the pin an in-scope arm declares (else is present) in both environments',
-  'tool.jscpd': 'jscpd on the doctor PATH equals the grader pin',
-  'tool.knip': 'knip on the doctor PATH equals the grader pin',
-  'tool.eslint': 'eslint on the doctor PATH equals the grader pin',
-  'target.kettle': `the kettle checkout holds ${BASELINE_TAG} at ${BASELINE_COMMIT} and the task source commit ${TASK_SOURCE_COMMIT}`,
-  'work-root': 'the work root lies outside every protected root and this user can create a directory in it',
-  'phase.config': "the phase's schema is valid and every cap is a positive number",
-  'phase.probes': 'every probe has a verdict, where the driver requires one (phase-0)',
-  'phase.builtin-skills': 'probes/builtin-skills.json was recorded on the phase CLI pin',
-  'net.api': 'the Anthropic API is reachable over HTTPS',
-  'net.github': 'the hosts the arms clone their source from are reachable over HTTPS',
-  'net.pypi': 'pypi.org and files.pythonhosted.org are reachable over HTTPS for the arms that use uv'
-})
+/** The declarations in name order. */
+const inNameOrder = targets => Object.values(targets).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+
+/** The checkout variables of the declared targets, in target name order. */
+export const checkoutVarsOf = targets => inNameOrder(targets).map(target => target.repo.env)
+
+/** What the login-clean row requires, naming the declared checkout variables. */
+export function loginRequirement(checkoutVars) {
+  const checkout = checkoutVars.length > 0 ? ` or target checkout (${checkoutVars.join(', ')})` : ''
+  return `the login profile adds no authentication, git-host token, ANTHROPIC_*, CLAUDE_*${checkout} variable`
+}
+
+/** What the target row requires, built from the declaration. */
+export function targetRequirement(target) {
+  const pinned = Object.entries(target.snapshots ?? {}).filter(([, snapshot]) => snapshot.ref && snapshot.commit).map(([, snapshot]) => `${snapshot.ref} at ${snapshot.commit}`)
+  return `the ${target.name} checkout holds ${[...new Set(pinned)].map(pin => `${pin} and `).join('')}every starting commit of the tasks in scope`
+}
+
+/** What the dependency row requires, built from the declaration. */
+export function depsRequirement(target) {
+  return `a dependency cache entry (${installCommand(target)}) exists for the snapshot of every ${target.name} task in scope`
+}
+
+/** The row ids of the declared targets, `target.<name>` then `deps.<name>` when it has an install, in name order. */
+export function targetRowIds(targets) {
+  return inNameOrder(targets).flatMap(target => [`target.${target.name}`, ...(target.install ? [`deps.${target.name}`] : [])])
+}
+
+/** Every row id, in print order, with the requirement it checks, for the targets in `targets`. */
+export function requirementsFor(targets) {
+  const rows = {
+    'account.not-root': 'the doctor runs as a non-root user (Claude Code refuses bypassPermissions as root)',
+    'account.other-homes': "no other user's home folder beside this account's can be listed",
+    'account.forge-credentials': 'this account stores no credential for a git host',
+    'env.disposable-marker': `${DISPOSABLE_RUNNER_VAR}=1 declares this machine disposable`,
+    'env.auth': "the phase's authentication variable is set and non-empty",
+    'env.updates-off': 'DISABLE_UPDATES=1, so the CLI cannot update itself mid-phase',
+    'env.login-clean': loginRequirement(checkoutVarsOf(targets)),
+    'tool.node': 'node meets the highest Node floor among the harness (package.json engines.node) and the targets in scope, in both environments',
+    'tool.git': 'git is on PATH in both environments',
+    'tool.claude': 'claude equals the phase CLI pin in both environments',
+    'tool.uv': 'uv equals the pin an in-scope arm declares (else is present) in both environments',
+    'tool.openspec': 'openspec equals the pin an in-scope arm declares (else is present) in both environments',
+    'tool.jscpd': 'jscpd on the doctor PATH equals the grader pin',
+    'tool.knip': 'knip on the doctor PATH equals the grader pin',
+    'tool.eslint': 'eslint on the doctor PATH equals the grader pin'
+  }
+  for (const target of inNameOrder(targets)) {
+    rows[`target.${target.name}`] = targetRequirement(target)
+    if (target.install) rows[`deps.${target.name}`] = depsRequirement(target)
+  }
+  Object.assign(rows, {
+    'work-root': 'the work root lies outside every protected root and this user can create a directory in it',
+    'phase.config': "the phase's schema is valid and every cap is a positive number",
+    'phase.probes': 'every probe has a verdict, where the driver requires one (phase-0)',
+    'phase.builtin-skills': 'probes/builtin-skills.json was recorded on the phase CLI pin',
+    'net.api': 'the Anthropic API is reachable over HTTPS',
+    'net.github': 'the hosts the arms clone their source from are reachable over HTTPS',
+    'net.pypi': 'pypi.org and files.pythonhosted.org are reachable over HTTPS for the arms that use uv'
+  })
+  return rows
+}
+
+/** The shipped declarations (the code repository's `targets/`); a root's own declarations add rows in `collect`. */
+const SHIPPED_TARGETS = readTargetDeclarations().targets
+
+/** Every row id, in print order, with the requirement it checks, for the shipped targets. */
+export const REQUIREMENTS = Object.freeze(requirementsFor(SHIPPED_TARGETS))
 
 export const ROW_IDS = Object.freeze(Object.keys(REQUIREMENTS))
 
@@ -233,9 +281,12 @@ export function updatesOffRow({ value }) {
   return row(id, STATUS.FAIL, `DISABLE_UPDATES is ${value === undefined ? 'unset' : 'not 1'}; expected 1`, 'export DISABLE_UPDATES=1 in the login profile')
 }
 
-/** True for a name the login profile must not add: an auth variable, a git-host token, ANTHROPIC_*, CLAUDE_* or KETTLE_REPO. */
-export function isForbiddenLoginName(name, authVars = []) {
-  return authVars.includes(name) || FORGE_TOKEN_NAMES.includes(name) || name.startsWith('ANTHROPIC_') || name.startsWith('CLAUDE_') || name === 'KETTLE_REPO'
+/**
+ * True for a name the login profile must not add: an auth variable, a git-host token, ANTHROPIC_*,
+ * CLAUDE_* or the checkout variable of a declared target (`checkoutVars`).
+ */
+export function isForbiddenLoginName(name, authVars = [], checkoutVars = []) {
+  return authVars.includes(name) || FORGE_TOKEN_NAMES.includes(name) || name.startsWith('ANTHROPIC_') || name.startsWith('CLAUDE_') || checkoutVars.includes(name)
 }
 
 /** Variable names in `env` output, values dropped on the spot. */
@@ -249,26 +300,29 @@ export function namesInEnvOutput(text) {
 }
 
 /**
- * @param {{ passed: string[], printed: string[]|null, unobservedReason?: string, authVars: string[], profile: string }} o
- *   `passed`: names in the environment handed to the login shell; `printed`: names it printed.
+ * @param {{ passed: string[], printed: string[]|null, unobservedReason?: string, authVars: string[], checkoutVars?: string[], profile: string }} o
+ *   `passed`: names in the environment handed to the login shell; `printed`: names it printed;
+ *   `checkoutVars`: the `repo.env` of every declared target.
  */
-export function loginCleanRow({ passed, printed, unobservedReason = null, authVars, profile }) {
+export function loginCleanRow({ passed, printed, unobservedReason = null, authVars, checkoutVars = [], profile }) {
   const id = 'env.login-clean'
-  if (printed === null) return unobserved(id, unobservedReason ?? 'the login shell printed no environment')
+  const extra = { requirement: loginRequirement(checkoutVars) }
+  if (printed === null) return unobserved(id, unobservedReason ?? 'the login shell printed no environment', extra)
   const given = new Set(passed)
-  const added = printed.filter(name => !given.has(name) && isForbiddenLoginName(name, authVars)).sort()
+  const added = printed.filter(name => !given.has(name) && isForbiddenLoginName(name, authVars, checkoutVars)).sort()
   if (added.length > 0) {
     const forge = added.filter(name => FORGE_TOKEN_NAMES.includes(name))
     return row(
       id,
       STATUS.FAIL,
       `the login profile adds ${list(added)} (values not shown); every claude child starts in that login shell, so these reach every arm`,
-      `remove the export of ${list(added)} from ${profile} (and any file it sources); export the token, and KETTLE_REPO when needed, per session only${
+      `remove the export of ${list(added)} from ${profile} (and any file it sources); export the token${checkoutVars.length > 0 ? `, and ${checkoutVars.join(' or ')} when needed,` : ''} per session only${
         forge.length > 0 ? `; never set ${list(forge)} on the runner at all: an arm could fetch the answer commit with it` : ''
-      }`
+      }`,
+      extra
     )
   }
-  return row(id, STATUS.PASS, `the login shell adds none of ${list([...authVars, ...FORGE_TOKEN_NAMES, 'ANTHROPIC_*', 'CLAUDE_*', 'KETTLE_REPO'])}`)
+  return row(id, STATUS.PASS, `the login shell adds none of ${list([...authVars, ...FORGE_TOKEN_NAMES, 'ANTHROPIC_*', 'CLAUDE_*', ...checkoutVars])}`, null, extra)
 }
 
 // --- tool rows ----------------------------------------------------------------------------------
@@ -310,11 +364,41 @@ export function toolRow({ id, parent, login, need, loginRequired = true, fix, ex
   return row(id, status, detail, fix)
 }
 
-/** @param {{ parent: object, login: object, floor: string|null, floorError?: string }} o */
-export function nodeRow({ parent, login, floor, floorError = null }) {
+/**
+ * The highest of several Node floors, and who sets it.
+ *
+ * @param {Array<{ who: string, floor: string }>} floors
+ * @returns {{ floor: string, setBy: string[] }|null} null when no floor reads as a version
+ */
+export function highestFloor(floors) {
+  let best = null
+  for (const entry of floors) {
+    if (!numbers(entry.floor)) continue
+    if (best === null || (meetsFloor(entry.floor, best.floor) && !meetsFloor(best.floor, entry.floor))) best = { floor: entry.floor, setBy: [entry.who] }
+    else if (meetsFloor(entry.floor, best.floor) && meetsFloor(best.floor, entry.floor)) best.setBy.push(entry.who)
+  }
+  return best
+}
+
+/**
+ * @param {{ parent: object, login: object, floor: string|null, floorError?: string, setBy?: string[], floors?: Array<{ who: string, floor: string }> }} o
+ *   `floor` is the highest floor, `setBy` who sets it and `floors` every floor considered.
+ */
+export function nodeRow({ parent, login, floor, floorError = null, setBy = [], floors = [] }) {
   const id = 'tool.node'
   if (!floor) return unobserved(id, floorError ?? 'package.json engines.node holds no ">=x.y" floor')
-  return toolRow({ id, parent, login, need: { kind: 'floor', floor }, fix: `install Node ${floor} or later (the operator guide installs 22.20.0) and put it first on PATH in the login profile` })
+  const others = floors.length > 1 ? ` (${list(floors.map(entry => `${entry.who} >=${entry.floor}`))})` : ''
+  const extraDetail = setBy.length > 0 ? `floor set by ${list(setBy)}${others}` : ''
+  const targetsSet = setBy.filter(who => who.startsWith('target '))
+  const needed = targetsSet.length > 0 ? `; ${list(targetsSet)} need${targetsSet.length === 1 ? 's' : ''} it` : ''
+  return toolRow({
+    id,
+    parent,
+    login,
+    need: { kind: 'floor', floor },
+    fix: `install Node ${floor} or later (the operator guide installs 22.20.0)${needed} and put it first on PATH in the login profile`,
+    extraDetail
+  })
 }
 
 /** @param {{ parent: object, login: object }} o */
@@ -372,20 +456,67 @@ export function staticToolRow({ tool, pin, parent, login }) {
 
 // --- target, work root and phase rows -----------------------------------------------------------
 
+const short = rev => (/^[0-9a-f]{40}$/.test(rev) ? rev.slice(0, 7) : rev)
+
+/** An `unobserved` finding with the command that builds what it is missing. */
+const describeUndecided = finding => `${finding.message}; run ${finding.fix}`
+
+/** A readiness finding as a clause of a row: its own message without the target prefix or the checkout path. */
+const clauseOf = (finding, repo) => finding.message.replace(/^target [^:]*: /, '').replace(` in the checkout ${repo}`, '')
+
 /**
- * @param {{ repo: string, exists: boolean, baseline: string|null, taskSource: string|null }} o
- * @param {{ tag?: string, commit?: string, taskSourceCommit?: string }} [pins]
+ * `target.<name>`: the checkout exists and every ref and commit the declaration and the in-scope
+ * tasks name resolves. The findings are `targetReadiness(...).checkout`.
+ *
+ * @param {{ target: object, repo: string, usedBy?: string[], unreadTasks?: string[], findings?: object[],
+ *   pins?: Array<{ ref: string, commit: string, resolved: string|null }>,
+ *   taskCommits?: Array<{ commit: string, resolved: boolean }> }} o
+ *   `usedBy`: the in-scope tasks of this target; `unreadTasks`: in-scope tasks whose target is unknown;
+ *   `pins`: each declared ref with the commit it must resolve to and the commit it resolved to;
+ *   `taskCommits`: each task source commit and whether it resolved.
  */
-export function kettleRow({ repo, exists, baseline, taskSource }, { tag = BASELINE_TAG, commit = BASELINE_COMMIT, taskSourceCommit = TASK_SOURCE_COMMIT } = {}) {
-  const id = 'target.kettle'
-  const cloneFix = `clone kettle with every branch and tag (no --single-branch, no --depth) to ${repo}, or fetch them there (git fetch --all --tags); export KETTLE_REPO per session only when it lives elsewhere`
-  if (!exists) return row(id, STATUS.FAIL, `the kettle checkout ${repo} does not exist`, cloneFix)
-  const problems = []
-  if (!baseline) problems.push(`${tag} does not resolve`)
-  else if (!baseline.startsWith(commit)) problems.push(`${tag} resolves to ${baseline.slice(0, 12)}, but the harness pins ${commit}`)
-  if (!taskSource) problems.push(`the task source commit ${taskSourceCommit} is missing`)
-  if (problems.length > 0) return row(id, STATUS.FAIL, `${repo}: ${problems.join('; ')}`, cloneFix)
-  return row(id, STATUS.PASS, `${repo}: ${tag} is ${commit}, ${taskSourceCommit} resolves`)
+export function targetRow({ target, repo, usedBy = [], unreadTasks = [], findings = [], pins = [], taskCommits = [] }) {
+  const id = `target.${target.name}`
+  const extra = { requirement: targetRequirement(target) }
+  if (usedBy.length === 0) {
+    if (unreadTasks.length > 0) return unobserved(id, `could not read ${list(unreadTasks.map(task => `tasks/${task}/task.json`))}, so whether a task in scope uses ${target.name} is unknown`, extra)
+    return row(id, STATUS.NOT_APPLICABLE, `no task in scope uses ${target.name}`, null, extra)
+  }
+  const cloneFix = `clone ${target.name} with every branch and tag (no --single-branch, no --depth) to ${repo}, or fetch them there (git fetch --all --tags); export ${target.repo.env} per session only when it lives elsewhere`
+  if (findings.some(finding => finding.kind === 'checkout-missing')) return row(id, STATUS.FAIL, `the ${target.name} checkout ${repo} does not exist`, cloneFix, extra)
+  const problems = findings.filter(finding => finding.kind === 'commit-unresolved').map(finding => clauseOf(finding, repo))
+  for (const pin of pins) {
+    if (pin.resolved && !pin.resolved.startsWith(pin.commit)) problems.push(`${pin.ref} resolves to ${pin.resolved.slice(0, 12)}, but the harness pins ${pin.commit}`)
+  }
+  for (const entry of taskCommits) {
+    if (!entry.resolved) problems.push(`the task source commit ${short(entry.commit)} is missing`)
+  }
+  if (problems.length > 0) return row(id, STATUS.FAIL, `${repo}: ${problems.join('; ')}`, cloneFix, extra)
+  const held = [...pins.map(pin => `${pin.ref} is ${pin.commit}`), ...(taskCommits.length > 0 ? [`${list(taskCommits.map(entry => short(entry.commit)))} resolve${taskCommits.length === 1 ? 's' : ''}`] : [])]
+  return row(id, STATUS.PASS, `${repo}: ${held.length > 0 ? list(held) : 'every ref and commit the tasks in scope name resolves'}`, null, extra)
+}
+
+/**
+ * `deps.<name>`: a dependency cache entry exists for every in-scope task's snapshot. The findings are
+ * the run findings of `targetReadiness`; the snapshot findings are not this row's.
+ *
+ * @param {{ target: object, usedBy?: string[], unreadTasks?: string[], findings?: object[] }} o
+ */
+export function depsRow({ target, usedBy = [], unreadTasks = [], findings = [] }) {
+  const id = `deps.${target.name}`
+  const extra = { requirement: depsRequirement(target) }
+  if (usedBy.length === 0) {
+    if (unreadTasks.length > 0) return unobserved(id, `could not read ${list(unreadTasks.map(task => `tasks/${task}/task.json`))}, so whether a task in scope uses ${target.name} is unknown`, extra)
+    return row(id, STATUS.NOT_APPLICABLE, `no task in scope uses ${target.name}`, null, extra)
+  }
+  const missing = findings.filter(finding => finding.kind === 'deps-missing')
+  const undecided = findings.filter(finding => finding.kind === 'unobserved')
+  if (missing.length > 0) {
+    const also = undecided.length > 0 ? `; also unobserved: ${undecided.map(describeUndecided).join('; ')}` : ''
+    return row(id, STATUS.FAIL, `${missing.map(finding => finding.message).join('; ')}${also}`, [...new Set(missing.map(finding => finding.fix))].join('; '), extra)
+  }
+  if (undecided.length > 0) return unobserved(id, undecided.map(describeUndecided).join('; '), extra)
+  return row(id, STATUS.PASS, `a dependency entry exists for ${list(usedBy)}`, null, extra)
 }
 
 /**
@@ -682,7 +813,8 @@ function loadScope({ root, phaseArg }) {
       workRoots.push(workRoot)
     }
   }
-  return { given: phaseArg !== null, phase: phaseArg !== null ? phases[0] : null, phases, arms, clis: strings('cli'), authVars: strings('authVar'), workRoots, notes }
+  const taskIds = [...new Set(phases.flatMap(phase => (Array.isArray(phase?.tasks) ? phase.tasks.filter(task => typeof task === 'string' && task !== '') : [])))]
+  return { given: phaseArg !== null, phase: phaseArg !== null ? phases[0] : null, phases, arms, taskIds, clis: strings('cli'), authVars: strings('authVar'), workRoots, notes }
 }
 
 function observeOtherHomes(home) {
@@ -814,7 +946,7 @@ function gitText(root, args) {
 }
 
 /** Header facts: information, not rows (D17). */
-function headerLines({ root, kettleRepo, profile, scope }) {
+function headerLines({ root, repos, profile, scope }) {
   const lines = []
   try {
     lines.push(`harness: ${root} at ${gitText(root, ['rev-parse', '--short', 'HEAD']).trim()}`)
@@ -827,7 +959,7 @@ function headerLines({ root, kettleRepo, profile, scope }) {
   } catch (error) {
     lines.push(`uncommitted paths: unobserved (${messageOf(error).split('\n')[0]})`)
   }
-  lines.push(`kettle checkout: ${kettleRepo}`)
+  for (const [name, repo] of repos) lines.push(`${name} checkout: ${repo}`)
   lines.push(`login shell: ${profile.shell}; profile it reads: ${profile.profile}`)
   lines.push(
     scope.given
@@ -835,6 +967,48 @@ function headerLines({ root, kettleRepo, profile, scope }) {
       : `scope: every shipped phase (${list(scope.phases.map(phase => phase?.id ?? '(unnamed)')) || 'none'}); arms ${list(scope.arms) || 'none'}`
   )
   return lines
+}
+
+/**
+ * The manifests of the tasks in scope, from `<root>/tasks/<id>/task.json`. A task whose manifest
+ * cannot be read, or names no declared target, is in `unread` with the reason.
+ */
+function readManifests({ root, taskIds, targets }) {
+  const manifests = []
+  const unread = []
+  for (const id of taskIds) {
+    try {
+      const manifest = readJson(join(root, 'tasks', id, 'task.json'))
+      const name = manifest?.target
+      if (typeof name !== 'string' || name === '') unread.push({ id, reason: `tasks/${id}/task.json names no target` })
+      else if (!Object.hasOwn(targets, name)) unread.push({ id, reason: `tasks/${id}/task.json names the target "${name}", which is not declared` })
+      else manifests.push({ ...manifest, task: manifest.task ?? id })
+    } catch (error) {
+      unread.push({ id, reason: `tasks/${id}/task.json could not be read (${messageOf(error)})` })
+    }
+  }
+  return { manifests, unread }
+}
+
+/**
+ * What one target's rows need, from read-only reads: `targetReadiness`, then each declared ref and
+ * each task source commit resolved with `git rev-parse`. Nothing is installed or built.
+ */
+function observeTarget({ root, target, manifests, env, home }) {
+  const repo = repoPath(target, env, home)
+  const readiness = targetReadiness({ root, target, manifests, env: { ...env, [target.repo.env]: repo } })
+  const pins = []
+  const taskCommits = []
+  if (!readiness.checkout.some(finding => finding.kind === 'checkout-missing')) {
+    for (const ref of [...new Set(manifests.map(manifest => manifest.snapshot).filter(id => typeof id === 'string'))]) {
+      const declared = target.snapshots?.[ref]
+      if (declared?.ref && declared?.commit) pins.push({ ref: declared.ref, commit: declared.commit, resolved: resolveCommit(repo, declared.ref) })
+    }
+    for (const commit of [...new Set(manifests.map(manifest => manifest.commit).filter(value => typeof value === 'string' && value !== ''))]) {
+      taskCommits.push({ commit, resolved: resolveCommit(repo, commit) !== null })
+    }
+  }
+  return { repo, findings: readiness.checkout, run: readiness.run, pins, taskCommits }
 }
 
 /** Run `fn`; a throw becomes an `unobserved` row of `id` with the error as its reason. */
@@ -854,7 +1028,11 @@ export async function collect({ phaseArg = null, network = false, env = process.
   const root = harnessRoot(env)
   const scope = loadScope({ root, phaseArg })
   const home = env.HOME || homedir()
-  const kettleRepo = kettleRepoPath(env, home)
+  const { targets, problems: targetProblems } = readTargetDeclarations(root)
+  const declared = inNameOrder(targets)
+  const requirements = requirementsFor(targets)
+  const checkoutVars = checkoutVarsOf(targets)
+  const { manifests, unread: unreadTasks } = readManifests({ root, taskIds: scope.taskIds, targets })
   const profile = loginProfileOf({ exists, home })
   const catalog = loadCatalog(root)
   const inScope = scope.arms.filter(name => catalog.arms[name])
@@ -886,23 +1064,26 @@ export async function collect({ phaseArg = null, network = false, env = process.
   rows.push(await guarded('env.updates-off', () => updatesOffRow({ value: env.DISABLE_UPDATES })))
   rows.push(
     await guarded('env.login-clean', () =>
-      loginCleanRow({ passed: Object.keys(loginEnv), ...observeLoginEnv({ loginEnv, exists, spawn: loginSpawn, gate }), authVars: scope.authVars, profile: profile.profile })
+      loginCleanRow({ passed: Object.keys(loginEnv), ...observeLoginEnv({ loginEnv, exists, spawn: loginSpawn, gate }), authVars: scope.authVars, checkoutVars, profile: profile.profile })
     )
   )
 
   rows.push(
     await guarded('tool.node', () => {
-      let floor = null
+      let harnessFloor = null
       let floorError = null
       try {
         const range = readJson(join(REPO_ROOT, 'package.json')).engines?.node
-        floor = nodeFloorOf(range)
-        if (!floor) floorError = `package.json engines.node is ${JSON.stringify(range ?? null)}, not a ">=x.y" floor`
+        harnessFloor = nodeFloorOf(range)
+        if (!harnessFloor) floorError = `package.json engines.node is ${JSON.stringify(range ?? null)}, not a ">=x.y" floor`
       } catch (error) {
         floorError = `package.json could not be read: ${messageOf(error)}`
       }
       const parent = { path: process.execPath, version: versionIn(process.version), printed: process.version }
-      return nodeRow({ parent, login: loginOf('node'), floor, floorError })
+      if (!harnessFloor) return nodeRow({ parent, login: loginOf('node'), floor: null, floorError })
+      const floors = [{ who: 'the harness', floor: harnessFloor }, ...declared.filter(target => manifests.some(manifest => manifest.target === target.name)).map(target => ({ who: `target ${target.name}`, floor: target.node }))]
+      const highest = highestFloor(floors)
+      return nodeRow({ parent, login: loginOf('node'), floor: highest.floor, setBy: highest.setBy, floors })
     })
   )
   rows.push(await guarded('tool.git', () => gitRow({ parent: parentOf('git'), login: loginOf('git') })))
@@ -940,17 +1121,39 @@ export async function collect({ phaseArg = null, network = false, env = process.
     )
   }
 
-  rows.push(
-    await guarded('target.kettle', () => {
-      const present = existsSync(kettleRepo)
-      return kettleRow({
-        repo: kettleRepo,
-        exists: present,
-        baseline: present ? resolveCommit(kettleRepo, BASELINE_TAG) : null,
-        taskSource: present ? resolveCommit(kettleRepo, TASK_SOURCE_COMMIT) : null
-      })
-    })
-  )
+  const repos = []
+  const notes = [...scope.notes]
+  for (const problem of targetProblems) notes.push(`unobserved: a target declaration was skipped (${problem})`)
+  for (const target of declared) {
+    const usedBy = manifests.filter(manifest => manifest.target === target.name)
+    const taskIds = usedBy.map(manifest => manifest.task)
+    const unreadIds = unreadTasks.map(entry => entry.id)
+    const extra = { requirement: requirements[`target.${target.name}`] }
+    repos.push([target.name, repoPath(target, env, home)])
+    let observed = null
+    let failure = null
+    if (usedBy.length > 0) {
+      try {
+        observed = observeTarget({ root, target, manifests: usedBy, env, home })
+        for (const finding of observed.run) {
+          if (finding.kind === 'snapshot-missing' || finding.kind === 'snapshot-unresolved') notes.push(`unobserved: ${finding.message}; run ${finding.fix}`)
+        }
+      } catch (error) {
+        failure = messageOf(error)
+      }
+    }
+    if (failure !== null) {
+      rows.push(unobserved(`target.${target.name}`, `the check could not run: ${failure}`, extra))
+      if (target.install) rows.push(unobserved(`deps.${target.name}`, `the check could not run: ${failure}`, { requirement: requirements[`deps.${target.name}`] }))
+      continue
+    }
+    rows.push(await guarded(`target.${target.name}`, () => targetRow({ target, repo: observed?.repo ?? repos.at(-1)[1], usedBy: taskIds, unreadTasks: unreadIds, findings: observed?.findings ?? [], pins: observed?.pins ?? [], taskCommits: observed?.taskCommits ?? [] }), extra))
+    if (target.install) {
+      rows.push(
+        await guarded(`deps.${target.name}`, () => depsRow({ target, usedBy: taskIds, unreadTasks: unreadIds, findings: observed?.run ?? [] }), { requirement: requirements[`deps.${target.name}`] })
+      )
+    }
+  }
   if (scope.workRoots.length === 0) rows.push(unobserved('work-root', 'no phase in scope names a workRoot (see phase.config)'))
   for (const workRoot of scope.workRoots) {
     rows.push(await guarded('work-root', () => workRootRow(observeWorkRoot(workRoot, { root, env })), { workRoot }))
@@ -1007,9 +1210,9 @@ export async function collect({ phaseArg = null, network = false, env = process.
     ))
   )
 
-  const notes = [...scope.notes]
+  for (const entry of unreadTasks) notes.push(`unobserved: ${entry.reason}, so the targets it would use are not checked for it`)
   if (unreadArms.length > 0) notes.push(`unobserved: in-scope arms with no readable arms/<name>/arm.json: ${list(unreadArms)}`)
-  return { header: headerLines({ root, kettleRepo, profile, scope }), notes, rows }
+  return { header: headerLines({ root, repos, profile, scope }), notes, rows }
 }
 
 function parseArgs(argv) {

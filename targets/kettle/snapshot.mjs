@@ -11,71 +11,28 @@
 // temporary directory beside `outDir` and rename it into place only after every check passed, so
 // a refusal or a failure leaves `outDir` exactly as it was.
 //
-// Command line (the kettle checkout is KETTLE_REPO, default ~/IdeaProjects/kettle):
+// Command line (the checkout and the snapshot root come from kettle's declaration through
+// lib/targets.mjs: the declared variable, else the declared default):
 //   node targets/kettle/snapshot.mjs baseline [--out DIR]
 //   node targets/kettle/snapshot.mjs wiring   [--out DIR]
 // Default outputs are .cache/kettle/snapshots/baseline and .cache/kettle/snapshots/wiring.
 
 import { createHash } from 'node:crypto'
-import {
-  cpSync,
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  readlinkSync,
-  renameSync,
-  rmSync,
-  rmdirSync,
-  writeFileSync
-} from 'node:fs'
-import { basename, dirname, join, resolve } from 'node:path'
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { spawnSync } from 'node:child_process'
 import { isInside, realish } from '../../lib/scratch.mjs'
-import { GIT_ENV, git, gitBuffer, resolveCommit } from './git.mjs'
-import { isStripped } from './strip-list.mjs'
-import { kettleRepoPath } from './materialize.mjs'
+import { buildArchiveSnapshot, installAtomically, snapshotHash, tempBeside } from '../../lib/snapshot.mjs'
+import { gitBuffer, resolveCommit } from '../../lib/target-git.mjs'
+import { cacheDir, loadTargets, repoPath } from '../../lib/targets.mjs'
+import { STRIP_LIST } from './strip-list.mjs'
 
-export const BASELINE_COMMIT = '18a56de'
-export const BASELINE_TAG = 'demo-baseline'
-const SNAPSHOT_ROOT = join('.cache', 'kettle', 'snapshots')
+// The pin has one definition: kettle's declaration, snapshots.baseline.
+const BASELINE_PIN = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'target.json'), 'utf8')).snapshots.baseline
+export const BASELINE_COMMIT = BASELINE_PIN.commit
+export const BASELINE_TAG = BASELINE_PIN.ref
 
 // --- helpers ----------------------------------------------------------------
-
-/** Every file (and symlink) under root as a sorted list of posix paths relative to it. */
-function listFiles(root, rel = '') {
-  const out = []
-  for (const entry of readdirSync(join(root, rel), { withFileTypes: true })) {
-    const path = rel ? `${rel}/${entry.name}` : entry.name
-    if (entry.isDirectory()) out.push(...listFiles(root, path))
-    else out.push(path)
-  }
-  return out.sort()
-}
-
-/** Remove every empty directory under root, deepest first. The root itself stays. */
-function removeEmptyDirs(root, rel = '') {
-  for (const entry of readdirSync(join(root, rel), { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue
-    const path = rel ? `${rel}/${entry.name}` : entry.name
-    removeEmptyDirs(root, path)
-    if (readdirSync(join(root, path)).length === 0) rmdirSync(join(root, path))
-  }
-}
-
-/** The git blob id of a file's bytes, in the repository's own object format. */
-function blobId(bytes, like) {
-  const algorithm = like.length === 64 ? 'sha256' : 'sha1'
-  return createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
-}
-
-/** What git would store for this path: file bytes, or the link target for a symlink. */
-function storedBytes(path) {
-  return lstatSync(path).isSymbolicLink() ? Buffer.from(readlinkSync(path)) : readFileSync(path)
-}
 
 function assertSafeRelative(path, what) {
   const parts = String(path).split('/')
@@ -91,30 +48,6 @@ function assertOutsideKettle(outDir, kettleRepo) {
   if (isInside(out, kettle)) {
     throw new Error(`refusing to write ${out}: it lies inside the kettle checkout ${kettle}`)
   }
-}
-
-/** A fresh temporary directory beside `outDir`, so the final rename stays on one filesystem. */
-function tempBeside(outDir) {
-  const parent = dirname(resolve(outDir))
-  mkdirSync(parent, { recursive: true })
-  return mkdtempSync(join(parent, `.${basename(outDir)}.tmp-`))
-}
-
-/** Replace `outDir` with `tempDir`; the old tree is moved aside first and restored if the rename fails. */
-function installAtomically(tempDir, outDir) {
-  const target = resolve(outDir)
-  let aside = null
-  if (existsSync(target)) {
-    aside = `${tempDir}.old`
-    renameSync(target, aside)
-  }
-  try {
-    renameSync(tempDir, target)
-  } catch (error) {
-    if (aside) renameSync(aside, target)
-    throw error
-  }
-  if (aside) rmSync(aside, { recursive: true, force: true })
 }
 
 // --- baseline ---------------------------------------------------------------
@@ -133,51 +66,7 @@ export async function buildBaselineSnapshot({ kettleRepo, outDir, expectedCommit
     throw new Error(`tag ${tag} resolves to ${commit}, but the baseline must be ${expectedCommit}; refusing to build a snapshot from a moved tag`)
   }
 
-  const tempDir = tempBeside(outDir)
-  try {
-    const archive = gitBuffer(kettleRepo, ['archive', '--format=tar', commit])
-    const untar = spawnSync('tar', ['-x', '-C', tempDir, '-f', '-'], { input: archive, env: GIT_ENV, maxBuffer: 1 << 20 })
-    if (untar.error || untar.status !== 0) {
-      throw new Error(`tar could not unpack the archive of ${commit} (${untar.error?.message ?? (untar.stderr || '').toString().trim()})`)
-    }
-
-    for (const path of listFiles(tempDir)) if (isStripped(path)) rmSync(join(tempDir, path), { force: true })
-    removeEmptyDirs(tempDir)
-
-    verifyAgainstTree({ kettleRepo, commit, dir: tempDir })
-    installAtomically(tempDir, outDir)
-  } catch (error) {
-    rmSync(tempDir, { recursive: true, force: true })
-    throw error
-  }
-  return { commit, outDir: resolve(outDir) }
-}
-
-/**
- * Every kept path equals the tag's blob, and nothing is present that the tag does not hold.
- * Throws naming the first difference.
- */
-function verifyAgainstTree({ kettleRepo, commit, dir }) {
-  const listing = git(kettleRepo, ['ls-tree', '-r', '-z', commit]).split('\0').filter(Boolean)
-  const blobs = new Map()
-  for (const record of listing) {
-    const tab = record.indexOf('\t')
-    const [, type, id] = record.slice(0, tab).split(' ')
-    if (type === 'blob') blobs.set(record.slice(tab + 1), id)
-  }
-  const present = new Set(listFiles(dir))
-  for (const [path, id] of blobs) {
-    if (isStripped(path)) {
-      if (present.has(path)) throw new Error(`${path} is on the strip list but is still in the snapshot`)
-      continue
-    }
-    if (!present.has(path)) throw new Error(`${path} is in ${commit} but missing from the snapshot`)
-    const actual = blobId(storedBytes(join(dir, path)), id)
-    if (actual !== id) throw new Error(`${path} differs from ${commit}: snapshot blob ${actual}, tag blob ${id}`)
-  }
-  for (const path of present) {
-    if (!blobs.has(path)) throw new Error(`${path} is in the snapshot but not in ${commit}`)
-  }
+  return buildArchiveSnapshot({ repo: kettleRepo, commit, strip: STRIP_LIST, outDir })
 }
 
 // --- wiring -----------------------------------------------------------------
@@ -228,20 +117,16 @@ export async function buildWiringSnapshot({ kettleRepo, baselineDir, outDir, fea
 
 // --- identity ---------------------------------------------------------------
 
-/** SHA-256 over every file's path and content, in path order. The oracle cache keys on it. */
-export function snapshotHash(dir) {
-  const hash = createHash('sha256')
-  for (const path of listFiles(dir)) {
-    const content = createHash('sha256').update(storedBytes(join(dir, path))).digest('hex')
-    hash.update(`${path}\0${content}\n`)
-  }
-  return hash.digest('hex')
-}
+// The hash moved to lib/snapshot.mjs, where every target's oracle check reads it.
+export { snapshotHash }
 
 // --- command line -----------------------------------------------------------
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(HERE, '..', '..')
+
+/** `<root>/.cache/kettle/snapshots`, from the declaration. */
+const snapshotRoot = target => join(cacheDir(ROOT, target), 'snapshots')
 
 function readManifest(task) {
   return JSON.parse(readFileSync(join(ROOT, 'tasks', task, 'task.json'), 'utf8'))
@@ -264,15 +149,17 @@ export function wiringInputs() {
 async function main(argv) {
   const [kind, ...rest] = argv
   const flag = rest.indexOf('--out')
-  const kettleRepo = kettleRepoPath()
+  const target = loadTargets(ROOT).kettle
+  const kettleRepo = repoPath(target)
+  const snapshots = snapshotRoot(target)
   if (kind === 'baseline') {
-    const outDir = flag >= 0 ? resolve(rest[flag + 1]) : join(ROOT, SNAPSHOT_ROOT, 'baseline')
+    const outDir = flag >= 0 ? resolve(rest[flag + 1]) : join(snapshots, 'baseline')
     const built = await buildBaselineSnapshot({ kettleRepo, outDir })
     console.log(`baseline ${built.commit} -> ${built.outDir} (${snapshotHash(built.outDir)})`)
   } else if (kind === 'wiring') {
-    const baselineDir = join(ROOT, SNAPSHOT_ROOT, 'baseline')
+    const baselineDir = join(snapshots, 'baseline')
     if (!existsSync(baselineDir)) await buildBaselineSnapshot({ kettleRepo, outDir: baselineDir })
-    const outDir = flag >= 0 ? resolve(rest[flag + 1]) : join(ROOT, SNAPSHOT_ROOT, 'wiring')
+    const outDir = flag >= 0 ? resolve(rest[flag + 1]) : join(snapshots, 'wiring')
     const built = await buildWiringSnapshot({ kettleRepo, baselineDir, outDir, ...wiringInputs() })
     console.log(`wiring -> ${built.outDir} (${snapshotHash(built.outDir)})`)
   } else {

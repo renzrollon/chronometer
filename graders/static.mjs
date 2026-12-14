@@ -171,10 +171,11 @@ const TOOLS = {
   complexity: { id: 'complexity', tool: 'eslint', unit: 'max cyclomatic complexity', measure: measureComplexity, executes: false }
 }
 
-function gradeDelta(spec, { baseDir, headDir, oracle, parentEnv, pins, timeoutMs }) {
+function gradeDelta(spec, { baseDir, headDir, target, oracle, parentEnv, pins, timeoutMs }) {
   const { id, tool, unit, measure, executes } = spec
   const unobserved = (detail, extra = {}) => criterion(id, { status: STATUS.UNOBSERVED, detail, tool, ...extra })
 
+  if (target && !target.staticTools.includes(tool)) return unobserved(`not configured for target ${target.name}`)
   if (executes) {
     const gate = executionGate({ oracle, parentEnv })
     if (!gate.allowed) return unobserved(gate.reason)
@@ -217,12 +218,12 @@ function gradeDelta(spec, { baseDir, headDir, oracle, parentEnv, pins, timeoutMs
 /**
  * The three static criteria, in report order.
  *
- * @param {{ baseDir: string, headDir: string, oracle?: boolean, parentEnv?: object, pins?: object, timeoutMs?: number }} o
+ * @param {{ baseDir: string, headDir: string, target?: object, oracle?: boolean, parentEnv?: object, pins?: object, timeoutMs?: number }} o
  *   `baseDir` and `headDir` are checkouts of the grading base and of HEAD. `timeoutMs` bounds each
  *   tool command (lib/shell.mjs SHELL_TIMEOUT_MS when absent).
  */
-export function gradeStatic({ baseDir, headDir, oracle = false, parentEnv = process.env, pins = STATIC_TOOLS, timeoutMs }) {
-  const options = { baseDir, headDir, oracle, parentEnv, pins, timeoutMs }
+export function gradeStatic({ baseDir, headDir, target, oracle = false, parentEnv = process.env, pins = STATIC_TOOLS, timeoutMs }) {
+  const options = { baseDir, headDir, target, oracle, parentEnv, pins, timeoutMs }
   return [
     gradeDelta(TOOLS.duplication, options),
     gradeDelta(TOOLS.unusedExports, options),

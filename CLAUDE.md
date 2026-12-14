@@ -6,4 +6,4 @@ Workflow eval harness. Rules for every change:
 - All source is `.mjs` (ES modules).
 - Code copied from another project carries a provenance comment, e.g. `// Copied from interlock v1.7.0 (eff18b6) <path> <function>`.
 - Every criterion value carries a reason. Record `unobserved` rather than guess.
-- No kettle source is tracked in this repository. It lives under `.cache/` and is never committed.
+- No target source is tracked in this repository. Snapshots, hidden tests, oracle files and dependencies live under `.cache/` and are never committed.

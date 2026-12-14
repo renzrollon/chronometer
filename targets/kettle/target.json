@@ -1,0 +1,38 @@
+{
+  "name": "kettle",
+  "repo": { "env": "KETTLE_REPO", "default": "~/IdeaProjects/kettle" },
+  "projectDir": ".",
+  "node": "20.0.0",
+  "runner": "node-test",
+  "install": null,
+  "testFiles": [
+    "test/**/*.test.js",
+    "test/**/*.test.mjs",
+    "test/**/*.test.cjs",
+    "test/**/*.spec.js",
+    "test/**/*.spec.mjs",
+    "test/**/*.spec.cjs"
+  ],
+  "testPaths": ["test/**"],
+  "sourcePaths": ["src/**"],
+  "frozen": ["test/legacy-csv.test.mjs"],
+  "strip": [
+    "openspec/changes/open-the-second-counter/**",
+    "docs/second-counter-brief.md",
+    ".claude/skills/**",
+    ".claude/commands/**",
+    ".claude/settings.json",
+    ".claude/autonomy.json",
+    ".claude/metrics/**",
+    ".claude/testing/**",
+    "RECORDING.md"
+  ],
+  "requiredAllowed": ["test/**", "README.md", "CHANGELOG.md"],
+  "staticTools": ["eslint", "jscpd", "knip"],
+  "briefLine": "tests required, node:test, no sleeping, no ports",
+  "checkCommit": "18a56dec62ef588e910205bea6b7a6aa79ffa2d0",
+  "snapshots": {
+    "baseline": { "ref": "demo-baseline", "commit": "18a56de" },
+    "wiring": {}
+  }
+}

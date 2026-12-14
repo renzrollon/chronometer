@@ -4,7 +4,7 @@
 //
 //   node bin/grade.mjs run <run-dir> [--task T1] [--work-root DIR]   grade one stored run
 //   node bin/grade.mjs phase <phase id | phase.json> [--work-root DIR] regrade every stored run of a phase
-//   node bin/grade.mjs oracle <task|all> [--work-root DIR]            build and grade the oracle run(s)
+//   node bin/grade.mjs oracle <task|all> [--work-root DIR]            build and grade the oracle run(s); `all` is every directory under tasks/
 //
 // Nothing here spawns `claude`: the graders rerun from each run's bundle, meta.json and run
 // directory. Code from the run executes only where CHRONOMETER_DISPOSABLE_RUNNER=1 (D29); elsewhere
@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { TASK_IDS } from '../lib/catalog.mjs'
+import { listTaskIds } from '../lib/catalog.mjs'
 import { gradeOracle, gradeStoredRun, harnessRoot, loadTask, runDirOfRow, taskOfRunDir } from '../lib/grade-run.mjs'
 import { readRows } from '../lib/ledger.mjs'
 
@@ -115,7 +115,7 @@ function commandPhase({ root, args, env, log }) {
 function commandOracle({ root, args, env, log }) {
   const { options, positional } = parseArgs(args)
   if (positional.length !== 1) throw new Error(USAGE)
-  const tasks = positional[0] === 'all' ? TASK_IDS : [positional[0]]
+  const tasks = positional[0] === 'all' ? listTaskIds(root) : [positional[0]]
   const workRoot = options['work-root'] ?? env.CHRONOMETER_WORK_ROOT ?? defaultWorkRoot()
   let bad = 0
   for (const task of tasks) {

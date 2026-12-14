@@ -12,7 +12,9 @@
 //   3. the authentication variable;
 //   4. the bypass guard (D4);
 //   5. the probe verdicts, for phase-0, and probes/builtin-skills.json recorded on the CLI pin;
-//   6. every task's oracle check and oracle grade;
+//   6. every task's target readiness (a built snapshot, a Node at the target's floor, a dependency
+//      entry: lib/target-readiness.mjs, run findings only, so no checkout is needed), then its
+//      oracle check and oracle grade;
 //   7. the recipe freeze;
 //   8. the ledger resume: every cell that already has a row is skipped, whatever its status.
 //
@@ -20,6 +22,8 @@
 //   - a new work directory under the phase's workRoot, unpacked from the task's snapshot and
 //     committed as `baseline` (lib/workdir.mjs), and a new CLAUDE_CONFIG_DIR under the system
 //     temporary directory;
+//   - when the task's target declares an install, a dependency copy in the work directory
+//     (lib/deps.mjs), placed after the `baseline` commit. No commit the driver makes holds it;
 //   - the arm's work branch, then its setup.sh (any clone goes to <work directory>.arm, passed as
 //     CHRONOMETER_ARM_DIR; the task id is passed as CHRONOMETER_TASK), then CLAUDE.append.md
 //     appended to CLAUDE.md and committed as
@@ -56,6 +60,7 @@ import { pathToFileURL } from 'node:url'
 
 import { BUILT_IN_TOKENS, discoverToken, recipeHash, substitute, templateTokens, validateArm } from '../lib/catalog.mjs'
 import { classifyStep, isUsageLimit, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode, transcriptUsageLimit } from '../lib/claude-p.mjs'
+import { placeDeps } from '../lib/deps.mjs'
 import { cleanChildEnv, gradingEnv } from '../lib/env.mjs'
 import { decideContinuation, evaluatePredicate } from '../lib/gate.mjs'
 import { checkFired, workflowComplete } from '../lib/fired.mjs'
@@ -65,13 +70,14 @@ import { auditAutonomy, auditLeakage } from '../lib/leakage.mjs'
 import { assertAuth, assertBypassGuard, assertClaudeCli, assertValidPhase, executeMatrix, interleave } from '../lib/phase.mjs'
 import { MODEL_PRICES } from '../lib/prices.mjs'
 import { assertScratchRootOutside, protectedRoots, realish } from '../lib/scratch.mjs'
+import { snapshotHash } from '../lib/snapshot.mjs'
 import { envelopeFigure, parseStream, tallyStream } from '../lib/stream.mjs'
+import { targetReadiness } from '../lib/target-readiness.mjs'
+import { loadTargets, targetOf } from '../lib/targets.mjs'
 import { reconcileCost, recomputeTranscripts } from '../lib/transcript.mjs'
 import { allocateRunDir, checkoutWorkBranch, createConfigDir, createWorkDir, git, initBaseline, writeBundle } from '../lib/workdir.mjs'
-import { kettleRepoPath } from '../targets/kettle/materialize.mjs'
-import { snapshotHash } from '../targets/kettle/snapshot.mjs'
 import { checkBuiltinSkills, probeGate } from './probe.mjs'
-import { oracleCheck, runOracleSuite } from './tasks.mjs'
+import { oracleCacheFile, oracleCheck, runOracleSuite } from './tasks.mjs'
 
 /** Alias → canonical phase key (see the header). */
 export const PHASE_KEY_ALIASES = Object.freeze({
@@ -135,14 +141,13 @@ function readPhaseFile(path) {
 }
 
 /**
- * Every root a run must stay out of: the kettle checkout, the harness root (with its .cache/ and
- * runs/) and, when it differs, this repository. lib/scratch.mjs `protectedRoots` is the single
+ * Every root a run must stay out of: every declared target's checkout, the harness root (with its
+ * .cache/ and runs/) and, when it differs, this repository. lib/scratch.mjs `protectedRoots` is the single
  * definition; it is asked once per repository.
  */
 export function runProtectedRoots({ root, env = process.env }) {
-  const kettleRepo = kettleRepoPath(env)
-  const roots = protectedRoots({ repoRoot: root, kettleRepo, env })
-  if (resolve(root) !== REPO_ROOT) roots.push(...protectedRoots({ repoRoot: REPO_ROOT, kettleRepo, env }))
+  const roots = protectedRoots({ repoRoot: root, env })
+  if (resolve(root) !== REPO_ROOT) roots.push(...protectedRoots({ repoRoot: REPO_ROOT, env }))
   return [...new Set(roots)]
 }
 
@@ -216,7 +221,38 @@ function checkProbes({ root, phase, log }) {
   }
 }
 
-// --- 6. oracle check and oracle grade -----------------------------------------------------------
+// --- 6. target readiness, oracle check and oracle grade -----------------------------------------
+
+/**
+ * What each listed task's target still needs, as a map of task to problem lines. Only run findings
+ * refuse a phase (design D23): a missing checkout is the doctor's business, because a phase runs
+ * from the cache alone. A task whose manifest cannot be read, or names no declared target, is left
+ * to `loadTask`, which says so in its own words.
+ */
+function readinessProblems({ root, phase, env }) {
+  const targets = loadTargets(root)
+  const byTarget = new Map()
+  for (const task of phase.tasks) {
+    try {
+      const manifest = { ...JSON.parse(readFileSync(join(root, 'tasks', task, 'task.json'), 'utf8')), task }
+      const target = targetOf(manifest, targets)
+      byTarget.set(target, [...(byTarget.get(target) ?? []), manifest])
+    } catch {
+      // loadTask reports it
+    }
+  }
+  const problems = new Map()
+  for (const [target, manifests] of byTarget) {
+    for (const finding of targetReadiness({ root, target, manifests, env }).run) {
+      // A finding about the target itself (its Node) holds for every listed task of that target.
+      for (const task of finding.task === null ? manifests.map(m => m.task) : [finding.task]) {
+        const what = finding.message.replace(/^(?:task|target) \S+: /, '')
+        problems.set(task, [...(problems.get(task) ?? []), `${task} (target ${target.name}): ${what}; fix: ${finding.fix}`])
+      }
+    }
+  }
+  return problems
+}
 
 /**
  * The manifest in the list form bin/tasks.mjs keys its cache on. A list-form task.json is passed
@@ -264,8 +300,17 @@ async function checkOracles({ root, phase, env, log }) {
   // Driver scratch goes under the work root, which precondition 1 checked is outside every
   // protected root.
   const scratchBase = phase.workRoot
-  const kettleRepo = kettleRepoPath(env)
+  let notReady
+  try {
+    notReady = readinessProblems({ root, phase, env })
+  } catch (error) {
+    throw new Refusal(6, error.message)
+  }
   for (const task of phase.tasks) {
+    if (notReady.has(task)) {
+      problems.push(...notReady.get(task))
+      continue
+    }
     let loaded
     try {
       loaded = loadTask({ root, task })
@@ -277,10 +322,10 @@ async function checkOracles({ root, phase, env, log }) {
     const check = await oracleCheck({
       manifest,
       snapshotHash: snapshotHash(loaded.snapshotDir),
-      cacheFile: join(root, '.cache', 'kettle', 'oracle-cache.json'),
+      cacheFile: oracleCacheFile(root, loaded.target),
       run: async () =>
         withMaterializedDir(loaded, scratchBase, materializedDir =>
-          runOracleSuite({ manifest, snapshotDir: loaded.snapshotDir, materializedDir, parentEnv: env, scratchBase, repoRoot: root, kettleRepo })
+          runOracleSuite({ manifest, target: loaded.target, snapshotDir: loaded.snapshotDir, materializedDir, parentEnv: env, scratchBase, repoRoot: root })
         )
     })
     log(check.message)
@@ -360,7 +405,7 @@ export async function preflight({ root = harnessRoot(), phasePath, env = process
   // 5. Probe verdicts (phase-0) and the built-in skill baseline on the CLI pin (every phase).
   const builtinSkills = checkProbes({ root, phase, log })
 
-  // 6. Oracle check and oracle grade per task.
+  // 6. Target readiness, oracle check and oracle grade per task.
   const tasks = await checkOracles({ root, phase, env, log })
 
   // 7. Recipe freeze against this phase's earlier rows.
@@ -549,14 +594,41 @@ function treeState(dir) {
   return `${git(dir, ['rev-parse', 'HEAD'])}\n${git(dir, ['status', '--porcelain=v1', '--untracked-files=all'], { trim: false })}`
 }
 
+/** The pathspec of a whole work tree minus its target's dependency directory; empty for a target with no install. */
+function withoutDeps(target) {
+  return target.install ? ['--', '.', `:(exclude,literal)${target.install.dir}`] : []
+}
+
+/**
+ * Commit the whole work tree as the driver, never the dependency copy, whatever the arm did to the
+ * ignore files or left staged (spec: run-isolation "The driver never commits the dependency copy").
+ *
+ * `git add -A` with the exclude pathspec is not used: git exits 1 ("paths are ignored") when an
+ * excluded path is also ignored, which is the normal case here. So the tracked changes and the
+ * untracked files are staged in two steps, the second from a list git itself makes.
+ */
+function commitTree({ dir, target, subject }) {
+  if (target.install) {
+    const spec = withoutDeps(target)
+    // Whatever the arm staged under the dependency directory goes back to what HEAD holds.
+    git(dir, ['reset', '--quiet', '--', `:(literal)${target.install.dir}`])
+    git(dir, ['add', '-u', ...spec])
+    const untracked = git(dir, ['ls-files', '--others', '--exclude-standard', '-z', ...spec], { trim: false })
+    if (untracked !== '') git(dir, ['--literal-pathspecs', 'add', '--pathspec-from-file=-', '--pathspec-file-nul'], { input: untracked })
+  } else {
+    git(dir, ['add', '-A'])
+  }
+  git(dir, ['commit', '--quiet', '--allow-empty', '--no-verify', '--no-gpg-sign', '-m', subject])
+}
+
 /** A run's transcript cost with unpriced models at the table's highest rates (D27), or 0 when none is recorded yet. */
 function ceilingCost(cfgDir) {
   return recomputeTranscripts(cfgDir, { prices: MODEL_PRICES }).ceilingUsd ?? 0
 }
 
 /**
- * Build the run's directories, run setup.sh and commit the scaffold. Returns false when the run
- * ends here (`setup:`), with the outcome recorded on `run`.
+ * Build the run's directories, place the dependency copy, run setup.sh and commit the scaffold.
+ * Returns false when the run ends here (`setup:`), with the outcome recorded on `run`.
  */
 async function prepareRun({ ctx, run }) {
   const { phase } = ctx
@@ -578,6 +650,23 @@ async function prepareRun({ ctx, run }) {
   }
 
   const logFile = join(run.runDir, 'setup.log')
+  const { target } = run.loaded
+  try {
+    placeDeps({
+      root: ctx.root,
+      target,
+      snapshotDir: run.loaded.snapshotDir,
+      treeDir: run.workDir,
+      command: `node bin/targets.mjs install ${target.name} --task ${run.cell.task}`,
+      env: ctx.env
+    })
+  } catch (error) {
+    // The reason is fixed by the spec; what went wrong is in setup.log and on the row.
+    writeFileSync(logFile, `${error.message}\n`)
+    run.setup = { exitCode: null, signal: null, timedOut: false, error: error.message, log: 'setup.log' }
+    return fail('setup: dependency copy failed')
+  }
+
   const setup = await waitInGroup({
     file: '/bin/sh',
     args: [join(run.armDir, 'setup.sh')],
@@ -601,8 +690,7 @@ async function prepareRun({ ctx, run }) {
     const existing = existsSync(claudeMd) ? readFileSync(claudeMd, 'utf8') : ''
     const separator = existing === '' ? '' : existing.endsWith('\n') ? '\n' : '\n\n'
     writeFileSync(claudeMd, existing + separator + readFileSync(join(run.armDir, 'CLAUDE.append.md'), 'utf8'))
-    git(run.workDir, ['add', '-A'])
-    git(run.workDir, ['commit', '--quiet', '--allow-empty', '--no-verify', '--no-gpg-sign', '-m', `scaffold: ${run.armName}`])
+    commitTree({ dir: run.workDir, target, subject: `scaffold: ${run.armName}` })
     run.gradingBase = git(run.workDir, ['rev-parse', 'HEAD'])
     run.baseTree = new Set(git(run.workDir, ['ls-tree', '-r', '-t', '--name-only', '-z', run.gradingBase], { trim: false }).split('\0').filter(Boolean))
   } catch (error) {
@@ -963,13 +1051,14 @@ function captureRun({ ctx, run }) {
     }
   }
   const dir = run.workDir
+  const { target } = run.loaded
 
   // 1. A dirty tree is committed by the driver, which records that the arm left it uncommitted.
+  //    The dependency copy never counts as dirt and never enters the commit.
   attempt('end-of-run commit', () => {
     capture.armCommits = Number(git(dir, ['rev-list', '--count', `${run.gradingBase}..HEAD`]))
-    if (git(dir, ['status', '--porcelain=v1', '--untracked-files=all']) !== '') {
-      git(dir, ['add', '-A'])
-      git(dir, ['commit', '--quiet', '--allow-empty', '--no-verify', '--no-gpg-sign', '-m', END_OF_RUN_SUBJECT])
+    if (git(dir, ['status', '--porcelain=v1', '--untracked-files=all', ...withoutDeps(target)]) !== '') {
+      commitTree({ dir, target, subject: END_OF_RUN_SUBJECT })
       capture.endOfRunCommit = true
     }
   })

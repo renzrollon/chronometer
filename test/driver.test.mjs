@@ -300,6 +300,65 @@ test('the baseline SHA is identical across two builds even with commit.gpgsign=t
   }
 })
 
+// --- a target with dependencies ----------------------------------------------
+
+const DEPS_TARGET = {
+  name: 'fixture',
+  repo: { env: 'FIXTURE_REPO', default: '~/chrono-fixture-not-there' },
+  projectDir: 'app',
+  node: '20.0.0',
+  runner: 'node-test',
+  install: { argv: ['node', '-e', "require('fs').mkdirSync('node_modules'); require('fs').writeFileSync('node_modules/dep.js', '1')"], inputs: ['app/lock.json'], dir: 'app/node_modules' },
+  testFiles: ['app/test/**'],
+  testPaths: ['app/test/**'],
+  sourcePaths: ['app/src/**'],
+  frozen: [],
+  strip: [],
+  requiredAllowed: [],
+  staticTools: [],
+  briefLine: 'tests required',
+  checkCommit: 'b'.repeat(40)
+}
+
+test("the driver's protected roots hold every declared target's checkout, the root's own targets included", async () => {
+  const { runProtectedRoots } = await load('../bin/run.mjs')
+  const root = tmp('roots')
+  const checkouts = tmp('checkouts')
+  try {
+    put(root, 'targets/fixture/target.json', JSON.stringify(DEPS_TARGET))
+    const env = { KETTLE_REPO: join(checkouts, 'kettle'), GRIDDLE_REPO: join(checkouts, 'griddle'), FIXTURE_REPO: join(checkouts, 'fixture') }
+    const roots = runProtectedRoots({ root, env })
+    for (const path of [...Object.values(env), root, join(root, '.cache'), join(root, 'runs')]) assert.ok(roots.includes(path), `${path} is not protected: ${roots}`)
+    assert.equal(new Set(roots).size, roots.length, 'no root is listed twice')
+  } finally {
+    cleanup(root, checkouts)
+  }
+})
+
+test('the baseline SHA is the same with and without a dependency copy, and the copy is ignored by the arm\'s git', async () => {
+  const { initBaseline } = await load('../lib/workdir.mjs')
+  const { installDeps, placeDeps } = await load('../lib/deps.mjs')
+  const root = tmp('deps-root')
+  const snapshotDir = tmp('deps-snap')
+  const works = tmp('deps-work')
+  try {
+    put(snapshotDir, 'app/lock.json', 'lock\n')
+    put(snapshotDir, 'app/src/a.mjs')
+    assert.equal(installDeps({ root, target: DEPS_TARGET, snapshotDir, online: false, env: process.env }).status, 'installed')
+    const withCopy = join(works, 'with')
+    const without = join(works, 'without')
+    const a = initBaseline({ snapshotDir, workDir: withCopy })
+    placeDeps({ root, target: DEPS_TARGET, snapshotDir, treeDir: withCopy })
+    const b = initBaseline({ snapshotDir, workDir: without })
+    assert.equal(a.sha, b.sha)
+    assert.equal(git(withCopy, 'rev-parse', 'HEAD'), a.sha, 'placing the copy commits nothing')
+    assert.ok(existsSync(join(withCopy, 'app/node_modules/dep.js')))
+    assert.equal(git(withCopy, 'status', '--porcelain', '--untracked-files=all'), '')
+  } finally {
+    cleanup(root, snapshotDir, works)
+  }
+})
+
 test('every run gets a fresh, empty config directory that did not exist before', async () => {
   const { createConfigDir } = await load('../lib/workdir.mjs')
   const a = await createConfigDir()
