@@ -2,6 +2,8 @@
 
 Written 2026-12-14 from phase `plan-mode-vs-vibe`: 30 runs, 2026-12-14 08:45 to 09:45 UTC, `claude-opus-5-5`, Claude Code 2.1.337.
 
+**Status: finished pilot. Do not rerun it.** Its numbers stand, and nothing in section 5 needs these 30 runs again. The run files are not in the repository; section 6 says where they are.
+
 - **vibe**: one prompt holding the task, straight to code.
 - **plan-mode**: the same prompt in plan mode, then "the plan is approved, implement it".
 
@@ -50,12 +52,13 @@ Each claim is marked by how it was established:
 | T5 low-stock alerts | $0.58 | $0.77 | +32% | +40% | 24.3 | 26.3 |
 | T8 stamps and happy hour | $0.58 | $0.72 | +24% | +29% | 25.7 | 32.7 |
 
-- **The overhead was smaller on the dearer tasks**, falling from 59% to 24%. Planning may pay for itself better on larger work, but five small tasks cannot show that. [interpretation]
+- **The overhead did not grow with the task.** Planning added $0.14 to $0.23 per run, and the two dearest tasks, T5 and T8, added $0.19 and $0.14. [measured]
+- **The falling percentage, 59% to 24%, is not a payoff.** It reflects dearer tasks and a slightly smaller overhead. Both arms passed everything, so planning bought no extra correctness at any size tested here. [interpretation]
 - **Planning was 47% of plan mode's cost**: $4.45 of $9.51. The implementation step cost $5.06, less than vibe's $6.76 for the whole job. [measured]
 
 ### How certain the numbers are
 
-- **Cost:** the mean difference is +$0.183 per run, 95% interval $0.158 to $0.208. The Holm-adjusted p is 0.125. With five tasks the smallest possible raw p is 0.0625, so this test could not have reached 0.05. Read it as an effect size. [measured]
+- **Cost:** the mean difference is +$0.183 per run. The report's 95% interval is $0.158 to $0.208, but it is a bootstrap over only five task means, which tends to be too narrow. A t-interval from the rounded table above is about $0.14 to $0.22. Both exclude zero. The Holm-adjusted p is 0.125. With five tasks the smallest possible raw p is 0.0625, so this test could not have reached 0.05. Read it as an effect size. [measured]
 - **Correctness:** 15 passes out of 15 still allows a true failure rate of up to about 18% per arm (one-sided 95% bound, treating runs as independent). "No difference seen" is not "proven equal".
 
 ## 3. Code quality
@@ -123,21 +126,33 @@ Size: **S** is a small edit, **M** a few files with tests, **L** new capability 
 | 2 | Scope mixes different kinds of extra change | Report spec edits, version bumps and other source edits separately | M |
 | 3 | `integrity` flags harmless import edits | Allow an import line that only gains names. Keep flagging removed or changed assertions | S |
 | 4 | Hidden tests miss stated requirements | Add checks for routes through the router, inherited names such as `constructor`, and T5's start-up options. Prove them against the oracle first | M |
-| 5 | The tasks are too easy | Add T9 and T10. T9 wires the features into the till and tests orders, router and till. T10 is the whole launch, with 15 hidden test files. Both exist but are in no shipped phase | M |
-| 6 | Five tasks cannot reach significance | Use at least six. T1, T4, T5, T8, T9 and T10 would do, with a smallest possible p of 0.031 | S |
+| 5 | The tasks are too easy | Write larger tasks on griddle, which is now a registered target but has no tasks. Kettle's T9 and T10 exist as a fallback, but T10 contains the work of the other tasks, so it is not independent evidence | L |
+| 6 | Five tasks cannot reach significance | Use at least 8 for three arms against vibe. See the table below | with 5 |
+
+The report adjusts its p-values for every arm and metric it tests (hidden tests and cost), so the number of tasks needed grows with the number of comparisons:
+
+| Comparison | Tests | Fewest tasks that can reach 0.05 | Best adjusted p there |
+|---|---:|---:|---:|
+| One arm against vibe | 2 | 7 | 0.031 |
+| Three arms against vibe | 6 | 8 | 0.047 |
+| Every pair of four arms | 12 | 9 | 0.047 |
+
+An earlier version of this page said six tasks were enough. That used the raw p of 0.031; after the adjustment, six tasks reach 0.0625 at best. These are floors: they need every task to point the same way.
 
 Changing a task or grader makes new results not directly comparable with these. Use a new phase id and keep this phase as it is. Stored diffs can be re-checked for items 1 to 3, but item 4 needs the code to run again on the runner.
+
+**Re-check a copy of `runs/`, never the only one.** `bin/grade.mjs` rewrites each run's `grades.json`. Off the runner it replaces the hidden-test result, and every other result that needs to run code, with `unobserved`. A regrade does not change the report either, because the report reads `results/runs.jsonl`. Section 4 already gives the corrected scope counts.
 
 ### Improve the measurement
 
 | # | Gap | Option | Size |
 |---|---|---|---|
-| 7 | Code quality has no blind score | Run the judge. The operator guide estimates $10 to $40 for this phase | S |
+| 7 | Code quality has no blind score | Run the judge on the stored diffs. No arm runs again, but the judge makes model calls: the operator guide estimates $10 to $40, not measured. It scores kettle runs only, so a griddle phase needs it extended first | S here, M for griddle |
 | 8 | Judge scores would be `uncalibrated` | Add human labels. `judge/calibration/` holds only a README today | M |
 | 9 | `outside_reads` is mostly noise | Ignore route strings, regular expressions and markup inside shell commands | M |
 | 10 | Planning cost is not reported | Add a per-step table. A resumed step's cost includes the earlier step, so subtract rather than add | M |
 | 11 | `arm-committed` looks like a failure | Record `n/a` when the arm was not asked to commit | S |
-| 12 | The guide overestimates this phase | It says $95 to $250 and 3 to 8 hours. Actual: $16.27 and about 1 hour. Update it, but size T9 and T10 from a smoke run | S |
+| 12 | The guide overestimated this phase | Done. It said $95 to $250 and 3 to 8 hours; it now gives the actual $16.27 and about 1 hour | done |
 
 ### Questions this design cannot answer
 
@@ -145,14 +160,18 @@ Changing a task or grader makes new results not directly comparable with these. 
 |---|---|---|---|
 | 13 | Does plan mode help when the design is open? | Add tasks whose contract fixes only the outside behaviour, tested over HTTP or the router | L |
 | 14 | Does human plan review add value? | Add an arm where a person edits or rejects the plan. It would no longer run unattended | L |
-| 15 | Is planning worth more on larger tasks? | Compare the extra cost and pass rate on T9 and T10 with section 2 | M |
+| 15 | Is planning worth more on larger tasks? | Compare the extra cost and pass rate on the larger tasks of item 5 with section 2 | M |
 
 ### Recommended order
 
-1. Fix items 1, 3 and 11. They are small and remove misleading results.
-2. Do items 2 and 4, so the next phase can see the differences found here by hand.
-3. Run one smoke run per arm on T9 and T10 to set the caps.
-4. Run the six-task phase, then the judge on that phase. The arms are more likely to differ there.
+Revised on 2026-12-14, after griddle was registered as a target and the `openspec` arm was added. The next comparison is OpenSpec, Interlock and plan mode, with vibe as the control.
+
+1. Fix the graders every target shares: items 2, 3 and 11. Items 1 and 4 matter only if these kettle tasks are scored again.
+2. Get griddle's self-test to pass, then write at least 8 larger tasks (items 5 and 6), or 9 if the report will compare every pair of arms.
+3. Pass the probes the arms declare, then do one smoke run per arm on a griddle task to set the caps.
+4. Extend the judge to griddle (item 7), run the comparison phase under a new phase id, then judge it.
+
+Steps 1 and 2 make no model calls in the harness. Spending starts at step 3.
 
 ## 6. Sources
 
@@ -165,7 +184,9 @@ Changing a task or grader makes new results not directly comparable with these. 
 | Grader rules | `graders/scope.mjs`, `graders/integrity.mjs`, `graders/conventions.mjs` |
 | Earlier gap list | `docs/three-workflow-gaps.md` |
 
-`runs/` and `results/` are ignored by git, so they exist only on the machines holding a copy. To reprint the report and the per-run lines:
+`runs/` and `results/` are ignored by git. For this phase they are on the owner's other MacBook. **Keep them:** without them the report cannot be reprinted, the diffs cannot be re-checked and the judge cannot run, short of paying for the phase again. `node bin/clean.mjs --state --yes` deletes both.
+
+To reprint the report and the per-run lines, on the machine that holds them:
 
 ```sh
 node bin/report.mjs plan-mode-vs-vibe

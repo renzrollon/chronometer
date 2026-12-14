@@ -2,7 +2,7 @@
 
 This guide takes you from an empty macOS account or Linux user to a finished plan-mode comparison and back to an empty machine. Follow sections 1 to 6 in order. Nothing in it asks you to choose.
 
-The worked example is `phases/plan-mode-smoke.json` (one run), then `phases/plan-mode-vs-vibe.json` (30 runs). They are the only shipped phases whose caps are set. `README.md` is the reference for the driver, the outcomes, the caps and pre-registration. `docs/workflow-test-plan.md` holds the plan-mode checks and the per-arm reference.
+The worked example is `phases/plan-mode-smoke.json` (one run), then `phases/plan-mode-vs-vibe.json` (30 runs). Both have their caps set. So does `phases/openspec-smoke.json`, whose steps are in `docs/workflow-test-plan.md` §5.8; the driver refuses the other shipped phases until you set theirs. `README.md` is the reference for the driver, the outcomes, the caps and pre-registration. `docs/workflow-test-plan.md` holds the plan-mode checks and the per-arm reference.
 
 Blocks marked `operator$` run on your own machine. Blocks marked `runner$` run as the runner account. Every home path is written `~`, `$HOME` or `<placeholder>`.
 
@@ -25,9 +25,11 @@ Every cost and `$` figure in this guide and in the report is a list-price estima
 |---|---|---|
 | Sections 1 to 3 (code, tools, readiness, tasks) | no model calls | about 30 minutes |
 | Probes (section 4) | under $3 | a few minutes |
-| `plan-mode-smoke` | one run, stops at $30 | 10 to 40 minutes |
-| `plan-mode-vs-vibe` | 30 runs, stops at $310; expect $95 to $250 | 3 to 8 hours, plus any wait for a limit to reset |
-| Judge | roughly $10 to $40 | 15 to 60 minutes |
+| `plan-mode-smoke` | one run, under $1 expected, stops at $30 | a few minutes |
+| `plan-mode-vs-vibe` | 30 runs, $16.27 when run on 2026-12-14, stops at $310 | about 1 hour, plus any wait for a limit to reset |
+| Judge | roughly $10 to $40, not measured yet | 15 to 60 minutes, not measured yet |
+
+The phase figures come from `docs/plan-mode-vs-vibe-results.md`. They hold for these small tasks and these two arms only: size any other phase from a smoke run.
 
 A 5-hour window and a weekly limit apply, and 30 Opus runs can reach either. See "Run a phase" for what happens at a limit.
 
@@ -160,7 +162,7 @@ The harness starts every child through a login shell: `/bin/zsh -l` when `/bin/z
   runner$ . ~/.profile
   ```
 
-The profile holds only the `PATH`, `DISABLE_UPDATES=1` and the disposable marker. It must never hold the token, a git-host token (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`), any `ANTHROPIC_*` or `CLAUDE_*` variable, or `KETTLE_REPO`. The login shell would hand them to the arm: a git-host token would let it fetch kettle's answer commit, and `KETTLE_REPO` would point it at the oracle commit. The doctor's `env.login-clean` row fails if any of them appears.
+The profile holds only the `PATH`, `DISABLE_UPDATES=1` and the disposable marker. It must never hold the token, a git-host token (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`), any `ANTHROPIC_*` or `CLAUDE_*` variable, or a target's checkout variable (`KETTLE_REPO`, `GRIDDLE_REPO`). The login shell would hand them to the arm: a git-host token would let it fetch kettle's answer commit, and `KETTLE_REPO` would point it at the oracle commit. The doctor's `env.login-clean` row fails if any of them appears.
 
 On macOS the account's own `claude` comes ahead of Homebrew's older copy only because of this profile, since `/opt/homebrew/bin` is in `/etc/paths.d`.
 
@@ -211,7 +213,7 @@ runner$ node bin/doctor.mjs --network phases/plan-mode-smoke.json
 
 The second command adds one HEAD request per host that an arm in the phase needs, to prove egress. For the plan-mode phases only `net.api` makes a request; `net.github` and `net.pypi` are `n/a`, because neither arm clones or uses uv. Without `--network` those rows are `unobserved`. Run the doctor before anything that costs money, and rerun it after any change to the account.
 
-**Reading it.** Above the rows it prints the harness `HEAD`, the count of uncommitted paths, the kettle path, the login shell and the profile file it reads, and the phase scope. Then one row per requirement, in the form:
+**Reading it.** Above the rows it prints the harness `HEAD`, the count of uncommitted paths, each target's checkout path, the login shell and the profile file it reads, and the phase scope. Then one row per requirement, in the form:
 
 ```
 [status] row.id — the requirement in words
@@ -281,7 +283,7 @@ Go on only when the status is `ok`, `steps plan -> bypassPermissions` appears, a
 runner$ caffeinate -i node bin/run.mjs phases/plan-mode-vs-vibe.json
 ```
 
-It prints one line per finished run and takes 3 to 8 hours. Keep the runner window open. If the driver says the ceiling was reached, the phase is partial: add `--partial` to the report command below.
+It prints one line per finished run and takes about 1 hour, plus any wait for a usage limit. Keep the runner window open. If the driver says the ceiling was reached, the phase is partial: add `--partial` to the report command below.
 
 **Resume, usage limit and interruption.** Rerun the same command to resume: every cell that already has a row is skipped, whatever its status, so a failed cell is never retried. This holds when:
 - the driver stops with `usage limit at …`: a `claude` step ended on the plan's usage limit, or a `shell` step that runs `claude` itself (the interlock arm's `interlock-run`) exited non-zero after its last transcript message was the CLI's usage-limit error. The driver removes that run's work and config directories, writes no row and exits with code 75. Wait for the limit to reset, then run the same command; the stopped run starts over. The phase ceiling adds up ledger rows, so it does not count what the stopped run spent before the limit, and each stop spends that again on the rerun;
@@ -318,7 +320,7 @@ Under its header (status, seed, known confounds) `report.md` has these sections:
 A smoke phase has a single *Runs* section in place of these.
 
 Labels you will see:
-- **`underpowered`**: with 5 tasks the smallest possible p-value is 2/2^5 = 0.0625, above 0.05, so read the difference as an effect size with its interval, not as significance.
+- **`underpowered`**: with 5 tasks the smallest possible p-value is 2/2^5 = 0.0625, above 0.05, so read the difference as an effect size with its interval, not as significance. The label looks at the raw p only. The report then adjusts for every arm and metric it tests, so one arm against `vibe` needs at least 7 tasks to reach 0.05, and three arms need 8.
 - **`uncalibrated`**: a judged column without human labels, or below 0.8 agreement. Its scores print in *Judged* but stay out of the headline (labels go in `judge/calibration/labels.jsonl`; see `judge/calibration/README.md`).
 - **`partial`**: the ceiling stopped the phase; `results/<phase>.partial.json` says how many cells ran. It is kept out of trends.
 - **`smoke`**: `phase-0`. One run per cell, so no headline and no significance tests.
@@ -433,7 +435,7 @@ On the same Mac, put the file in the shared folder instead (`mv ~/chronometer-re
 **What a phase leaves on the machine:**
 - under each phase's `workRoot` (`/tmp/chronometer-work`): `work-*`, `work-*.arm`, `chrono-materialized-*`, `chrono-oracle-*` and `doctor-*` folders;
 - under the system temporary directory: `chrono-cfg-*`, `chrono-judge-*`, `chrono-oracle-*`, `chrono-jscpd-*`, `chronometer-grade` and `chronometer-probes`;
-- the harness's own state: `.cache/` (kettle snapshots), `runs/`, `results/`, `probes/*/` and `probes/builtin-skills.json`;
+- the harness's own state: `.cache/` (each target's snapshots and dependencies), `runs/`, `results/`, `probes/*/` and `probes/builtin-skills.json`;
 - the tools and caches from section 2: `~/opt/node`, `~/.npm-global`, the uv binary and its cache, and `~/.claude`.
 
 **The commands.** Both list first and delete nothing unless you pass `--yes`:
@@ -443,7 +445,7 @@ runner$ node bin/clean.mjs
 runner$ node bin/clean.mjs --yes
 ```
 
-That removes the scratch, and keeps `results/`, `runs/`, `.cache/` and the probe outputs. Give a phase (`node bin/clean.mjs plan-mode-smoke`) to list only that phase's work root plus the system temporary directory. It matches only the fixed names above directly under those folders, and never removes the work root itself, even when it is left empty. It unlinks a symlink without touching its target, and refuses a path inside kettle or the harness. It refuses a work root that is a symlink or that belongs to another user, deletes nothing under it and exits 1. It skips, and lists as not yours, any entry another user owns; that alone does not change the exit code. A file with several hard links is counted once in the sizes. It refuses to delete anything while one of your `bin/run.mjs`, `bin/grade.mjs`, `bin/judge.mjs`, `bin/probe.mjs`, `bin/tasks.mjs`, `bin/doctor.mjs` or `targets/kettle/snapshot.mjs` processes is running. With `--yes` it does not measure sizes first.
+That removes the scratch, and keeps `results/`, `runs/`, `.cache/` and the probe outputs. Give a phase (`node bin/clean.mjs plan-mode-smoke`) to list only that phase's work root plus the system temporary directory. It matches only the fixed names above directly under those folders, and never removes the work root itself, even when it is left empty. It unlinks a symlink without touching its target, and refuses a path inside a target's checkout or the harness. It refuses a work root that is a symlink or that belongs to another user, deletes nothing under it and exits 1. It skips, and lists as not yours, any entry another user owns; that alone does not change the exit code. A file with several hard links is counted once in the sizes. It refuses to delete anything while one of your `bin/run.mjs`, `bin/grade.mjs`, `bin/judge.mjs`, `bin/probe.mjs`, `bin/tasks.mjs`, `bin/doctor.mjs` or `targets/kettle/snapshot.mjs` processes is running. With `--yes` it does not measure sizes first.
 
 Once the results are copied out, remove the state too. `--state` refuses (exit code 2) unless the harness root is a chronometer checkout (its `package.json` names `chronometer` and it holds `bin/clean.mjs`), so a wrong `CHRONOMETER_ROOT` cannot point it at your home folder:
 
@@ -488,7 +490,7 @@ The table is keyed by doctor row id, then by the driver's own outcomes. Whenever
 | `env.disposable-marker` | `CHRONOMETER_DISPOSABLE_RUNNER` is not 1 | `. ~/.zprofile` (or `. ~/.profile`); on a runner only, never on your own account |
 | `env.auth` | the token variable is unset or empty | read the token into this window as in section 2, "The token, per session" |
 | `env.updates-off` | `DISABLE_UPDATES` is not 1 | add `export DISABLE_UPDATES=1` to the login profile and source it |
-| `env.login-clean` | the profile exports the phase's token, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, an `ANTHROPIC_*`, a `CLAUDE_*` or `KETTLE_REPO` variable | remove that line from the profile. Read the Claude token in per session (section 2), and never set a git-host token on the runner at all |
+| `env.login-clean` | the profile exports the phase's token, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, an `ANTHROPIC_*`, a `CLAUDE_*`, `KETTLE_REPO` or `GRIDDLE_REPO` variable | remove that line from the profile. Read the Claude token in per session (section 2), and never set a git-host token on the runner at all |
 | `tool.node` | Node is below `>=22.13` in the doctor's shell or in the login shell | reinstall Node 22.20.0 and check the profile `PATH` |
 | `tool.git` | git is missing in one environment | install git (section 2) |
 | `tool.claude` | `claude` is not 2.1.337 in both environments, often an older copy ahead on the login `PATH` | `npm install -g @anthropic-ai/claude-code@2.1.337`, and put `~/.npm-global/bin` first in the profile |
@@ -516,4 +518,12 @@ The table is keyed by doctor row id, then by the driver's own outcomes. Whenever
 
 ## Other target repositories
 
-Only kettle runs today. The work repositories listed in `docs/task-requirements.md` §7 cannot run yet: they need the harness changes in that file's §8 and its §9 decision 1 first. That file is not published with this repository. Until then, no other target can use this guide.
+This guide covers kettle only, because every shipped task uses it.
+
+The harness itself accepts other targets. Each one is declared in `targets/<name>/target.json`, and `README.md` describes the `bin/targets.mjs` commands that list, install and self-test them. Griddle, the codename of a private repository, is declared beside kettle, but it is not ready for a phase:
+
+- **No tasks.** No task or shipped phase uses griddle, so its doctor rows are `n/a` in every phase above.
+- **No passing self-test.** The one recorded run failed because a sandbox blocked the temporary files vitest writes. Run `node bin/targets.mjs selftest griddle` in a plain terminal before writing tasks for it. It makes no model call.
+- **No judge.** `bin/judge.mjs` scores kettle runs only, and lists a run of any other target as not judged.
+
+The work repositories listed in `docs/task-requirements.md` §7 also wait on that file's §9 decision 1. That file is not published with this repository.

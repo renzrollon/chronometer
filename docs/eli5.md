@@ -68,9 +68,9 @@ Run these from the chronometer folder, in this order:
 | 1 | `node bin/doctor.mjs --network phases/plan-mode-smoke.json` | Health check. One line per requirement, each marked `pass` or `fail`, with how to fix each `fail`. Only `phase.builtin-skills` should fail at this point. | free | seconds |
 | 2 | the task chain below | Builds the practice copies of kettle and proves each job's answer key passes its own secret tests. The last line should say `fail 0`. | free | about 5 minutes |
 | 3 | `node bin/probe.mjs builtin-skills --max-budget-usd 1 --max-turns 2`, then `node bin/probe.mjs exit-plan-mode --max-budget-usd 2 --max-turns 10` | Two tiny test calls that confirm plan mode behaves as expected. Afterwards run step 1 again; it should report no failures. | under $3 | minutes |
-| 4 | `caffeinate -i node bin/run.mjs phases/plan-mode-smoke.json` | **Smoke test:** a single real run, to check the whole pipeline works. | at most $30 | 10 to 40 minutes |
+| 4 | `caffeinate -i node bin/run.mjs phases/plan-mode-smoke.json` | **Smoke test:** a single real run, to check the whole pipeline works. | under $1 expected; it stops at $30 | a few minutes |
 | 5 | `node bin/summary.mjs plan-mode-smoke` | Shows what that run did. Only continue if it says `ok` and shows the hidden tests as a number out of 9. | free | instant |
-| 6 | `caffeinate -i node bin/run.mjs phases/plan-mode-vs-vibe.json` | **The real comparison:** 30 runs (2 arms × 5 jobs × 3 tries each). | expect $95 to $250; it stops at $310 | 3 to 8 hours |
+| 6 | `caffeinate -i node bin/run.mjs phases/plan-mode-vs-vibe.json` | **The real comparison:** 30 runs (2 arms × 5 jobs × 3 tries each). | about $16 when we ran it; it stops at $310 | about 1 hour |
 | 7 | `caffeinate -i node bin/judge.mjs plan-mode-vs-vibe --friction`, then `node bin/report.mjs plan-mode-vs-vibe` | Scores code quality, then writes the scoreboard. | roughly $10 to $40 | 15 to 60 minutes |
 
 The task chain for step 2 (copy all four lines at once):
