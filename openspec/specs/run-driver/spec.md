@@ -140,7 +140,7 @@ Every run the driver starts SHALL end with exactly one status and a reason. The 
 
 The `harness_failure` prefixes mean:
 - `spawn`: `claude` failed to start, or exited before its first stream event or without a `result` event;
-- `setup`: `setup.sh` or the scaffold commit exited non-zero;
+- `setup`: the dependency copy failed (`setup: dependency copy failed`, see `run-isolation`), or `setup.sh` or the scaffold commit exited non-zero;
 - `subtype`: a result subtype other than `success` and the two cap subtypes (`subtype: <raw value> at step <n>`); or a `success` result that carries `is_error` for any cause other than a usage limit or a context cap, such as a rejected token (401), a 403, a 5xx or no `api_error_status` at all (`subtype: success with is_error at step <n>`, followed by ` (api_error_status <code>)` when the result gives one);
 - `pin`: a model or CLI mismatch;
 - `fired`: the proof that the arm fired failed;
@@ -163,6 +163,10 @@ For every step, the row SHALL record the raw result subtype (or `none`), the exi
 #### Scenario: An API failure is not scored against the arm
 - **WHEN** a step's result is `success` with `is_error`, `api_error_status` 401 and the text "Invalid API key"
 - **THEN** the run is `harness_failure` with reason `subtype: success with is_error at step <n> (api_error_status 401)`, and it stays out of scored aggregates
+
+#### Scenario: A failed dependency copy is a setup failure
+- **WHEN** a run's dependency copy fails before the arm's scaffold
+- **THEN** no step spawns, the row is `harness_failure` with reason `setup: dependency copy failed`, and the run stays out of scored aggregates
 
 ### Requirement: End-of-run capture
 When a run's steps finish, the driver SHALL do the following, in order:

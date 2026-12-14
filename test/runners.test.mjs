@@ -1,0 +1,172 @@
+// Runner adapters (eval-targets spec: Test runner adapters; Test names do not depend on the
+// checkout). Reports and TAP here are hand-written; no target source is tracked.
+
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, describe, it } from 'node:test'
+
+import * as nodeTest from '../lib/runners/node-test.mjs'
+import * as vitest from '../lib/runners/vitest.mjs'
+
+const root = mkdtempSync(join(tmpdir(), 'runners-'))
+after(() => rmSync(root, { recursive: true, force: true }))
+
+function report(name, body) {
+  const file = join(root, name)
+  writeFileSync(file, typeof body === 'string' ? body : JSON.stringify(body))
+  return file
+}
+
+const assertion = (title, status, ancestorTitles = []) => ({
+  ancestorTitles,
+  title,
+  fullName: [...ancestorTitles, title].join(' '),
+  status
+})
+const fileEntry = (dir, rel, status, assertionResults) => ({ name: `${dir}/${rel}`, status, message: '', assertionResults })
+
+const TAP = [
+  'TAP version 13',
+  'ok 1 - first',
+  'not ok 2 - second',
+  'ok 3 - third',
+  '1..3',
+  '# tests 3',
+  '# pass 2',
+  '# fail 1'
+].join('\n')
+
+const threeTests = (dir) => ({
+  testResults: [
+    fileEntry(dir, 'test/a.test.ts', 'failed', [
+      assertion('first', 'passed', ['suite']),
+      assertion('second', 'failed', ['suite']),
+      assertion('third', 'passed')
+    ])
+  ]
+})
+
+describe('node-test adapter', () => {
+  it('argv is the pinned node --test command, files last', () => {
+    assert.deepEqual(nodeTest.argv({ files: ['a.test.mjs', 'b.test.mjs'] }), [
+      'node', '--test', '--test-reporter=tap', 'a.test.mjs', 'b.test.mjs'
+    ])
+    assert.throws(() => nodeTest.argv({ files: [] }))
+  })
+
+  it('parse reads three outcomes, two passed, with the failing name', () => {
+    const out = nodeTest.parse({ stdout: TAP })
+    assert.equal(out.tests.length, 3)
+    assert.equal(out.tests.filter((t) => t.passed).length, 2)
+    assert.deepEqual(out.tests.filter((t) => !t.passed).map((t) => t.name), ['second'])
+  })
+
+  it('parse counts a skipped test apart', () => {
+    const out = nodeTest.parse({ stdout: 'ok 1 - a\nok 2 - b # SKIP later\n' })
+    assert.equal(out.tests.length, 1)
+    assert.equal(out.skipped, 1)
+  })
+
+  it('parse yields no outcomes from unreadable output', () => {
+    assert.deepEqual(nodeTest.parse({ stdout: 'garbage' }), { tests: [], skipped: 0, todo: 0 })
+    assert.deepEqual(nodeTest.parse({}), { tests: [], skipped: 0, todo: 0 })
+  })
+
+  it('counts reads printed counts', () => {
+    const c = nodeTest.counts(TAP, { exitCode: 1 })
+    assert.equal(c.total, 3)
+    assert.equal(c.passed, 2)
+    assert.equal(c.failed, 1)
+  })
+
+  it('counts takes failed as 0 on exit 0 with no printed counts, and null otherwise', () => {
+    assert.equal(nodeTest.counts('all fine\n', { exitCode: 0 }).failed, 0)
+    assert.equal(nodeTest.counts('all fine\n', { exitCode: 0 }).total, null)
+    assert.equal(nodeTest.counts('boom\n', { exitCode: 2 }).failed, null)
+  })
+})
+
+describe('vitest adapter', () => {
+  const deps = join(root, 'deps')
+  mkdirSync(join(deps, 'vitest'), { recursive: true })
+  writeFileSync(join(deps, 'vitest', 'package.json'), JSON.stringify({ name: 'vitest', version: '9.9.9', bin: { vitest: './vitest.mjs' } }))
+
+  it('argv runs the entry from the dependency copy and writes the report to the given file', () => {
+    assert.deepEqual(vitest.argv({ files: ['test/a.test.ts'], depsDir: deps, reportFile: '/scratch/r.json' }), [
+      'node', join(deps, 'vitest', 'vitest.mjs'), 'run', '--reporter=json', '--outputFile=/scratch/r.json', 'test/a.test.ts'
+    ])
+    assert.equal(vitest.version({ depsDir: deps }), '9.9.9')
+    assert.equal(vitest.version({ depsDir: join(root, 'nowhere') }), null)
+    assert.throws(() => vitest.argv({ files: [], depsDir: deps, reportFile: 'r' }))
+  })
+
+  it('argv accepts a string bin', () => {
+    const d = join(root, 'deps2')
+    mkdirSync(join(d, 'vitest'), { recursive: true })
+    writeFileSync(join(d, 'vitest', 'package.json'), JSON.stringify({ bin: './cli.mjs' }))
+    assert.equal(vitest.argv({ files: ['x'], depsDir: d, reportFile: 'r' })[1], join(d, 'vitest', 'cli.mjs'))
+  })
+
+  it('counts is null', () => {
+    assert.equal(vitest.counts('anything'), null)
+  })
+
+  it('returns the same shape as node-test: three outcomes, two passed, the failing name', () => {
+    const projectDir = join(root, 'co1', 'hub')
+    const reportFile = report('three.json', threeTests(projectDir))
+    const out = vitest.parse({ reportFile, files: ['test/a.test.ts'], projectDir })
+    assert.equal(out.tests.length, 3)
+    assert.equal(out.tests.filter((t) => t.passed).length, 2)
+    assert.deepEqual(out.tests.filter((t) => !t.passed).map((t) => t.name), ['test/a.test.ts > suite second'])
+  })
+
+  it('names are the same in two checkouts under different scratch directories', () => {
+    const a = join(root, 'scratch-one', 'hub')
+    const b = join(root, 'scratch-two-longer', 'hub')
+    const outA = vitest.parse({ reportFile: report('a.json', threeTests(a)), files: ['test/a.test.ts'], projectDir: a })
+    const outB = vitest.parse({ reportFile: report('b.json', threeTests(b)), files: ['test/a.test.ts'], projectDir: b })
+    assert.deepEqual(outA, outB)
+    assert.ok(outA.tests.every((t) => t.name.startsWith('test/a.test.ts')))
+  })
+
+  it('a file that cannot load is one failing test named after the file', () => {
+    const projectDir = join(root, 'co2')
+    const reportFile = report('broken.json', {
+      testResults: [{ ...fileEntry(projectDir, 'test/broken.test.ts', 'failed', []), message: 'Cannot find module' }]
+    })
+    const out = vitest.parse({ reportFile, files: ['test/broken.test.ts'], projectDir })
+    assert.deepEqual(out.tests, [{ name: 'test/broken.test.ts', passed: false }])
+  })
+
+  it('an unreadable or missing report returns no outcomes', () => {
+    const empty = { tests: [], skipped: 0, todo: 0 }
+    const args = { files: ['test/a.test.ts'], projectDir: root }
+    assert.deepEqual(vitest.parse({ ...args, reportFile: join(root, 'missing.json') }), empty)
+    assert.deepEqual(vitest.parse({ ...args, reportFile: report('bad.json', '{not json') }), empty)
+    assert.deepEqual(vitest.parse({ ...args, reportFile: report('shape.json', { other: 1 }) }), empty)
+  })
+
+  it('a skipped test is neither passed nor failed', () => {
+    const projectDir = join(root, 'co3')
+    const reportFile = report('skip.json', {
+      testResults: [fileEntry(projectDir, 'test/a.test.ts', 'passed', [assertion('ok', 'passed'), assertion('later', 'skipped')])]
+    })
+    const out = vitest.parse({ reportFile, files: ['test/a.test.ts'], projectDir })
+    assert.equal(out.tests.length, 1)
+    assert.equal(out.skipped, 1)
+  })
+
+  it('a file that was not requested is left out, even when its name starts with the requested one', () => {
+    const projectDir = join(root, 'co4')
+    const reportFile = report('prefix.json', {
+      testResults: [
+        fileEntry(projectDir, 'test/a.test.ts', 'passed', [assertion('a', 'passed')]),
+        fileEntry(projectDir, 'test/ab.test.ts', 'failed', [assertion('ab', 'failed')])
+      ]
+    })
+    const out = vitest.parse({ reportFile, files: ['test/a.test.ts'], projectDir })
+    assert.deepEqual(out.tests, [{ name: 'test/a.test.ts > a', passed: true }])
+  })
+})

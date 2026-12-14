@@ -1,39 +1,55 @@
 #!/usr/bin/env node
-// Task catalog commands (spec: task-catalog; design D3, "Task catalog" oracle check).
+// Task catalog commands (spec: task-catalog; eval-targets "Targets resolve in one place"; design D3,
+// "Task catalog" oracle check).
 //
 //   node bin/tasks.mjs validate
 //   node bin/tasks.mjs materialize <task|all>
 //   node bin/tasks.mjs oracle <task|all>
 //
-// `validate` runs the catalog validator over this repository. `materialize` reads each task's
-// hidden and oracle files out of $KETTLE_REPO into .cache/kettle/<task>/, hash verified.
-// `oracle` builds the task's snapshot, overlays the oracle files and the hidden tests, and runs
-// `testArgv` (graders/hidden.mjs) on the hidden test files and on every baseline test file the
-// task did not replace, through lib/shell.mjs. A pass is cached under a key hashed from the
-// manifest and the snapshot hash, so an unchanged task is not rerun; a failure is never cached.
+// A task argument is a directory name under `tasks/` (`listTaskIds`), and `all` means every one of
+// them; the task names its target, and the target's declaration decides everything else.
+// `validate` runs the catalog validator over the harness root and prints the task and target counts.
+// `materialize` reads each task's hidden and oracle files out of the target's checkout into
+// `.cache/<target>/<task>/`, hash verified.
+// `oracle` builds the task's snapshot (the target's own builder for a declared snapshot id,
+// `git archive` of the base commit for a `base`), overlays the oracle files and the hidden tests on a
+// copy, places the target's dependency copy, and runs the target's test runner in the project
+// directory on the hidden test files and on every baseline test file the task did not replace,
+// reading the outcomes through the runner adapter. A pass is cached per target in
+// `<cacheDir>/oracle-cache.json` under a key hashed from the manifest and the snapshot hash, so an
+// unchanged task is not rerun; a failure, and a missing dependency entry, is never cached.
 //
-// Importing this module runs nothing.
+// The harness root is CHRONOMETER_ROOT when set, else this repository. Importing this module runs
+// nothing.
 
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 
-import { TASK_IDS, validateCatalog } from '../lib/catalog.mjs'
+import { listTaskIds, loadRules, validateCatalog } from '../lib/catalog.mjs'
+import { placeDeps } from '../lib/deps.mjs'
 import { gradingEnv } from '../lib/env.mjs'
+import { materializeTask } from '../lib/materialize.mjs'
+import { adapterOf } from '../lib/runners/index.mjs'
 import { assertScratchRootOutside, protectedRoots, realish } from '../lib/scratch.mjs'
 import { shell } from '../lib/shell.mjs'
-import { argvCommand, assertRelativeInside, baselineRunnableTests } from '../graders/common.mjs'
-import { parseTapTests, testArgv } from '../graders/hidden.mjs'
-import { kettleRepoPath, materializeTask } from '../targets/kettle/materialize.mjs'
-import { buildBaselineSnapshot, buildWiringSnapshot, snapshotHash, wiringInputs } from '../targets/kettle/snapshot.mjs'
+import { buildArchiveSnapshot, snapshotHash } from '../lib/snapshot.mjs'
+import { CODE_ROOT, cacheDir, loadTargets, repoPath, snapshotOf, targetOf, testFilesIn } from '../lib/targets.mjs'
+import { argvCommand, assertRelativeInside, projectDirIn, relativeToProject } from '../graders/common.mjs'
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const CACHE_DIR = join(ROOT, '.cache', 'kettle')
-const SNAPSHOT_DIR = join(CACHE_DIR, 'snapshots')
-export const ORACLE_CACHE_FILE = join(CACHE_DIR, 'oracle-cache.json')
 const TAIL_CHARS = 2000
+
+/** The harness root: CHRONOMETER_ROOT when set, else this repository. */
+function rootOf(env) {
+  return env.CHRONOMETER_ROOT ? resolve(env.CHRONOMETER_ROOT) : CODE_ROOT
+}
+
+/** A target's oracle cache: one file per target, beside its snapshots and dependency entries. */
+export function oracleCacheFile(root, target) {
+  return join(cacheDir(root, target), 'oracle-cache.json')
+}
 
 const sha256 = text => createHash('sha256').update(text).digest('hex')
 
@@ -101,14 +117,28 @@ export async function oracleCheck({ manifest, snapshotHash: snapshot, cacheFile,
   }
 }
 
-/** The snapshot a task works on, built on demand. Returns its directory. */
-async function ensureSnapshot({ kind, kettleRepo, snapshotRoot = SNAPSHOT_DIR }) {
-  const baselineDir = join(snapshotRoot, 'baseline')
-  if (!existsSync(baselineDir)) await buildBaselineSnapshot({ kettleRepo, outDir: baselineDir })
-  if (kind === 'baseline') return baselineDir
-  const wiringDir = join(snapshotRoot, 'wiring')
-  if (!existsSync(wiringDir)) await buildWiringSnapshot({ kettleRepo, baselineDir, outDir: wiringDir, ...wiringInputs() })
-  return wiringDir
+/**
+ * The snapshot a task works on, built on demand. A declared snapshot id is built by the target's
+ * rules module (`buildSnapshot`), a `base` commit by `git archive` with the target's strip globs and
+ * the task's own. Returns `{ id, dir }`.
+ */
+export async function ensureSnapshot({ root, target, manifest, env = process.env }) {
+  const { id, dir } = snapshotOf({ root, target, manifest })
+  if (existsSync(dir)) return { id, dir }
+  const repo = repoPath(target, env)
+  if (!existsSync(repo)) {
+    throw new Error(`the snapshot ${id} of target ${target.name} is not built and the ${target.name} checkout ${repo} does not exist; set ${target.repo.env} to it`)
+  }
+  if (typeof manifest.snapshot === 'string') {
+    const rules = await loadRules(target.name)
+    if (typeof rules?.buildSnapshot !== 'function') {
+      throw new Error(`target ${target.name} names the snapshot ${id} but its rules module exports no buildSnapshot`)
+    }
+    await rules.buildSnapshot({ id, repo, outDir: dir, root })
+  } else {
+    await buildArchiveSnapshot({ repo, commit: manifest.base, strip: [...target.strip, ...(manifest.strip ?? [])], outDir: dir })
+  }
+  return { id, dir }
 }
 
 /** The tail of a test run's output, for a refusal message. */
@@ -118,17 +148,22 @@ function tail(text) {
 }
 
 /**
- * Overlay the oracle files and hidden tests on a copy of the snapshot and run the tests: the
- * hidden files plus every baseline runnable test file the task did not replace. Every one must
- * pass, and at least one test must have been reported.
+ * Overlay the oracle files and hidden tests on a copy of the snapshot, place the target's
+ * dependency copy, and run the target's tests in its project directory: the hidden files plus every
+ * baseline test file (`testFilesIn`) the task did not replace. Every one must pass, and at least
+ * one test must have been reported. A missing dependency entry is a failure that names the install
+ * command. `target` is the task's declaration; every caller passes it.
  *
  * @returns {{ passed: boolean, output: string }}
  */
-export function runOracleSuite({ manifest, snapshotDir, materializedDir, parentEnv = process.env, scratchBase = tmpdir(), repoRoot = ROOT, kettleRepo }) {
-  const roots = protectedRoots({ repoRoot, kettleRepo })
+export function runOracleSuite({ manifest, target, snapshotDir, materializedDir, parentEnv = process.env, scratchBase = tmpdir(), repoRoot = CODE_ROOT }) {
+  if (!target) throw new Error('runOracleSuite needs the task\'s target declaration')
+  const task = manifest.task ?? manifest.id
+  const roots = protectedRoots({ repoRoot, env: parentEnv })
   assertScratchRootOutside(scratchBase, roots)
   mkdirSync(scratchBase, { recursive: true })
   const dir = mkdtempSync(join(realish(scratchBase), 'chrono-oracle-'))
+  const reportDir = mkdtempSync(join(realish(scratchBase), 'chrono-oracle-report-'))
   try {
     assertScratchRootOutside(dir, roots)
     cpSync(snapshotDir, dir, { recursive: true, verbatimSymlinks: true })
@@ -136,16 +171,26 @@ export function runOracleSuite({ manifest, snapshotDir, materializedDir, parentE
     const oracle = (manifest.oracle ?? []).map(assertRelativeInside)
     for (const file of [...oracle, ...hidden]) {
       const from = join(materializedDir, file)
-      if (!existsSync(from)) return { passed: false, output: `${file} is not materialized under ${materializedDir}; run: node bin/tasks.mjs materialize ${manifest.task}` }
+      if (!existsSync(from)) return { passed: false, output: `${file} is not materialized under ${materializedDir}; run: node bin/tasks.mjs materialize ${task}` }
       mkdirSync(dirname(join(dir, file)), { recursive: true })
       cpSync(from, join(dir, file))
     }
+    let projectDir
+    try {
+      projectDir = projectDirIn(dir, target)
+      placeDeps({ root: repoRoot, target, snapshotDir, treeDir: dir, command: `node bin/targets.mjs install ${target.name} --task ${task}`, env: parentEnv })
+    } catch (error) {
+      return { passed: false, output: error.message }
+    }
     const replaced = new Set(hidden)
-    const others = baselineRunnableTests(snapshotDir).filter(file => !replaced.has(file))
-    const files = [...hidden, ...others]
-    const command = argvCommand(testArgv(files))
-    const run = shell(command, { cwd: dir, env: gradingEnv({ parentEnv }) })
-    const { tests } = parseTapTests(run.stdout)
+    const others = testFilesIn({ target, snapshotDir }).filter(file => !replaced.has(file))
+    const files = [...hidden, ...others].map(file => relativeToProject(target, file))
+    const adapter = adapterOf(target)
+    const reportFile = join(reportDir, 'report.json')
+    const depsDir = target.install ? join(dir, target.install.dir) : null
+    const command = argvCommand(adapter.argv({ files, depsDir, reportFile }))
+    const run = shell(command, { cwd: projectDir, env: gradingEnv({ parentEnv }) })
+    const { tests } = adapter.parse({ stdout: run.stdout, reportFile, files, projectDir })
     const failures = tests.filter(t => !t.passed).map(t => t.name)
     const output = `${command}\nexit ${run.exitCode}${run.error ? ` (${run.error})` : ''}\n${tail(run.stdout)}\n${tail(run.stderr)}`
     if (run.error) return { passed: false, output }
@@ -157,75 +202,90 @@ export function runOracleSuite({ manifest, snapshotDir, materializedDir, parentE
     return { passed: true, output: `${tests.length} tests passed` }
   } finally {
     rmSync(dir, { recursive: true, force: true })
+    rmSync(reportDir, { recursive: true, force: true })
   }
 }
 
-function readManifest(task, root = ROOT) {
-  return JSON.parse(readFileSync(join(root, 'tasks', task, 'task.json'), 'utf8'))
+function readManifest(task, root) {
+  const manifest = JSON.parse(readFileSync(join(root, 'tasks', task, 'task.json'), 'utf8'))
+  return { ...manifest, task: manifest.task ?? task }
 }
 
-function resolveTasks(arg) {
-  if (!arg) throw new Error(`name a task (${TASK_IDS.join(', ')}) or "all"`)
-  if (arg === 'all') return [...TASK_IDS]
-  if (!TASK_IDS.includes(arg)) throw new Error(`${arg} is not a task; use one of ${TASK_IDS.join(', ')} or "all"`)
+/** The task ids an argument names: one directory under `tasks/`, or all of them. */
+function resolveTasks(arg, root) {
+  const ids = listTaskIds(root)
+  if (!arg) throw new Error(`name a task (${ids.join(', ')}) or "all"`)
+  if (arg === 'all') return ids
+  if (!ids.includes(arg)) throw new Error(`${arg} is not a task; use one of ${ids.join(', ')} or "all"`)
   return [arg]
 }
 
-async function commandValidate() {
-  const errors = await validateCatalog(ROOT)
+async function commandValidate({ root, log, error }) {
+  const errors = await validateCatalog(root)
   if (errors.length === 0) {
-    console.log(`catalog valid: ${TASK_IDS.length} tasks`)
+    const tasks = listTaskIds(root).length
+    const targets = Object.keys(loadTargets(root)).length
+    log(`catalog valid: ${tasks} task${tasks === 1 ? '' : 's'}, ${targets} target${targets === 1 ? '' : 's'}`)
     return 0
   }
-  for (const error of errors) console.error(error)
-  console.error(`${errors.length} problem${errors.length === 1 ? '' : 's'} in the catalog`)
+  for (const problem of errors) error(problem)
+  error(`${errors.length} problem${errors.length === 1 ? '' : 's'} in the catalog`)
   return 1
 }
 
-async function commandMaterialize(arg) {
-  const kettleRepo = kettleRepoPath()
-  for (const task of resolveTasks(arg)) {
-    const { dir } = await materializeTask({ manifest: readManifest(task), kettleRepo, cacheDir: CACHE_DIR })
-    console.log(`${task} -> ${dir}`)
+async function commandMaterialize({ arg, root, env, log }) {
+  const targets = loadTargets(root)
+  for (const task of resolveTasks(arg, root)) {
+    const manifest = readManifest(task, root)
+    const target = targetOf(manifest, targets)
+    const { dir } = await materializeTask({ manifest, repo: repoPath(target, env), target, cacheDir: cacheDir(root, target) })
+    log(`${task} -> ${dir}`)
   }
   return 0
 }
 
-async function commandOracle(arg) {
-  const kettleRepo = kettleRepoPath()
+async function commandOracle({ arg, root, env, log, error }) {
+  const targets = loadTargets(root)
   let failed = 0
-  for (const task of resolveTasks(arg)) {
-    const manifest = readManifest(task)
-    const snapshotDir = await ensureSnapshot({ kind: manifest.snapshot, kettleRepo })
-    const result = await oracleCheck({
-      manifest,
-      snapshotHash: snapshotHash(snapshotDir),
-      cacheFile: ORACLE_CACHE_FILE,
-      run: async () => {
-        const { dir } = await materializeTask({ manifest, kettleRepo, cacheDir: CACHE_DIR })
-        return runOracleSuite({ manifest, snapshotDir, materializedDir: dir, kettleRepo })
+  for (const task of resolveTasks(arg, root)) {
+    try {
+      const manifest = readManifest(task, root)
+      const target = targetOf(manifest, targets)
+      const snapshot = await ensureSnapshot({ root, target, manifest, env })
+      const result = await oracleCheck({
+        manifest,
+        snapshotHash: snapshotHash(snapshot.dir),
+        cacheFile: oracleCacheFile(root, target),
+        run: async () => {
+          const { dir } = await materializeTask({ manifest, repo: repoPath(target, env), target, cacheDir: cacheDir(root, target) })
+          return runOracleSuite({ manifest, target, snapshotDir: snapshot.dir, materializedDir: dir, parentEnv: env, repoRoot: root })
+        }
+      })
+      log(result.message)
+      if (!result.passed) {
+        failed += 1
+        if (result.output) error(result.output)
       }
-    })
-    console.log(result.message)
-    if (!result.passed) {
+    } catch (problem) {
       failed += 1
-      if (result.output) console.error(result.output)
+      error(`${task}: ${problem.message}`)
     }
   }
   return failed === 0 ? 0 : 1
 }
 
-export async function main(argv) {
+/** Run the command line. Returns the exit code. `root` defaults to the harness root `env` names. */
+export async function main(argv, { env = process.env, root = rootOf(env), log = console.log, error = console.error } = {}) {
   const [command, arg] = argv
   switch (command) {
     case 'validate':
-      return commandValidate()
+      return commandValidate({ root, log, error })
     case 'materialize':
-      return commandMaterialize(arg)
+      return commandMaterialize({ arg, root, env, log })
     case 'oracle':
-      return commandOracle(arg)
+      return commandOracle({ arg, root, env, log, error })
     default:
-      console.error('usage: node bin/tasks.mjs validate | materialize <task|all> | oracle <task|all>')
+      error('usage: node bin/tasks.mjs validate | materialize <task|all> | oracle <task|all>')
       return 2
   }
 }

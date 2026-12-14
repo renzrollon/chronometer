@@ -58,7 +58,7 @@ import { assertClaudeCli } from '../lib/phase.mjs'
 import { assertScratchRootOutside, protectedRoots, realish } from '../lib/scratch.mjs'
 import { createConfigDir } from '../lib/workdir.mjs'
 import { DIMENSIONS, loadBriefs, loadConventions } from '../judge/rubric.mjs'
-import { kettleRepoPath } from '../targets/kettle/materialize.mjs'
+import { cacheDir, loadTargets } from '../lib/targets.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -72,6 +72,18 @@ export const EXCLUDE_REASONS = Object.freeze(['judge-overlap', 'model-usage-unob
 export const FRICTION_MAX_CHARS = 400_000
 
 // --- reading a stored run -------------------------------------------------------
+
+/** The target a run's task names, read from the task manifest; null when the manifest is unreadable or names none. */
+export function targetNameOfTask(task, root = ROOT) {
+  const manifest = typeof task === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(task) ? tryJson(join(root, 'tasks', task, 'task.json')) : null
+  return typeof manifest?.target === 'string' && manifest.target !== '' ? manifest.target : null
+}
+
+/** The only target the judge's prompts and rubric are written for. */
+export const JUDGED_TARGET = 'kettle'
+
+/** Why a run of another target is listed and not judged. */
+export const notJudgedReason = target => `target ${target ?? '(unknown)'} is not supported by the judge yet`
 
 export const runIdOf = row => row.runId ?? `${row.task}-${row.arm}-${row.rep}`
 
@@ -257,6 +269,20 @@ const orderCache = (existing, pair, dimension, order, judgeModel) => {
 }
 
 /**
+ * The runs the judge takes, and the rest with the reason. The rubric and briefs are kettle's, so a
+ * run whose target is another one is listed, not judged; a dry run leaves out the same runs.
+ */
+export function splitByTarget(allRuns) {
+  const runs = allRuns.filter(run => run.target === undefined || run.target === JUDGED_TARGET)
+  const notJudged = allRuns
+    .filter(run => !runs.includes(run))
+    .map(run => ({ id: run.id, target: run.target, reason: notJudgedReason(run.target) }))
+  return { runs, notJudged }
+}
+
+const notJudgedText = notJudged => (notJudged.length ? `; not judged: ${notJudged.map(e => `${e.id} (${e.reason})`).join(', ')}` : '')
+
+/**
  * Judge a set of runs. `runs` are loadRun results; `call({prompt, nonce})` makes the model call
  * and returns `{stdout, stderr, exitCode, timedOut, error}`. `existing` maps a run id to its stored
  * judge.json, so a call already answered is not paid for again unless `force`.
@@ -264,7 +290,7 @@ const orderCache = (existing, pair, dimension, order, judgeModel) => {
  * @returns {Promise<{ files: Map<string, object>, totals: object, excluded: object[] }>}
  */
 export async function judgeBatch({
-  runs,
+  runs: allRuns,
   phaseId = null,
   judgeModel,
   conventions,
@@ -279,6 +305,7 @@ export async function judgeBatch({
   newNonce,
   onProgress = () => {}
 }) {
+  const { runs, notJudged } = splitByTarget(allRuns)
   const batch = prepareJudgeBatch({ runs, dimensions, conventions, briefs, judgeModel, friction, seed, extraTerms, ...(newNonce ? { newNonce } : {}) })
   const byId = new Map(runs.map(run => [run.id, run]))
   const files = new Map()
@@ -414,7 +441,7 @@ export async function judgeBatch({
   for (const file of files.values()) {
     file.pairs.sort((p, q) => (p.dimension + p.runs.join() < q.dimension + q.runs.join() ? -1 : 1))
   }
-  return { files, totals, excluded }
+  return { files, totals, excluded, notJudged }
 }
 
 /**
@@ -509,7 +536,8 @@ export async function main(argv, env = process.env) {
   const authVar = options.authVar ?? phase.authVar ?? DEFAULT_AUTH_VAR
   const runsDir = resolve(options.runsDir ?? join(ROOT, 'runs'))
   const ledger = resolve(options.ledger ?? join(ROOT, 'results', 'runs.jsonl'))
-  const snapshot = resolve(options.snapshot ?? join(ROOT, '.cache', 'kettle', 'snapshots', 'baseline'))
+  const kettle = loadTargets(ROOT)[JUDGED_TARGET]
+  const snapshot = resolve(options.snapshot ?? join(cacheDir(ROOT, kettle), 'snapshots', 'baseline'))
   const timeoutMs = (options.timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES) * 60_000
 
   const rows = readRows(ledger).filter(row => row.phase === phase.id)
@@ -517,7 +545,7 @@ export async function main(argv, env = process.env) {
     console.error(`${ledger} holds no rows for ${phase.id}; nothing to judge`)
     return 1
   }
-  const runs = rows.map(row => loadRun(row, { runsDir, friction: options.friction }))
+  const runs = rows.map(row => ({ ...loadRun(row, { runsDir, friction: options.friction }), target: targetNameOfTask(row.task) }))
   const conventions = loadConventions(snapshot)
   const briefs = loadBriefs()
   const extraTerms = catalogScrubTerms()
@@ -528,17 +556,18 @@ export async function main(argv, env = process.env) {
   }
 
   if (options.dryRun) {
-    const batch = prepareJudgeBatch({ runs, conventions, briefs, judgeModel, friction: options.friction, seed: options.seed ?? null, extraTerms })
+    const { runs: judged, notJudged } = splitByTarget(runs)
+    const batch = prepareJudgeBatch({ runs: judged, conventions, briefs, judgeModel, friction: options.friction, seed: options.seed ?? null, extraTerms })
     const kinds = batch.prompts.reduce((acc, p) => ({ ...acc, [p.kind]: (acc[p.kind] ?? 0) + 1 }), {})
-    console.log(`dry run: ${batch.pairs.length} pairs, ${JSON.stringify(kinds)} calls, ${batch.excluded.length} runs set aside; nothing was sent`)
+    console.log(`dry run: ${batch.pairs.length} pairs, ${JSON.stringify(kinds)} calls, ${batch.excluded.length} runs set aside; nothing was sent${notJudgedText(notJudged)}`)
     return 0
   }
   const claude = assertClaudeCli({ pathEnv: env.PATH, pin: phase.cli, env: { HOME: env.HOME ?? '' } })
   cleanChildEnv({ parentEnv: env, authVar, runEnv: {} })
-  const roots = protectedRoots({ repoRoot: ROOT, kettleRepo: kettleRepoPath(env) })
+  const roots = protectedRoots({ repoRoot: ROOT, env })
   const call = ({ prompt }) => callJudge({ prompt, model: judgeModel, claudePath: claude.path, parentEnv: env, authVar, timeoutMs, roots })
 
-  const { files, totals, excluded } = await judgeBatch({
+  const { files, totals, excluded, notJudged } = await judgeBatch({
     runs,
     phaseId: phase.id,
     judgeModel,
@@ -568,6 +597,7 @@ export async function main(argv, env = process.env) {
     judgedRuns: [...files.values()].filter(f => !f.excluded).length,
     excluded: excluded.filter(e => EXCLUDE_REASONS.includes(e.reason)).map(e => ({ id: e.id, reason: e.reason })),
     frictionUnobserved: excluded.filter(e => e.reason === 'transcript-unobserved').map(e => e.id),
+    notJudged,
     calls: totals.calls,
     reused: totals.reused,
     costUsd: cost.usd,
@@ -578,6 +608,7 @@ export async function main(argv, env = process.env) {
   console.log(
     `judged ${summary.judgedRuns} runs with ${judgeModel}: ${totals.calls} calls, ${totals.reused} reused, judge cost $${cost.usd.toFixed(4)}` +
       (cost.unobservedCalls ? ` (${cost.unobservedCalls} calls had no envelope cost)` : '') +
+      notJudgedText(notJudged) +
       (summary.excluded.length ? `; set aside: ${summary.excluded.map(e => `${e.id} (${e.reason})`).join(', ')}` : '')
   )
   return 0

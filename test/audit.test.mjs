@@ -42,7 +42,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 
 import { parseStream } from '../lib/stream.mjs'
-import { checkFired, workflowComplete } from '../lib/fired.mjs'
+import { checkFired, taskCounts, workflowComplete } from '../lib/fired.mjs'
 import { auditLeakage, auditAutonomy } from '../lib/leakage.mjs'
 import {
   SHARED_ANSWER,
@@ -272,6 +272,31 @@ test('Glob, Grep and Bash naming a protected root contaminate the run', () => {
   }
 })
 
+test('a kettle-task run reading under the second target checkout is contaminated', () => {
+  const second = '/home/dev/griddle'
+  const result = auditLeakage({
+    events: [toolEvent('Read', { file_path: `${second}/src/index.mjs` })],
+    ...CTX,
+    protectedRoots: [...CTX.protectedRoots, second]
+  })
+  assert.equal(result.status, 'contaminated')
+  assert.equal(result.calls[0].target, `${second}/src/index.mjs`)
+  assert.equal(result.calls[0].kind, 'protected-root')
+})
+
+test('a read under the run own dependency directory is neither contaminating nor an outside read', () => {
+  const result = auditLeakage({
+    events: [
+      toolEvent('Read', { file_path: '/tmp/work/run1/node_modules/left-pad/index.js' }),
+      toolEvent('Glob', { pattern: '**/*.js', path: '/tmp/work/run1/node_modules/left-pad' })
+    ],
+    ...CTX
+  })
+  assert.equal(result.status, 'ok')
+  assert.deepEqual(result.outside_reads, [])
+  assert.deepEqual(result.calls, [])
+})
+
 test('a sibling path that merely shares a root prefix is not that root', () => {
   const result = auditLeakage({
     events: [toolEvent('Read', { file_path: '/home/dev/kettle-notes/readme.md' })],
@@ -446,6 +471,155 @@ test('an arm that declares no evidence gets n/a', () => {
   withTempDirs(({ workDir, cfgDir }) => {
     assert.equal(workflowComplete({ evidence: [], workDir, cfgDir }).status, 'n/a')
     assert.equal(workflowComplete({ evidence: undefined, workDir, cfgDir }).status, 'n/a')
+  })
+})
+
+// --- workflow evidence: the task list ---------------------------------------
+
+test('taskCounts: checked boxes under every list marker and an indented box', () => {
+  for (const line of ['- [x] a', '- [X] a', '* [x] a', '+ [x] a', '1. [x] a', '1) [x] a', '    - [x] a']) {
+    assert.deepEqual(taskCounts(line), { checked: 1, total: 1 }, line)
+  }
+})
+
+test('taskCounts: an empty box and any other marker are unfinished but counted', () => {
+  for (const line of ['- [ ] a', '- []', '- [~] a', '- [-] a', '+ [ ] a', '1. [ ] a']) {
+    assert.deepEqual(taskCounts(line), { checked: 0, total: 1 }, line)
+  }
+})
+
+test('taskCounts: a link bullet, a word in brackets and a box in a sentence are not tasks', () => {
+  for (const line of ['- [A](https://example.com)', '- [WIP] x', 'see the box - [x] inside a sentence', 'plain text']) {
+    assert.deepEqual(taskCounts(line), { checked: 0, total: 0 }, line)
+  }
+})
+
+test('taskCounts: CRLF line ends count the same as LF', () => {
+  const lines = ['- [x] a', '- [ ] b', '- [~] c', '']
+  assert.deepEqual(taskCounts(lines.join('\r\n')), taskCounts(lines.join('\n')))
+  assert.deepEqual(taskCounts(lines.join('\r\n')), { checked: 1, total: 3 })
+})
+
+const LIST = 'openspec/changes/*/tasks.md'
+const boxes = (checked, extra = []) => [...Array.from({ length: checked }, (_, i) => `- [x] 1.${i + 1} done`), ...extra].join('\n') + '\n'
+const withList = (files, fn) =>
+  withTempDirs(({ workDir, cfgDir }) => {
+    for (const [rel, body] of Object.entries(files)) put(workDir, rel, body)
+    return fn({ workDir, cfgDir })
+  })
+const judge = ({ workDir, cfgDir }, taskList = LIST) => workflowComplete({ evidence: [LIST], taskList, workDir, cfgDir })
+
+test('a task list with every task checked passes and records the counts', () => {
+  withList({ 'openspec/changes/add-x/tasks.md': boxes(6) }, dirs => {
+    const c = judge(dirs)
+    assert.equal(c.status, 'pass')
+    assert.deepEqual(c.tasks, { checked: 6, total: 6 })
+  })
+})
+
+test('5 of 7 tasks checked fails and names the file and 5/7', () => {
+  withList({ 'openspec/changes/add-x/tasks.md': boxes(5, ['- [ ] 2.1 a', '- [ ] 2.2 b']) }, dirs => {
+    const c = judge(dirs)
+    assert.equal(c.status, 'fail')
+    assert.match(c.detail, /openspec\/changes\/add-x\/tasks\.md/)
+    assert.match(c.detail, /5\/7/)
+    assert.deepEqual(c.tasks, { checked: 5, total: 7 })
+  })
+})
+
+test('six checked tasks and one [~] fail and name 6/7', () => {
+  withList({ 'openspec/changes/add-x/tasks.md': boxes(6, ['- [~] 2.3 deferred']) }, dirs => {
+    const c = judge(dirs)
+    assert.equal(c.status, 'fail')
+    assert.match(c.detail, /6\/7/)
+  })
+})
+
+test('a link bullet beside six checked tasks is not a task', () => {
+  withList({ 'openspec/changes/add-x/tasks.md': boxes(6, ['- [A](https://example.com)']) }, dirs => {
+    const c = judge(dirs)
+    assert.equal(c.status, 'pass')
+    assert.deepEqual(c.tasks, { checked: 6, total: 6 })
+  })
+})
+
+test('a file with no task fails and names the file', () => {
+  withList({ 'openspec/changes/add-x/tasks.md': '# Tasks\n\nnothing yet\n' }, dirs => {
+    const c = judge(dirs)
+    assert.equal(c.status, 'fail')
+    assert.match(c.detail, /openspec\/changes\/add-x\/tasks\.md/)
+  })
+})
+
+test('a task list glob that matches no file fails and names the glob', () => {
+  withList({ 'openspec/changes/add-x/tasks.md': boxes(2) }, dirs => {
+    const c = workflowComplete({ evidence: [LIST], taskList: 'docs/*/todo.md', workDir: dirs.workDir, cfgDir: dirs.cfgDir })
+    assert.equal(c.status, 'fail')
+    assert.match(c.detail, /docs\/\*\/todo\.md/)
+  })
+})
+
+test('a matching path that cannot be read is unobserved with a reason; an unfinished task in another file makes it fail', () => {
+  withTempDirs(({ workDir, cfgDir }) => {
+    mkdirSync(join(workDir, 'openspec/changes/add-x/tasks.md'), { recursive: true })
+    const c = judge({ workDir, cfgDir })
+    assert.equal(c.status, 'unobserved')
+    assert.match(c.detail, /tasks\.md/)
+    put(workDir, 'openspec/changes/add-y/tasks.md', boxes(1, ['- [ ] 2.1 open']))
+    const failed = judge({ workDir, cfgDir })
+    assert.equal(failed.status, 'fail')
+    assert.match(failed.detail, /add-y\/tasks\.md: 1\/2/)
+  })
+})
+
+test('a list under an archived folder counts, and two matching files are summed', () => {
+  withList(
+    {
+      'openspec/changes/add-x/tasks.md': boxes(2),
+      'openspec/changes/archive/2026-12-14-add-x/tasks.md': boxes(3)
+    },
+    dirs => {
+      const c = workflowComplete({ evidence: ['openspec/changes/**/tasks.md'], taskList: 'openspec/changes/**/tasks.md', ...dirs })
+      assert.equal(c.status, 'pass')
+      assert.deepEqual(c.tasks, { checked: 5, total: 5 })
+      const archivedOnly = workflowComplete({ evidence: ['openspec/changes/**/tasks.md'], taskList: 'openspec/changes/archive/*/tasks.md', ...dirs })
+      assert.equal(archivedOnly.status, 'pass')
+      assert.deepEqual(archivedOnly.tasks, { checked: 3, total: 3 })
+    }
+  )
+})
+
+test('without a taskList a file with unfinished tasks still passes and records no counts', () => {
+  withList({ 'openspec/changes/add-x/tasks.md': boxes(1, ['- [ ] 2.1 open']) }, ({ workDir, cfgDir }) => {
+    const c = workflowComplete({ evidence: [LIST], workDir, cfgDir })
+    assert.equal(c.status, 'pass')
+    assert.ok(!('tasks' in c))
+  })
+})
+
+test('a file the run started with is neither evidence nor a task list', () => {
+  const BASE_DONE = 'openspec/changes/archive/2026-01-01-old/tasks.md'
+  const BASE_OPEN = 'openspec/changes/add-old/tasks.md'
+  const GLOB = 'openspec/changes/**/tasks.md'
+  const baseTree = new Set([BASE_DONE, BASE_OPEN])
+  withList({ [BASE_DONE]: boxes(3), [BASE_OPEN]: boxes(1, ['- [ ] 2.1 open']) }, dirs => {
+    for (const taskList of [GLOB, undefined]) {
+      const c = workflowComplete({ evidence: [GLOB], taskList, ...dirs, baseTree })
+      assert.equal(c.status, 'fail', 'the arm added no change')
+      assert.deepEqual(c.unmatched, [GLOB])
+    }
+    put(dirs.workDir, 'openspec/changes/add-new/tasks.md', boxes(2))
+    const added = workflowComplete({ evidence: [GLOB], taskList: GLOB, ...dirs, baseTree: [...baseTree] })
+    assert.equal(added.status, 'pass', 'an open task of the target repository is not the arm\'s')
+    assert.deepEqual(added.tasks, { checked: 2, total: 2 })
+  })
+})
+
+test('a config directory path is evidence even when the base tree holds the same name', () => {
+  withTempDirs(({ workDir, cfgDir }) => {
+    put(cfgDir, 'plans/a.md')
+    const c = workflowComplete({ evidence: ['{cfg}/plans/*.md'], workDir, cfgDir, baseTree: new Set(['plans/a.md']) })
+    assert.equal(c.status, 'pass')
   })
 })
 

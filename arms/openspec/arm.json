@@ -1,0 +1,33 @@
+{
+  "name": "openspec",
+  "source": null,
+  "pins": { "openspec": "2.3.0" },
+  "load": { "method": "none" },
+  "expectedPlugins": [],
+  "expectedSkills": ["openspec", "openspec-*"],
+  "bootstrapMarker": null,
+  "probes": ["project-skill", "openspec-chain"],
+  "discover": { "change": { "glob": "openspec/changes/*", "lastSegment": true } },
+  "evidence": ["openspec/changes/**/tasks.md"],
+  "taskList": "openspec/changes/**/tasks.md",
+  "steps": [
+    { "kind": "claude", "prompt": "/openspec-explore {brief}", "flags": [], "resume": "none" },
+    {
+      "kind": "claude",
+      "prompt": "/openspec-propose the change explored above: everything the task brief and its contract ask for.",
+      "flags": [],
+      "resume": "last"
+    },
+    {
+      "kind": "claude",
+      "prompt": "/openspec-apply-change {change}",
+      "flags": [],
+      "resume": "none",
+      "repeatUntil": {
+        "resultPattern": "\\b(\\d+)/\\1 tasks complete|Implementation Complete",
+        "max": 3,
+        "continuePrompt": "No human is available. Take your own recommended answer, record it, and continue until every task is checked."
+      }
+    }
+  ]
+}

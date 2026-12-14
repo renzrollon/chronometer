@@ -1,6 +1,6 @@
 # chronometer
 
-A workflow eval harness. It runs seven Claude Code workflows (the arms) on the same kettle tasks, one headless run at a time, and grades what each run produced. It measures the process (time, tokens, list-price cost, friction) and the outcome (hidden tests, the existing suite, integrity, scope, conventions, static deltas and judged quality).
+A workflow eval harness. It runs eight Claude Code workflows (the arms) on the same kettle tasks, one headless run at a time, and grades what each run produced. It measures the process (time, tokens, list-price cost, friction) and the outcome (hidden tests, the existing suite, integrity, scope, conventions, static deltas and judged quality).
 
 This README is the reference for the operator who runs a phase. To set up a runner and run one, follow [`docs/operator-guide.md`](docs/operator-guide.md) from an empty account to a deleted one. The design lives in `openspec/changes/archive/2026-12-10-build-workflow-eval-harness/` (`design.md`); the current specs are in `openspec/specs/`.
 
@@ -26,7 +26,7 @@ This repository ships no runner image or installer. [`docs/operator-guide.md`](d
 | Node.js | ≥ 22.13 (`package.json` `engines.node`) | everything here. eslint 10.12.0 needs 22.13. The guide installs 22.20.0. |
 | git | any recent release | snapshots, work repositories, bundles and rebuilds |
 | uv | 0.12.24 | spec-kit setup. It fails on any other version (`arms/spec-kit/arm.json` `pins.uv`). |
-| OpenSpec CLI | 2.3.0 | the interlock arm. Its setup fails on any other version (`arms/interlock/arm.json` `pins.openspec`). OpenSpec 2.3.0 needs Node 22.20.0 or newer, the version the operator guide installs, and interlock setup refuses an older Node. |
+| OpenSpec CLI | 2.3.0 | the interlock and openspec arms. Each setup fails on any other version (`pins.openspec` in `arms/interlock/arm.json` and `arms/openspec/arm.json`), and the two arms pin one version because one binary serves both. OpenSpec 2.3.0 needs Node 22.20.0 or newer, the version the operator guide installs, and both setups refuse an older Node. |
 | jscpd | 5.4.0 | the duplication delta |
 | knip | 6.40.0 | the unused-exports delta |
 | eslint | 10.12.0 | the complexity delta, with `graders/eslint.config.mjs` |
@@ -44,10 +44,11 @@ The harness itself has no dependencies. There is no `npm install` step.
 | `CLAUDE_CODE_OAUTH_TOKEN` | The authentication token. The variable's name is the phase's `authVar`. The driver refuses a phase when it is unset or empty. Only this variable reaches a run: `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, model overrides and every other parent variable are dropped. |
 | `CHRONOMETER_DISPOSABLE_RUNNER` | Must be `1` to run any phase, and to grade hidden fail-to-pass, pass-to-pass, own-suite and `knip`, because those execute run code. |
 | `KETTLE_REPO` | The local kettle checkout. Default: `~/IdeaProjects/kettle`. It must hold `demo-baseline` (`18a56de`) and `4a65c70`. Kettle source is read from it into `.cache/` and is never committed here. |
+| `GRIDDLE_REPO` | The local checkout of griddle, the codename of a private repository. Default: `~/IdeaProjects/griddle`. It is needed by `bin/targets.mjs` and by a griddle task, and none is shipped. Like `KETTLE_REPO`, set it per session, never in the runner's login profile. |
 | `CHRONOMETER_ROOT` | The harness root holding `arms/`, `tasks/`, `phases/`, `probes/`, `.cache/`, `runs/` and `results/`. Default: this repository. The tests point it at a throwaway root. |
 | `CHRONOMETER_WORK_ROOT` | Where `bin/grade.mjs` builds its checkouts when no phase names a work root. Default: `chronometer-grade` under the system temporary directory. |
 
-Every run also gets `CLAUDE_CONFIG_DIR` (a new, empty directory under the system temporary directory), `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `DISABLE_UPDATES=1` and `SUPERPOWERS_DISABLE_TELEMETRY=1`. You do not set these.
+Every run also gets `CLAUDE_CONFIG_DIR` (a new, empty directory under the system temporary directory), `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `DISABLE_UPDATES=1`, `SUPERPOWERS_DISABLE_TELEMETRY=1` and `OPENSPEC_TELEMETRY=0`. You do not set these.
 
 ## Commands
 
@@ -58,12 +59,17 @@ Every run also gets `CLAUDE_CONFIG_DIR` (a new, empty directory under the system
 | `node bin/clean.mjs [--state] [--yes] [phase id \| phase.json]` | Lists, then with `--yes` removes, the scratch a phase leaves behind (work roots, the system temporary directory's `chrono-*` folders). `--state` adds `.cache/`, `runs/`, `results/` and the probe outputs. It refuses while a harness command of yours runs. |
 | `node bin/run.mjs <phase id \| phase.json>` | The driver (see below). |
 | `node bin/probe.mjs <probe \| all>`, `node bin/tasks.mjs <command>`, `node bin/grade.mjs <command>`, `node bin/judge.mjs <phase id>`, `node bin/report.mjs <phase id>` | Probes, task building and proving, regrading, judging and the report (see "After a phase"). |
+| `node bin/targets.mjs list` | Each declared target, its checkout path and whether the checkout exists. It writes nothing. |
+| `node bin/targets.mjs install <target> [--task <id>] [--online]` | Builds the dependency entry under `.cache/<target>/deps/<key>/` for the snapshot of the target's check commit, or of the named task, building that snapshot first when it comes from a commit. The install runs offline unless `--online`. An entry that exists is reported and nothing runs; a target that declares no install exits 0 and writes nothing; a failed install removes its partial work, prints the output tail and, when it ran offline, a line naming `--online`, and exits non-zero. |
+| `node bin/targets.mjs selftest <target>` | Runs the target's own tests at its check commit through its runner, on a copy named `chrono-oracle-*` outside every protected root with the dependencies placed, and writes `.cache/<target>/selftest.json` (commit, dependency key, Node and runner version, counts, failing test names, duration). Exit 0 only when at least one test ran and all passed. A missing checkout, a Node below the floor or a missing dependency entry is written as `unobserved` with the reason and exits non-zero. The copy is removed afterwards. |
+
+A target is a declaration under `targets/<name>/target.json`; adding one needs no change to the code. Task ids are any directory under `tasks/`, not only `T<n>`. Runs and grading never install dependencies: `install` is the one command that does, and a run or grade that finds no entry says which command to run. A self-test is not a smoke phase: it calls no model and says only that the target's own suite runs green here, at the check commit.
 
 ## Run order
 
 Setup, the worked example, reading the results and cleanup are in [`docs/operator-guide.md`](docs/operator-guide.md). The order of the commands, without the install steps, is:
 
-1. `node bin/doctor.mjs <phase>` (add `--network` once), until no row fails except `phase.builtin-skills` (and, for `phase-0`, `phase.probes`). Those rows clear once step 3 has written the probe outputs; rerun the doctor after step 3 and expect exit 0.
+1. `node bin/doctor.mjs <phase>` (add `--network` once), until no row fails except `phase.builtin-skills` (and, for `phase-0` or a phase whose arm declares probes, `phase.probes`). Those rows clear once step 3 has written the probe outputs; rerun the doctor after step 3 and expect exit 0.
 2. Build and prove the kettle inputs. No model call is made:
 
    ```sh
@@ -77,7 +83,7 @@ Setup, the worked example, reading the results and cleanup are in [`docs/operato
 
    The driver repeats both oracle checks for every task in a phase. A passed oracle check is cached by content, so the repeat is cheap.
 
-3. `node bin/probe.mjs all` runs the five probes and `builtin-skills`. It writes `probes/<probe>/<stamp>/verdict.json` and `probes/builtin-skills.json`. Read every verdict. If `plugin-slash` answers "no", change the affected arms' prompts now, before anything has run, so pre-registration still holds. The driver refuses `phase-0` while any verdict is missing or `unobserved`. It refuses every phase when `builtin-skills.json` was recorded on another CLI version.
+3. `node bin/probe.mjs all` runs the six probes `phase-0` needs: the five probes and `builtin-skills`. It writes `probes/<probe>/<stamp>/verdict.json` and `probes/builtin-skills.json`. Read every verdict. If `plugin-slash` answers "no", change the affected arms' prompts now, before anything has run, so pre-registration still holds. The driver refuses `phase-0` while any verdict is missing or `unobserved`. It refuses every phase when `builtin-skills.json` was recorded on another CLI version. The two readiness probes of the openspec arm are not part of `all`; run each by name, with the phase that lists the arm: `node bin/probe.mjs project-skill --phase openspec-smoke` and `node bin/probe.mjs openspec-chain --phase openspec-smoke`.
 4. Set the caps in `phases/phase-0.json` (see [Caps](#caps)) and run it:
 
    ```sh
@@ -99,7 +105,7 @@ The plan-mode pair (`phases/plan-mode-smoke.json`, then `phases/plan-mode-vs-vib
 2. `claude` on the child `PATH`, reporting the phase's CLI pin.
 3. The authentication variable.
 4. The bypass guard (`CHRONOMETER_DISPOSABLE_RUNNER=1`, and `permissionMode` `bypassPermissions`).
-5. The probe verdicts (phase-0 only), and `probes/builtin-skills.json` on the CLI pin.
+5. The probe verdicts (phase-0 only), and `probes/builtin-skills.json` on the CLI pin. A phase that lists an arm declaring probes also needs each of those probes to have passed on the CLI pin and, for the chain probe, on the phase's model and within its limits.
 6. Every task's oracle check and oracle grade.
 7. The recipe freeze (see [Pre-registration and the recipe freeze](#pre-registration-and-the-recipe-freeze)).
 8. The ledger resume.
@@ -166,7 +172,7 @@ Every run that finishes ends with exactly one status and gets exactly one row in
 | `harness_failure` | `spawn`, `setup`, `subtype`, `pin`, `fired`, `permission` |
 | `contaminated` | `leakage` |
 
-`workflow-complete` and `autonomy` are criteria, not statuses. A run that skipped its workflow, or tried to push, keeps its status. The report shows how often each happened.
+`workflow-complete` and `autonomy` are criteria, not statuses. A run that skipped its workflow, or tried to push, keeps its status. The report shows how often each happened. For an arm with a task list, `workflow-complete` needs every task in it checked. A file the run started with counts for neither.
 
 ### Resume and interruption
 
@@ -206,11 +212,11 @@ The ceiling only decides how many runs start, so you may raise it to finish a pa
   - static deltas keyed by tool version;
   - task-level sign-flip tests against `vibe`, with Holm-adjusted p-values and the seed printed.
 
-  The same ledger and seed always give a byte-identical report. A partial phase is labelled `partial`, `phase-0` is labelled `smoke`, and both are kept out of trends.
+  The same ledger and seed always give a byte-identical report. A partial phase is labelled `partial`, `phase-0` and a phase file that sets `"smoke": true` are labelled `smoke`, and all of them are kept out of trends.
 
 ## Pre-registration and the recipe freeze
 
-Each arm's recipe is three files: `arm.json`, `setup.sh` and `CLAUDE.append.md`. It is committed before any run. That commit is the pre-registration. Each arm follows its own published instructions, and its `NOTES.md` records where the README and the eval plan disagree. `NOTES.md` is not part of the recipe.
+Each arm's recipe is three files: `arm.json`, `setup.sh` and `CLAUDE.append.md`. `arm.json` may declare `probes`, the readiness probes the arm needs before a phase runs it, and `taskList`, the glob of the task list whose checked items decide `workflow-complete`. It is committed before any run. That commit is the pre-registration. Each arm follows its own published instructions, and its `NOTES.md` records where the README and the eval plan disagree. `NOTES.md` is not part of the recipe.
 
 - Every external arm pins a full 40-character commit, and its `setup.sh` fails unless the clone's `HEAD` is that commit.
 - Every `CLAUDE.append.md` is the shared autonomy skeleton (`arms/_shared/autonomy.md`), followed by an arm-specific section that only pre-answers that arm's documented gates.

@@ -17,7 +17,6 @@
 //                           oraclePaths }) -> { outDir }
 //       the baseline plus each oraclePaths file read from featureCommit
 //   targets/kettle/materialize.mjs
-//     kettleRepoPath(env, home) -> path        KETTLE_REPO, else <home>/IdeaProjects/kettle
 //     materializeTask({ manifest, kettleRepo, cacheDir }) -> { dir }
 //       writes <cacheDir>/<task>/<path> for every hidden and oracle path, hash
 //       verified (manifest.sha256[path], SHA-256 of the blob); a mismatch or a
@@ -405,9 +404,10 @@ test('a missing kettle checkout is reported by path, never guessed', async () =>
 })
 
 test('KETTLE_REPO names the checkout, with the documented default', async () => {
-  const { kettleRepoPath } = await load('../targets/kettle/materialize.mjs')
-  assert.equal(kettleRepoPath({ KETTLE_REPO: '/somewhere/kettle' }, '/home/me'), '/somewhere/kettle')
-  assert.equal(kettleRepoPath({}, '/home/me'), '/home/me/IdeaProjects/kettle')
+  const { loadTargets, repoPath } = await load('../lib/targets.mjs')
+  const { kettle } = loadTargets()
+  assert.equal(repoPath(kettle, { KETTLE_REPO: '/somewhere/kettle' }, '/home/me'), '/somewhere/kettle')
+  assert.equal(repoPath(kettle, {}, '/home/me'), '/home/me/IdeaProjects/kettle')
 })
 
 // --- kettle half: oracle cache ----------------------------------------------
@@ -481,7 +481,10 @@ test('a failed oracle check is never cached as a pass', async () => {
 
 // --- catalog half -----------------------------------------------------------
 
-const ARMS = ['interlock', 'mattpocock', 'pstack', 'superpowers', 'spec-kit', 'vibe', 'plan-mode']
+const ARMS = ['interlock', 'mattpocock', 'pstack', 'superpowers', 'spec-kit', 'vibe', 'plan-mode', 'openspec']
+// The arms the published phase-0, phase-1 and phase-2 list. They keep these seven (design D16): the
+// arm list grew, and a phase file that is already published did not.
+const LEGACY_PHASE_ARMS = ['interlock', 'mattpocock', 'pstack', 'superpowers', 'spec-kit', 'vibe', 'plan-mode']
 const EXTERNAL = {
   interlock: ['https://github.com/renzrollon/interlock', 'f7b29006eebaca82cd9e694186deef3be1562854'],
   mattpocock: ['https://github.com/mattpocock/skills', '49dd158d1076134a641b33efb035946536778336'],
@@ -497,7 +500,7 @@ const armDirs = () =>
     .map(e => e.name)
     .sort()
 
-test('the catalog holds exactly the seven arms', () => {
+test('the catalog holds exactly the registered arms', () => {
   assert.deepEqual(armDirs(), [...ARMS].sort())
   for (const name of ARMS) {
     for (const file of ['arm.json', 'setup.sh', 'CLAUDE.append.md']) {
@@ -525,8 +528,8 @@ test('the five external arms pin the full commit SHAs and URLs from the arm-reci
   }
 })
 
-test('vibe and plan-mode declare no source', () => {
-  for (const name of ['vibe', 'plan-mode']) {
+test('vibe, plan-mode and openspec declare no source', () => {
+  for (const name of ['vibe', 'plan-mode', 'openspec']) {
     const { source } = readArm(name)
     assert.ok(source === null || source === undefined, `${name} must be sourceless`)
   }
@@ -558,7 +561,8 @@ test('every template token is declared', () => {
       ...arm.steps.flatMap(s => [s.prompt, s.command, s.repeatUntil?.continuePrompt]),
       arm.branch,
       ...Object.values(arm.discover ?? {}).map(d => d.glob),
-      ...(arm.evidence ?? [])
+      ...(arm.evidence ?? []),
+      arm.taskList
     ].flatMap(tokensOf)
     for (const token of used) assert.ok(declared.has(token), `${name}: {${token}} is used but not declared`)
   }
@@ -795,6 +799,389 @@ test('interlock setup refuses a Node that prints no version, naming that', () =>
   assert.match(run.output, /\(no version printed\)/)
 })
 
+// --- catalog half: the openspec arm and the catalog rules it opens ----------
+
+test('validateArm accepts a readiness probe and rejects any other entry or a non-list', async () => {
+  const { validateArm } = await load('../lib/catalog.mjs')
+  const base = () => structuredClone(readArm('openspec'))
+  const withProbes = probes => ({ ...base(), probes })
+  assert.deepEqual(validateArm(withProbes(['project-skill']), { name: 'openspec' }), [])
+  assert.deepEqual(validateArm(withProbes(['project-skill', 'openspec-chain']), { name: 'openspec' }), [])
+  for (const bad of [['no-such-probe'], ['plugin-slash'], ['builtin-skills'], 'project-skill', { 'project-skill': true }]) {
+    const errors = validateArm(withProbes(bad), { name: 'openspec' })
+    assert.equal(errors.length > 0, true, `${JSON.stringify(bad)} is refused`)
+    assert.ok(errors.every(e => e.startsWith('openspec: ')), 'each error names the arm')
+  }
+  const named = validateArm(withProbes(['no-such-probe']), { name: 'openspec' })
+  assert.match(named.join('\n'), /no-such-probe/, 'the entry is named')
+  assert.match(validateArm(withProbes(['plugin-slash']), { name: 'openspec' }).join('\n'), /plugin-slash/)
+})
+
+test('validateArm accepts a taskList beside evidence and refuses one without, an empty one and an undeclared token', async () => {
+  const { validateArm } = await load('../lib/catalog.mjs')
+  const base = () => structuredClone(readArm('openspec'))
+  assert.deepEqual(validateArm(base(), { name: 'openspec' }), [])
+
+  const noEvidence = { ...base(), evidence: [] }
+  const missing = validateArm(noEvidence, { name: 'openspec' })
+  assert.equal(missing.length > 0, true)
+  assert.match(missing.join('\n'), /openspec: .*taskList/, 'names the arm and the list')
+
+  for (const empty of ['', '   ']) {
+    assert.match(validateArm({ ...base(), taskList: empty }, { name: 'openspec' }).join('\n'), /taskList/, `${JSON.stringify(empty)} is refused`)
+  }
+  assert.match(validateArm({ ...base(), taskList: ['a', 'b'] }, { name: 'openspec' }).join('\n'), /taskList/, 'one glob, not a list')
+
+  const undeclared = validateArm({ ...base(), taskList: 'openspec/changes/{nowhere}/tasks.md' }, { name: 'openspec' })
+  assert.match(undeclared.join('\n'), /\{nowhere\}.*taskList|taskList.*\{nowhere\}/)
+  // The same token is fine once the arm declares it, as for an evidence glob.
+  const declaredToken = { ...base(), taskList: 'openspec/changes/{change}/tasks.md' }
+  assert.deepEqual(validateArm(declaredToken, { name: 'openspec' }), [])
+})
+
+test('a source on openspec is an error', async () => {
+  const { validateArm } = await load('../lib/catalog.mjs')
+  const arm = { ...readArm('openspec'), source: { url: 'https://example.com/openspec', sha: 'a'.repeat(40) } }
+  const errors = validateArm(arm, { name: 'openspec' })
+  assert.match(errors.join('\n'), /openspec: declares a source/)
+})
+
+/** A throwaway harness root holding a copy of this repository's arms/, for the catalog's cross-file rules. */
+function armsRoot(edit = () => {}) {
+  const root = tmp('catalog')
+  cpSync(join(ROOT, 'arms'), join(root, 'arms'), { recursive: true })
+  edit(root)
+  return root
+}
+
+test('two arms that pin different versions of one tool fail, naming the tool, both arms and both versions', async () => {
+  const { validateCatalog } = await load('../lib/catalog.mjs')
+  const root = armsRoot(r => {
+    const file = join(r, 'arms', 'openspec', 'arm.json')
+    const arm = readJson(file)
+    arm.pins.openspec = '2.0.0'
+    writeFileSync(file, JSON.stringify(arm, null, 2))
+  })
+  try {
+    const errors = (await validateCatalog(root)).filter(e => e.startsWith('arms pin'))
+    assert.deepEqual(errors, ['arms pin different openspec versions: interlock 2.3.0, openspec 2.0.0'])
+  } finally {
+    cleanup(root)
+  }
+})
+
+test('the shipped arms pin each tool once: no pin conflict, and a pin both arms share is not reported', async () => {
+  const { validateCatalog } = await load('../lib/catalog.mjs')
+  const root = armsRoot()
+  try {
+    assert.deepEqual((await validateCatalog(root)).filter(e => e.startsWith('arms pin') || e.startsWith('arms/')), [])
+  } finally {
+    cleanup(root)
+  }
+})
+
+test('a stray directory under arms/ is reported by name and the message states no count', async () => {
+  const { validateCatalog } = await load('../lib/catalog.mjs')
+  const root = armsRoot(r => mkdirSync(join(r, 'arms', 'stray-arm')))
+  try {
+    const errors = (await validateCatalog(root)).filter(e => e.startsWith('arms/'))
+    assert.deepEqual(errors, ['arms/stray-arm is not a registered arm'])
+    assert.doesNotMatch(errors[0], /seven|eight|\d+ arms?\b/i)
+  } finally {
+    cleanup(root)
+  }
+})
+
+test('the shipped openspec recipe pins OpenSpec 2.3.0, the version the interlock arm pins', () => {
+  const arm = readArm('openspec')
+  assert.equal(arm.pins.openspec, '2.3.0')
+  assert.equal(arm.pins.openspec, readArm('interlock').pins.openspec)
+  assert.equal(arm.source, null)
+  assert.deepEqual(arm.load, { method: 'none' })
+  assert.deepEqual(arm.expectedPlugins, [])
+  assert.deepEqual(arm.expectedSkills, ['openspec', 'openspec-*'])
+  assert.deepEqual(arm.probes, ['project-skill', 'openspec-chain'])
+})
+
+test('the openspec arm runs three claude steps, explore then propose in one session and apply in a new one, with no archive', () => {
+  const { steps } = readArm('openspec')
+  assert.equal(steps.length, 3)
+  assert.deepEqual(steps.map(s => s.kind), ['claude', 'claude', 'claude'])
+  assert.deepEqual(steps.map(s => s.resume), ['none', 'last', 'none'])
+  assert.deepEqual(steps.map(s => s.prompt.split(' ')[0]), ['/openspec-explore', '/openspec-propose', '/openspec-apply-change'])
+  assert.match(steps[0].prompt, /\{brief\}/)
+  assert.equal(steps[2].prompt, '/openspec-apply-change {change}')
+  for (const step of steps) {
+    assert.doesNotMatch(`${step.prompt} ${step.repeatUntil?.continuePrompt ?? ''}`, /archive/i, 'no step names the archive skill')
+    assert.equal(step.permissionMode, undefined)
+  }
+  assert.deepEqual(readArm('openspec').discover, { change: { glob: 'openspec/changes/*', lastSegment: true } })
+})
+
+test('the apply predicate matches a complete count and the completion heading, and no partial count', async () => {
+  const { evaluatePredicate } = await load('../lib/gate.mjs')
+  const { repeatUntil } = readArm('openspec').steps[2]
+  assert.equal(repeatUntil.max, 3)
+  const met = text => evaluatePredicate(repeatUntil, { resultText: text })
+  assert.equal(met('7/7 tasks complete'), true)
+  assert.equal(met('**Progress:** 12/12 tasks complete'), true)
+  assert.equal(met('## Implementation Complete'), true)
+  assert.equal(met('7/17 tasks complete'), false)
+  assert.equal(met('4/7 tasks complete'), false)
+  assert.equal(met('17/7 tasks complete'), false)
+  assert.equal(met(''), false)
+})
+
+test('no shipped arm names a template token in a continue prompt, because the driver sends it as written', async () => {
+  const { templateTokens } = await load('../lib/catalog.mjs')
+  let seen = 0
+  for (const name of ARMS) {
+    for (const [i, step] of readArm(name).steps.entries()) {
+      if (!step.repeatUntil) continue
+      seen += 1
+      assert.deepEqual(templateTokens(step.repeatUntil.continuePrompt), [], `${name} step ${i + 1} continue prompt holds a token`)
+    }
+  }
+  assert.ok(seen >= 4)
+  const apply = readArm('openspec').steps[2].repeatUntil.continuePrompt
+  assert.match(apply, /No human is available/)
+  assert.match(apply, /recommended answer/)
+  assert.match(apply, /every task is checked/)
+})
+
+test('the openspec task list is its one evidence glob: archived changes match, main specs do not', async () => {
+  const { matchGlob } = await load('../lib/globs.mjs')
+  const arm = readArm('openspec')
+  assert.equal(arm.taskList, 'openspec/changes/**/tasks.md')
+  assert.deepEqual(arm.evidence, [arm.taskList])
+  assert.equal(matchGlob(arm.taskList, 'openspec/changes/a/tasks.md'), true)
+  assert.equal(matchGlob(arm.taskList, 'openspec/changes/archive/2026-12-14-a/tasks.md'), true)
+  assert.equal(matchGlob(arm.taskList, 'openspec/specs/a/spec.md'), false)
+  assert.equal(matchGlob(arm.taskList, 'openspec/changes/a/proposal.md'), false)
+})
+
+test('the openspec arm fires with the seven skills beside the built-ins, and an eighth skill is a harness failure naming it', async () => {
+  const { checkFired } = await load('../lib/fired.mjs')
+  const arm = readArm('openspec')
+  const builtinSkills = ['code-review', 'simplify', 'init']
+  const seven = [
+    'openspec',
+    'openspec-explore',
+    'openspec-propose',
+    'openspec-apply-change',
+    'openspec-archive-change',
+    'openspec-sync-specs',
+    'openspec-update-change'
+  ]
+  const init = skills => ({ type: 'system', subtype: 'init', plugins: [], skills })
+  const ok = checkFired({ events: [init([...builtinSkills, ...seven])], arm, builtinSkills })
+  assert.equal(ok.fired, true)
+  assert.equal(ok.status, 'ok')
+  const extra = checkFired({ events: [init([...builtinSkills, ...seven, 'stray-skill'])], arm, builtinSkills })
+  assert.equal(extra.status, 'harness_failure')
+  assert.deepEqual(extra.extraSkills, ['stray-skill'])
+  assert.match(extra.reason, /stray-skill/)
+})
+
+test('the openspec arm-specific section holds one line each for explore, propose and apply and nothing else', () => {
+  const text = readFileSync(join(ROOT, 'arms', 'openspec', 'CLAUDE.append.md'), 'utf8')
+  const specific = text.split('<!-- arm-specific -->')[1]
+  const lines = specific.split('\n').filter(l => l.trim() !== '')
+  assert.equal(lines.length, 3)
+  assert.match(lines[0], /^Explore: /)
+  assert.match(lines[1], /^Propose: /)
+  assert.match(lines[2], /^Apply: /)
+  assert.match(lines[2], /do not archive/i)
+  assert.match(lines[2], /do not sync/i)
+  assert.doesNotMatch(specific, /\btests?\b/i, 'no line about what to build or how to test it')
+})
+
+test('openspec NOTES.md names the five departures from the published flow', () => {
+  const notes = readFileSync(join(ROOT, 'arms', 'openspec', 'NOTES.md'), 'utf8')
+  assert.match(notes, /session/i, 'the session each step runs in')
+  assert.match(notes, /resume/i)
+  assert.match(notes, /no archive step/i, 'the missing archive step')
+  assert.match(notes, /plan-mode.*interlock|interlock.*plan-mode/is, 'and why')
+  assert.match(notes, /repeat/i, 'the apply repeat')
+  assert.ok(notes.includes('\\b(\\d+)/\\1 tasks complete|Implementation Complete'), 'and its predicate')
+  assert.match(notes, /XDG_CONFIG_HOME/, "the install's own configuration folders")
+  assert.match(notes, /XDG_DATA_HOME/)
+  assert.match(notes, /pre-answered gates/i, 'each pre-answered gate')
+  for (const stage of ['Explore', 'Propose', 'Apply']) assert.match(notes, new RegExp(stage))
+  assert.match(notes, /2026-12-14/, 'what was observed, and when')
+  assert.match(notes, /unobserved/i, 'what stays unobserved until the probes run')
+})
+
+// The real openspec setup.sh, with a test-written `node` and `openspec` first on PATH, so no case needs
+// OpenSpec or depends on the Node that runs the tests. The stub `init` records its arguments and the two
+// XDG variables, then creates the skill folders it is told to.
+
+const OPENSPEC_SEVEN = [
+  'openspec',
+  'openspec-explore',
+  'openspec-propose',
+  'openspec-apply-change',
+  'openspec-archive-change',
+  'openspec-sync-specs',
+  'openspec-update-change'
+]
+
+/**
+ * Run arms/openspec/setup.sh in a fresh work tree. `armDir` is 'set' (CHRONOMETER_ARM_DIR under a scratch
+ * parent), 'unset' (the default of <work directory>.arm) or 'exists' (set, and the folder is already there).
+ * Returns what the run printed and what it left behind, read before the folders are removed.
+ */
+function runOpenspecSetup({ nodeVersion = 'v22.20.0', openspecVersion = '2.3.0', skills = OPENSPEC_SEVEN, armDir = 'set' } = {}) {
+  const work = tmp('work')
+  const home = tmp('home')
+  const stubDir = tmp('stub')
+  const parent = tmp('scratch')
+  const log = join(stubDir, 'init.log')
+  const arm = armDir === 'unset' ? `${work}.arm` : join(parent, 'arm')
+  try {
+    if (armDir === 'exists') mkdirSync(arm)
+    const versionLine = nodeVersion === '' ? ':' : `printf '%s\\n' '${nodeVersion}'`
+    put(stubDir, 'node', `#!/bin/sh\nif [ "\${1:-}" = "--version" ]; then ${versionLine}; exit 0; fi\nexec '${process.execPath}' "$@"\n`)
+    put(
+      stubDir,
+      'openspec',
+      [
+        '#!/bin/sh',
+        `if [ "\${1:-}" = "--version" ]; then echo '${openspecVersion}'; exit 0; fi`,
+        'if [ "${1:-}" = "init" ]; then',
+        `  { printf 'args:'; for a in "$@"; do printf ' %s' "$a"; done; echo; echo "XDG_CONFIG_HOME=$XDG_CONFIG_HOME"; echo "XDG_DATA_HOME=$XDG_DATA_HOME"; echo "CWD=$(pwd -P)"; } >> '${log}'`,
+        `  for s in ${skills.join(' ')}; do mkdir -p ".claude/skills/$s"; echo marker > ".claude/skills/$s/SKILL.md"; done`,
+        '  exit 0',
+        'fi',
+        'exit 64',
+        ''
+      ].join('\n')
+    )
+    for (const name of ['node', 'openspec']) chmodSync(join(stubDir, name), 0o755)
+    const env = {
+      PATH: [stubDir, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(':'),
+      HOME: home,
+      CHRONOMETER_TASK: 'T1'
+    }
+    if (armDir !== 'unset') env.CHRONOMETER_ARM_DIR = arm
+    const run = spawnSync('sh', [join(ROOT, 'arms', 'openspec', 'setup.sh')], { cwd: work, encoding: 'utf8', env })
+    const initLog = existsSync(log) ? readFileSync(log, 'utf8') : ''
+    return {
+      status: run.status,
+      output: `${run.stdout}${run.stderr}`,
+      arm,
+      work,
+      initLog,
+      initCalls: (initLog.match(/^args:/gm) ?? []).length,
+      workEntries: readdirSync(work),
+      homeEntries: readdirSync(home),
+      armExists: existsSync(arm),
+      armEntries: existsSync(arm) ? readdirSync(arm).sort() : [],
+      skillsOnDisk: existsSync(join(work, '.claude', 'skills')) ? readdirSync(join(work, '.claude', 'skills')).sort() : null
+    }
+  } finally {
+    cleanup(work, home, stubDir, parent, `${work}.arm`)
+  }
+}
+
+test('openspec setup passes with the seven skills and a Node exactly at the floor', () => {
+  const run = runOpenspecSetup()
+  assert.equal(run.status, 0, run.output)
+  assert.deepEqual(run.skillsOnDisk, [...OPENSPEC_SEVEN].sort())
+  assert.equal(run.initCalls, 1)
+})
+
+test('openspec setup refuses another OpenSpec version, naming both, and installs nothing', () => {
+  const run = runOpenspecSetup({ openspecVersion: '2.0.0' })
+  assert.notEqual(run.status, 0)
+  assert.match(run.output, /arm openspec setup:/)
+  assert.match(run.output, /2\.0\.0/)
+  assert.match(run.output, /2\.3\.0/)
+  assert.equal(run.initCalls, 0)
+  assert.equal(run.workEntries.includes('.claude'), false, 'no .claude/ was written')
+})
+
+test('openspec setup refuses Node 22.13.0 and names it with the 22.20.0 floor', () => {
+  const run = runOpenspecSetup({ nodeVersion: 'v22.13.0' })
+  assert.notEqual(run.status, 0)
+  assert.match(run.output, /22\.13\.0/)
+  assert.match(run.output, /22\.20\.0/)
+  assert.equal(run.initCalls, 0)
+})
+
+test('openspec setup compares Node numerically: 22.9.0 is below the floor, 24.1.0 is above it', () => {
+  const low = runOpenspecSetup({ nodeVersion: 'v22.9.0' })
+  assert.notEqual(low.status, 0, 'a string comparison would let 22.9.0 through')
+  assert.match(low.output, /22\.9\.0/)
+  assert.equal(runOpenspecSetup({ nodeVersion: 'v24.1.0' }).status, 0)
+})
+
+test('openspec setup refuses a Node that prints no version, naming that', () => {
+  const run = runOpenspecSetup({ nodeVersion: '' })
+  assert.notEqual(run.status, 0)
+  assert.match(run.output, /\(no version printed\)/)
+})
+
+test('openspec setup refuses a missing skill and an extra skill, naming each', () => {
+  const missing = runOpenspecSetup({ skills: OPENSPEC_SEVEN.filter(s => s !== 'openspec-archive-change') })
+  assert.notEqual(missing.status, 0)
+  assert.match(missing.output, /openspec-archive-change/)
+  assert.match(missing.output, /missing/)
+
+  const extra = runOpenspecSetup({ skills: [...OPENSPEC_SEVEN, 'openspec-extra'] })
+  assert.notEqual(extra.status, 0)
+  assert.match(extra.output, /openspec-extra/)
+  assert.match(extra.output, /unexpected/)
+
+  const both = runOpenspecSetup({ skills: [...OPENSPEC_SEVEN.slice(1), 'zz-other'] })
+  assert.notEqual(both.status, 0)
+  assert.match(both.output, /missing: openspec\b/)
+  assert.match(both.output, /zz-other/)
+})
+
+test('openspec setup names the tool, profile and project scope, and puts both XDG folders under CHRONOMETER_ARM_DIR', () => {
+  const run = runOpenspecSetup()
+  assert.equal(run.status, 0, run.output)
+  const args = run.initLog.split('\n').find(l => l.startsWith('args:'))
+  assert.match(args, /--tools claude\b/)
+  assert.match(args, /--profile core\b/)
+  assert.match(args, /--scope project\b/)
+  assert.match(args, /--no-animation/)
+  assert.match(run.initLog, new RegExp(`^XDG_CONFIG_HOME=${run.arm}/xdg-config$`, 'm'))
+  assert.match(run.initLog, new RegExp(`^XDG_DATA_HOME=${run.arm}/xdg-data$`, 'm'))
+  assert.match(run.initLog, new RegExp(`^CWD=${run.work}$`, 'm'), 'init runs in the work tree')
+})
+
+test('openspec setup writes no file under the runner home and none of its scratch into the work tree', () => {
+  const run = runOpenspecSetup()
+  assert.equal(run.status, 0, run.output)
+  assert.deepEqual(run.homeEntries, [], 'the stub home gained no file')
+  assert.deepEqual(run.armEntries, ['xdg-config', 'xdg-data'])
+  assert.equal(run.workEntries.some(e => e.startsWith('xdg') || e.endsWith('.arm')), false)
+})
+
+test('openspec setup run by hand keeps its scratch beside the work tree, not in it', () => {
+  const run = runOpenspecSetup({ armDir: 'unset' })
+  assert.equal(run.status, 0, run.output)
+  assert.equal(run.arm, `${run.work}.arm`)
+  assert.match(run.initLog, new RegExp(`^XDG_CONFIG_HOME=${run.work}\\.arm/xdg-config$`, 'm'))
+  assert.match(run.initLog, new RegExp(`^XDG_DATA_HOME=${run.work}\\.arm/xdg-data$`, 'm'))
+  assert.equal(run.armExists, true)
+  assert.equal(
+    run.workEntries.some(e => e.startsWith('xdg')),
+    false,
+    'the work tree holds neither folder'
+  )
+})
+
+test('openspec setup refuses an arm scratch directory that already exists, naming it, and does not call init', () => {
+  const run = runOpenspecSetup({ armDir: 'exists' })
+  assert.notEqual(run.status, 0)
+  assert.ok(run.output.includes(run.arm), `names ${run.arm}`)
+  assert.equal(run.initCalls, 0)
+  assert.equal(run.workEntries.includes('.claude'), false)
+})
+
 // --- catalog half: tasks ----------------------------------------------------
 
 const TASK_IDS = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'T9', 'T10']
@@ -977,6 +1364,24 @@ test('the plan-mode runbook phases (docs/workflow-test-plan.md §1) validate wit
   }
 })
 
+test('the openspec smoke phase validates, lists openspec on T1 once, is marked smoke and caps like plan-mode-smoke', async () => {
+  const { validatePhase } = await load('../lib/phase.mjs')
+  const phase = readJson(join(ROOT, 'phases', 'openspec-smoke.json'))
+  const planMode = readJson(join(ROOT, 'phases', 'plan-mode-smoke.json'))
+  assert.equal(phase.id, 'openspec-smoke')
+  assert.deepEqual(validatePhase(phase).errors, [])
+  assert.deepEqual(phase.arms, ['openspec'])
+  assert.deepEqual(phase.tasks, ['T1'])
+  assert.equal(phase.repetitions, 1)
+  assert.equal(phase.smoke, true)
+  for (const key of ['ceilingUsd', 'stepBudgetUsd', 'stepMaxTurns', 'stepWallClockMinutes', 'gateRepeatLimit']) {
+    assert.equal(phase[key], planMode[key], `${key} equals plan-mode-smoke`)
+  }
+  const { smoke, id, arms, ...rest } = phase
+  const { id: planId, arms: planArms, ...planRest } = planMode
+  assert.deepEqual(rest, planRest, 'every other field equals plan-mode-smoke')
+})
+
 test('shipped phase configs pin the model, the CLI, the auth variable and the matrix', () => {
   for (const [id, shape] of Object.entries(PHASES)) {
     const phase = readJson(join(ROOT, 'phases', `${id}.json`))
@@ -984,7 +1389,7 @@ test('shipped phase configs pin the model, the CLI, the auth variable and the ma
     assert.equal(phase.cli, '2.1.337')
     assert.equal(phase.authVar, 'CLAUDE_CODE_OAUTH_TOKEN')
     assert.equal(phase.gateRepeatLimit, 3)
-    assert.deepEqual([...phase.arms].sort(), [...ARMS].sort())
+    assert.deepEqual([...phase.arms].sort(), [...LEGACY_PHASE_ARMS].sort(), `${id} keeps the seven arms it was published with`)
     assert.deepEqual(phase.tasks, shape.tasks)
     assert.equal(phase.repetitions, shape.repetitions)
   }

@@ -93,7 +93,7 @@ The guide (§1 to §3) builds a runner that meets every row, and `node bin/docto
 | 9 | The disposable marker | `env.disposable-marker` | `echo $CHRONOMETER_DISPOSABLE_RUNNER` | `1` | the driver refuses without it; it also gates the four graders that execute run code |
 | 10 | uv at the pin | `tool.uv` | `uv --version` | `0.12.24` exactly | `arms/spec-kit/setup.sh:47` fails on any other version |
 | 11 | jscpd, knip, eslint | `tool.jscpd`, `tool.knip`, `tool.eslint` | `--version` each | `5.4.0`, `6.40.0`, `10.12.0` | the static deltas; any other version records `unobserved` |
-| 12 | OpenSpec CLI | `tool.openspec` | `openspec --version` | `2.3.0` exactly | `arms/interlock/arm.json` `pins.openspec`; `arms/interlock/setup.sh` fails on any other version |
+| 12 | OpenSpec CLI | `tool.openspec` | `openspec --version` | `2.3.0` exactly | `pins.openspec` in `arms/interlock/arm.json` and `arms/openspec/arm.json`; `arms/interlock/setup.sh` and `arms/openspec/setup.sh` both fail on any other version, and on a Node older than 22.20.0, which row 4 alone does not catch |
 | 13 | Network | `net.api`, `net.github`, `net.pypi` | — | open egress from the runner account | the API for every arm; `github.com` for the interlock, mattpocock, pstack, superpowers and spec-kit clones; `pypi.org` and `files.pythonhosted.org` for spec-kit. Proxy variables are dropped from the child environment, so egress must be direct |
 | 14 | The kettle checkout | `target.kettle` | `for r in 'demo-baseline^{commit}' '4a65c70^{commit}'; do git -C ~/IdeaProjects/kettle rev-parse --short "$r"; done` | `18a56de`, `4a65c70` | tasks are cut from these; kettle source is read into `.cache/` and never committed |
 | 15 | `workRoot` | `work-root` | `/tmp/chronometer-work` (created on the first run) | writable, outside the harness and the kettle checkout | the driver's first precondition |
@@ -102,7 +102,7 @@ The guide (§1 to §3) builds a runner that meets every row, and `node bin/docto
 
 ## 3. Probes
 
-`node bin/probe.mjs all` runs six probes. `phase-0` refuses until all five arm probes have a verdict and none is `unobserved`, and every phase refuses without `probes/builtin-skills.json` recorded on the CLI pin. Exit code 0 is a verdict, even "no"; exit 2 is `unobserved`. Pass `--max-budget-usd 2 --max-turns 10` to the arm probes and to `all`; `builtin-skills` on its own needs only `--max-budget-usd 1 --max-turns 2`, as in the operator guide.
+`node bin/probe.mjs all` runs six probes. `phase-0` refuses until all five arm probes have a verdict and none is `unobserved`, and every phase refuses without `probes/builtin-skills.json` recorded on the CLI pin. Exit code 0 is a verdict, even "no"; exit 2 is `unobserved`. Pass `--max-budget-usd 2 --max-turns 10` to the arm probes and to `all`; those caps are advice for the six that `all` runs. `builtin-skills` on its own needs only `--max-budget-usd 1 --max-turns 2`, as in the operator guide. Each readiness probe is run by name with `--phase`: `node bin/probe.mjs <id> --phase <phase>`. `project-skill` takes the same cap flags, and `openspec-chain` takes the phase's caps and needs no flag.
 
 | Probe | Serves | Read this in `probes/<id>/<stamp>/verdict.json` | A "no" means |
 |---|---|---|---|
@@ -112,6 +112,8 @@ The guide (§1 to §3) builds a runner that meets every row, and `node bin/docto
 | `superpowers-bootstrap` | superpowers | `answer`; a "yes" from the bootstrap-text branch is a false positive (it matches `using-superpowers` in `system/init.skills`, which lists the skill whether or not the hook delivered it) | the arm's premise is in doubt; §5.6's marker fix still applies |
 | `speckit-mktemp` | spec-kit | `answer` and the evidence text; "no: Feature directory not found" is the probe's own confound (no `/speckit-specify` ran first), not a mktemp failure | only a `mktemp` / `permission denied` text is a real finding |
 | `interlock-chain` | interlock | which stage the chain stopped at | the arm fails at that stage |
+| `project-skill` | openspec | `plain`, `linked` and `resumed`, each `expanded`, `not expanded` or `unobserved`, and `pass` | a project skill does not expand under `-p` in that form (plain, linked from `.agents/skills/`, or in a resumed session), so the arm's slash prompts would not run; `unobserved` means a call ended in a cap, a usage limit or an API error, so rerun it |
+| `openspec-chain` | openspec | the stage the chain stopped at (`done`, `stalled`, `capped`, `denied`, `not fired`, `unobserved` or `not run`), the change's name, the tasks checked out of the total, `phase`, `limits` and `pass` | the arm fails at that stage, or the change was written with a task left unchecked; `unobserved` means a stage was not observed or the task list could not be read, and the doctor and the driver treat it as not passed. Expected cost is about one T1 run, which is unobserved until it is run; the worst case is 120 USD at the smoke phase's caps (3 stages, each 1 call and up to 3 resumes, at the 10 USD step budget) |
 
 ## 4. Caps for the other arms
 
@@ -139,7 +141,7 @@ Shared after-run checks, for every arm. The row is the last line of `results/run
 | the arm fired | `audit.json` `fired` | `ok` |
 | isolation | `audit.json` `leakage`, row `outside_reads` | `ok`, and an empty list |
 | autonomy | `audit.json` `autonomy` | `pass`; a `fail` names a remote, worktree, push or PR |
-| workflow evidence | `evidence.json` | `pass` with the matched paths |
+| workflow evidence | `evidence.json` | `pass` with the matched paths. For `openspec` it means every task in `tasks.md` is checked; for `interlock` and `plan-mode`, the planning was written |
 | the graded tree | `diff.patch`, `meta.json` `commits` | the diff touches only `tasks/<T>/allowed.txt` globs; at least one arm commit before `eval: end of run` |
 | grades | `grades.json` | `hidden-fail-to-pass` graded (not `unobserved`); the three static criteria `unobserved` only if the tools are absent |
 | cost | row `cost`, `envelope`, `costGap` | the recompute and the envelope agree within the gap tolerance; `modelUsage` lists only the pinned model and its subagents |
@@ -290,7 +292,7 @@ Evidence: `specs/*/plan.md` and `specs/*/tasks.md`.
 
 Assumptions:
 - `specify init` accepts those flags at the pin. `speckit-mktemp` runs setup, so a failure there is `unobserved`.
-- Project skills `/speckit-*` expand under `-p`. No probe covers this; `plugin-slash` tests a plugin skill.
+- Project skills `/speckit-*` expand under `-p`. `project-skill` covers a project skill, in the three forms; `plugin-slash` tests a plugin skill.
 - `setup-plan.sh` works under bypass (`speckit-mktemp`, confounded as in §3).
 - The rendered converge wording matches the regex. The pinned template's "✅ Converged — the implementation satisfies …" does.
 - `specify init --here --force` leaves kettle's `CLAUDE.md` intact.
@@ -300,6 +302,31 @@ After the run:
 - the repeat count in `steps/5/turns.json` and the final `result` text;
 - the feature branch name in `meta.json` `branch` (tolerated, because HEAD is graded);
 - `diff.patch` is confined to the allowed globs plus `specs/**` and `.specify/**` (spec artifacts are not scope creep).
+
+### 5.8 openspec
+
+Recipe: `setup.sh` needs `openspec` 2.3.0 on PATH (`pins.openspec`, the version the interlock arm pins, so one binary serves both) and Node 22.20.0 or newer. It runs `openspec init --tools claude --profile core --scope project --no-animation .` with its configuration folders under the arm scratch directory, and fails unless `.claude/skills/` holds exactly the seven skills of the profile. The arm has no source and no plugin.
+
+Three `-p` sessions follow:
+1. `/openspec-explore {brief}`, a new session.
+2. `/openspec-propose …`, resuming the explore session (`resume: "last"`), because explore writes no file and keeps its findings in the conversation.
+3. `/openspec-apply-change {change}`, a new session, repeated until the result matches `\b(\d+)/\1 tasks complete|Implementation Complete` (max 3; the continue prompt takes the recommended answer and continues). `{change}` is the one new `openspec/changes/*`.
+
+The run ends at the implementation. The arm does not archive: by the owner's decision of 2026-12-14 its workflow is complete when every task in `tasks.md` is checked.
+
+Evidence and task list: `openspec/changes/**/tasks.md`.
+
+Assumptions the two probes settle:
+- a project skill called with a leading `/` expands under `-p`: plain, linked from `.agents/skills/`, and in a resumed session (`project-skill`);
+- the three stages run to an implemented change, within the phase's caps, with no skill outside the built-ins and the seven (`openspec-chain`).
+
+Order: `node bin/doctor.mjs phases/openspec-smoke.json`, then each probe with `node bin/probe.mjs project-skill --phase openspec-smoke` and `node bin/probe.mjs openspec-chain --phase openspec-smoke`, then the smoke run `phases/openspec-smoke.json`, then `node bin/report.mjs openspec-smoke`. The driver refuses the phase until both probes have passed on the CLI pin and the chain on the phase's model and limits.
+
+After the run:
+- read `workflow-complete` with `node bin/summary.mjs openspec-smoke`; the counts (tasks checked out of the total) are in the run's `evidence.json`, because a smoke report has no per-arm table;
+- `steps/3/turns.json` and the final `result` text for the apply repeat count;
+- that no directory other than `archive/` and the one change appeared under `openspec/changes/` (the run stalls with a `discover:` reason otherwise);
+- `diff.patch` is confined to the allowed globs plus `openspec/changes/**` (spec artifacts are not scope creep).
 
 ## 6. Verdicts and fixes from the 2026-10-22 review
 
@@ -311,7 +338,8 @@ After the run:
 | mattpocock | ready after probes | every upstream file path and slash assumption is unverified; failures are `stalled`, not silent |
 | pstack | ready after probes | the `Read SKILL.md` marker is unverified; §5.5 says what to do if it fails |
 | superpowers | ready after the §5.6 marker fix | the hook injects the skill inline, so the Skill call may never happen |
-| spec-kit | ready after probes | no probe covers `/speckit-*` expansion under `-p` |
+| spec-kit | ready after probes | `/speckit-*` expansion under `-p` is a project skill; `project-skill` covers that form |
+| openspec | ready after probes | a project skill's slash prompt under `-p`, linked and resumed, and the chain to a fully checked task list; `project-skill` and `openspec-chain` cover them |
 
 Recipe changes are free until the first phase-0 row for that arm exists. After that, the freeze requires a new phase id.
 

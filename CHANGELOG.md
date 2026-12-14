@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add the `openspec` arm: OpenSpec 2.3.0's own skills as explore, propose and apply: three `-p` calls in two sessions, because propose resumes explore, ending at the implementation (no archive), with `workflow-complete` passing only when every task in `tasks.md` is checked. Add the `project-skill` and `openspec-chain` readiness probes, run by name with `--phase`, and the doctor and driver gate on an arm's declared probes. Switch OpenSpec telemetry off in every child (`OPENSPEC_TELEMETRY=0`), make two OpenSpec pins in scope a doctor failure, let `bin/report.mjs` read a phase's `smoke` flag, and add `phases/openspec-smoke.json`, the first one-arm smoke run for it.
+- Add pluggable eval targets: a target is a declaration under `targets/<name>/target.json` (kettle and griddle ship; griddle is the codename of a private repository), tasks name their target, and the checkout, cache, protected roots, snapshots, test runner and dependency cache all resolve through `lib/targets.mjs`. Add `bin/targets.mjs` with `list`, `install <target> [--task <id>] [--online]` and `selftest <target>`; installs are offline unless asked and only `install` runs one. `bin/judge.mjs` lists a run of a target other than kettle as not judged, with the target named. Kettle's runs, prompts and grades are unchanged.
+- Judge `workflow-complete` on what the arm added: a file the scaffold commit already holds, such as an archived change of the target's own, counts neither as evidence nor as a task list. No kettle result changes, because its snapshots hold no such file.
+- Kill a target's installer or self-test runner after 10 minutes, as a grader command is, and record it as a failure with that reason.
+- Refuse to place dependencies or run tests through a project directory that a run turned into a link out of its checkout. The three graders that run tests record `unobserved` and name the link.
+- `bin/judge.mjs --dry-run` counts only the runs the judge would send, and names the runs of other targets it leaves out.
+- `bin/clean.mjs` refuses to delete while `bin/targets.mjs` runs, and removes leftover `chrono-report-*` folders.
 - Add `docs/eli5.md`: a plain-language page for readers who are not engineers. It says what the harness does, which part of the operator guide to follow on a new machine, what to run in order with its cost and time, and how to read the statuses, checks and report.
 - Move the Interlock arm to v1.24.0 (`f7b29006eebaca82cd9e694186deef3be1562854`): the binary directory is `cli/` and the bootstrap marker is `null`, because `expectedPlugins` proves the load.
 - Pin the OpenSpec CLI at 2.3.0; interlock setup now refuses a Node older than 22.20.0.

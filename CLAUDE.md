@@ -2,8 +2,9 @@
 
 Workflow eval harness. Rules for every change:
 
-- Zero dependencies. Node standard library only, at the `package.json` `engines.node` floor (>= 22.13). The interlock arm's setup needs Node >= 22.20.0 for OpenSpec 2.3.0; that is the arm's floor, not the harness's.
+- Zero dependencies. Node standard library only, at the `package.json` `engines.node` floor (>= 22.13). The setups of the interlock and openspec arms need Node >= 22.20.0 for OpenSpec 2.3.0; that is those arms' floor, not the harness's.
 - All source is `.mjs` (ES modules).
 - Code copied from another project carries a provenance comment, e.g. `// Copied from interlock v1.7.0 (eff18b6) <path> <function>`.
 - Every criterion value carries a reason. Record `unobserved` rather than guess.
-- No kettle source is tracked in this repository. It lives under `.cache/` and is never committed.
+- No target source is tracked in this repository. Snapshots, hidden tests, oracle files and dependencies live under `.cache/` and are never committed.
+- kettle is the only target repository named here. No other repository of the owner's is named in a tracked file, a path, a branch or a commit message. A private target ships under a codename (`griddle`); a repository that is only cited is described by its role ("the owner's work repository").

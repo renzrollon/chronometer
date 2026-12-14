@@ -1,0 +1,22 @@
+{
+  "name": "griddle",
+  "repo": { "env": "GRIDDLE_REPO", "default": "~/IdeaProjects/griddle" },
+  "projectDir": "hub",
+  "node": "26.0.0",
+  "runner": "vitest",
+  "install": {
+    "argv": ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+    "inputs": ["hub/package.json", "hub/package-lock.json"],
+    "dir": "hub/node_modules",
+    "offlineEnv": { "npm_config_offline": "true" }
+  },
+  "testFiles": ["hub/src/**/*.test.ts", "hub/test/**/*.test.ts"],
+  "testPaths": ["hub/src/**/*.test.ts", "hub/test/**"],
+  "sourcePaths": ["hub/src/**", "hub/db/**", "hub/scripts/**"],
+  "frozen": ["hub/package-lock.json", "hub/vitest.config.ts"],
+  "strip": [],
+  "requiredAllowed": [],
+  "staticTools": [],
+  "briefLine": "tests required, vitest, no sleeping, no ports, no new dependencies",
+  "checkCommit": "6b26065a381bab5cd992b66032c348a8c4177341"
+}

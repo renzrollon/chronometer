@@ -408,6 +408,10 @@ function comparisonCell(entry) {
   return `${fmtSigned(entry.meanDiff, metric.digits)} (Holm p ${fmtP(entry.pAdjusted)}${note})`
 }
 
+/** Design decision 12: the column is one number over arms that are judged by different rules. Fixed text, so the report stays byte-identical. */
+const WORKFLOW_COMPLETE_NOTE =
+  'workflow-complete depends on the arm\'s recipe: an arm that names a task list is judged on every task in it being checked, and any other arm on its evidence files existing.'
+
 function renderMarkdown({ phase, seed, smoke, label, runs, arms, perTask, perArm, statics, staticsByArm, comparisons, judgedData, criteriaIds }) {
   const lines = []
   const phaseId = phase?.id ?? 'unknown'
@@ -568,6 +572,8 @@ function renderMarkdown({ phase, seed, smoke, label, runs, arms, perTask, perArm
     ])
   )
 
+  lines.push(WORKFLOW_COMPLETE_NOTE, '')
+
   appendStatic(lines, label, statics, staticsByArm)
   if (judgedData) appendJudged(lines, label, judgedData)
   return lines.join('\n') + '\n'
@@ -710,6 +716,16 @@ function loadPhase(arg) {
   return phase
 }
 
+/** The phase object `renderReport` reads: a phase file's `smoke` counts only when it is exactly `true`. */
+export function phaseObjectOf(phaseConfig, partial = null) {
+  return {
+    id: phaseConfig.id,
+    repetitions: phaseConfig.repetitions,
+    ...(partial ? { partial } : {}),
+    ...(phaseConfig.smoke === true ? { smoke: true } : {})
+  }
+}
+
 function writeAtomic(file, text) {
   mkdirSync(dirname(file), { recursive: true })
   const temp = `${file}.${process.pid}.tmp`
@@ -778,7 +794,7 @@ export async function main(argv) {
     const marker = JSON.parse(readFileSync(markerFile, 'utf8'))
     partial = { completed: marker.completed ?? rows.length, planned: marker.planned ?? planned }
   }
-  const phase = { id: phaseConfig.id, repetitions: phaseConfig.repetitions, ...(partial ? { partial } : {}) }
+  const phase = phaseObjectOf(phaseConfig, partial)
 
   const { markdown, svg } = renderReport({ rows, phase, seed, judged: loadJudged(rows, { runsDir, labelsFile }) })
   writeAtomic(join(out, 'report.md'), markdown)

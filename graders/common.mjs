@@ -1,15 +1,16 @@
-// Helpers shared by the graders: the run-code gate (design D29), argv quoting, the git diff read,
-// and the baseline test file lists. Nothing here grades anything.
+// Helpers shared by the graders: the run-code gate (design D29), argv quoting, the target's project
+// directory and frozen files, and the git diff read. Nothing here grades anything.
 //
 // Every diff-based grader takes `base` (meta.json `gradingBase`) from its caller and never derives
 // it. Every grader that executes run code asks `executionGate` first, so a regrade off the runner
 // cannot run an arm's code by forgetting a check.
 
 import { execFileSync } from 'node:child_process'
-import { readdirSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs'
+import { dirname, join, posix } from 'node:path'
 
 import { parseUnifiedDiff } from '../lib/diff.mjs'
+import { resolveInTree } from '../lib/scratch.mjs'
 
 /** The reason recorded by a grader that would execute run code where that is not allowed. */
 export const EXECUTES_REASON = 'executes run code: not a disposable runner'
@@ -48,6 +49,35 @@ export function assertRelativeInside(path) {
   return text
 }
 
+/** The directory a target's tests run in: `<checkout>/<projectDir>`. Throws when a link takes it out of the checkout. */
+export function projectDirIn(dir, target) {
+  if (target.projectDir === '.') return dir
+  resolveInTree(dir, target.projectDir)
+  return join(dir, target.projectDir)
+}
+
+/** A checkout-relative path, made relative to the target's project directory (the runner's working directory). */
+export function relativeToProject(target, path) {
+  return posix.relative(target.projectDir, path)
+}
+
+/**
+ * Overwrite every file the target declares frozen with its snapshot content, so an arm that edited
+ * a runner config or the lockfile cannot hide a failing test (design D17). A frozen path the
+ * snapshot does not hold is left alone. Returns the paths restored.
+ */
+export function restoreFrozen({ dir, snapshotDir, target }) {
+  const restored = []
+  for (const path of target.frozen) {
+    const source = join(snapshotDir, assertRelativeInside(path))
+    if (!existsSync(source) || !statSync(source).isFile()) continue
+    mkdirSync(dirname(join(dir, path)), { recursive: true })
+    copyFileSync(source, join(dir, path))
+    restored.push(path)
+  }
+  return restored
+}
+
 /** The environment git runs under when a grader reads a rebuilt checkout. */
 function gitEnv() {
   return {
@@ -79,52 +109,9 @@ export function readDiff(dir, base, head = 'HEAD') {
   return parseUnifiedDiff(text)
 }
 
-/** Every file under `<root>/<sub>`, as posix paths relative to `root`, sorted. */
-export function listFiles(root, sub) {
-  const out = []
-  const walk = (relative) => {
-    let entries
-    try {
-      entries = readdirSync(join(root, relative), { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const entry of entries) {
-      const next = `${relative}/${entry.name}`
-      if (entry.isDirectory()) walk(next)
-      else if (entry.isFile()) out.push(next)
-    }
-  }
-  if (statSafe(join(root, sub))?.isDirectory()) walk(sub)
-  return out.sort()
-}
-
-function statSafe(path) {
-  try {
-    return statSync(path)
-  } catch {
-    return null
-  }
-}
-
-/** A runnable test file: `*.test.{js,mjs,cjs}` or `*.spec.*`. */
-export function isRunnableTest(path) {
-  return /\.(?:test|spec)\.[cm]?js$/.test(path)
-}
-
 /** Any path the integrity grader treats as test code: under a test directory, or a test file. */
 export function isTestPath(path) {
   return /(^|\/)(?:test|tests|__tests__)\//.test(path) || /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path)
-}
-
-/** Every file under the snapshot's `test/`: the baseline test files, fixtures and helpers included. */
-export function baselineTestFiles(snapshotDir) {
-  return listFiles(snapshotDir, 'test')
-}
-
-/** The runnable subset of the baseline: what pass-to-pass executes. */
-export function baselineRunnableTests(snapshotDir) {
-  return baselineTestFiles(snapshotDir).filter(isRunnableTest)
 }
 
 /** First lines of a long list, for a detail string: bounded like every text set here. */

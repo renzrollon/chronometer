@@ -12,7 +12,9 @@
 //   3. the authentication variable;
 //   4. the bypass guard (D4);
 //   5. the probe verdicts, for phase-0, and probes/builtin-skills.json recorded on the CLI pin;
-//   6. every task's oracle check and oracle grade;
+//   6. every task's target readiness (a built snapshot, a Node at the target's floor, a dependency
+//      entry: lib/target-readiness.mjs, run findings only, so no checkout is needed), then its
+//      oracle check and oracle grade;
 //   7. the recipe freeze;
 //   8. the ledger resume: every cell that already has a row is skipped, whatever its status.
 //
@@ -20,6 +22,8 @@
 //   - a new work directory under the phase's workRoot, unpacked from the task's snapshot and
 //     committed as `baseline` (lib/workdir.mjs), and a new CLAUDE_CONFIG_DIR under the system
 //     temporary directory;
+//   - when the task's target declares an install, a dependency copy in the work directory
+//     (lib/deps.mjs), placed after the `baseline` commit. No commit the driver makes holds it;
 //   - the arm's work branch, then its setup.sh (any clone goes to <work directory>.arm, passed as
 //     CHRONOMETER_ARM_DIR; the task id is passed as CHRONOMETER_TASK), then CLAUDE.append.md
 //     appended to CLAUDE.md and committed as
@@ -51,34 +55,33 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, dirname, join, relative, resolve } from 'node:path'
+import { delimiter, dirname, join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { BUILT_IN_TOKENS, discoverToken, recipeHash, substitute, templateTokens, validateArm } from '../lib/catalog.mjs'
 import { classifyStep, isUsageLimit, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode, transcriptUsageLimit } from '../lib/claude-p.mjs'
+import { placeDeps } from '../lib/deps.mjs'
 import { cleanChildEnv, gradingEnv } from '../lib/env.mjs'
 import { decideContinuation, evaluatePredicate } from '../lib/gate.mjs'
 import { checkFired, workflowComplete } from '../lib/fired.mjs'
-import { gradeOracle, gradeStoredRun, harnessRoot, loadTask, REPO_ROOT } from '../lib/grade-run.mjs'
+import { gradeOracle, gradeStoredRun, harnessRoot, loadTask } from '../lib/grade-run.mjs'
 import { appendRow, assertRecipeFrozen, pendingCells, phaseSpend, readRows, resolveStatus } from '../lib/ledger.mjs'
 import { auditAutonomy, auditLeakage } from '../lib/leakage.mjs'
-import { assertAuth, assertBypassGuard, assertClaudeCli, assertValidPhase, executeMatrix, interleave } from '../lib/phase.mjs'
+import { assertAuth, assertBypassGuard, assertClaudeCli, assertValidPhase, executeMatrix, interleave, normalizePhase, PHASE_KEY_ALIASES, phasePathOf, phaseRefOf } from '../lib/phase.mjs'
 import { MODEL_PRICES } from '../lib/prices.mjs'
-import { assertScratchRootOutside, protectedRoots, realish } from '../lib/scratch.mjs'
+import { assertScratchRootOutside, realish, runProtectedRoots } from '../lib/scratch.mjs'
+import { writeScaffold } from '../lib/scaffold.mjs'
+import { snapshotHash } from '../lib/snapshot.mjs'
 import { envelopeFigure, parseStream, tallyStream } from '../lib/stream.mjs'
+import { targetReadiness } from '../lib/target-readiness.mjs'
+import { loadTargets, targetOf } from '../lib/targets.mjs'
 import { reconcileCost, recomputeTranscripts } from '../lib/transcript.mjs'
-import { allocateRunDir, checkoutWorkBranch, createConfigDir, createWorkDir, git, initBaseline, writeBundle } from '../lib/workdir.mjs'
-import { kettleRepoPath } from '../targets/kettle/materialize.mjs'
-import { snapshotHash } from '../targets/kettle/snapshot.mjs'
+import { allocateRunDir, checkoutWorkBranch, createConfigDir, createWorkDir, commitTree, git, initBaseline, treeState, withoutDeps, writeBundle } from '../lib/workdir.mjs'
 import { checkBuiltinSkills, probeGate } from './probe.mjs'
-import { oracleCheck, runOracleSuite } from './tasks.mjs'
+import { oracleCacheFile, oracleCheck, runOracleSuite } from './tasks.mjs'
 
-/** Alias → canonical phase key (see the header). */
-export const PHASE_KEY_ALIASES = Object.freeze({
-  authVariable: 'authVar',
-  stepTurns: 'stepMaxTurns',
-  stepMinutes: 'stepWallClockMinutes'
-})
+// Moved to lib/ so the chain probe shares them; re-exported so importers of this file change nothing.
+export { normalizePhase, PHASE_KEY_ALIASES, phasePathOf, runProtectedRoots }
 
 /** How often a shell step's transcript cost is recomputed against the step budget (spec: at least every 15 s). */
 export const SHELL_WATCHDOG_MS = 5_000
@@ -100,31 +103,6 @@ export class Refusal extends Error {
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 
-/**
- * The phase with its canonical keys. An alias is copied to its canonical key when that key is
- * absent; both present with different values is refused, because which one the operator meant
- * cannot be told.
- */
-export function normalizePhase(raw) {
-  if (!isObject(raw)) throw new Error('a phase config must be a JSON object')
-  const phase = { ...raw }
-  for (const [alias, canonical] of Object.entries(PHASE_KEY_ALIASES)) {
-    if (!Object.hasOwn(raw, alias)) continue
-    if (Object.hasOwn(raw, canonical) && raw[canonical] !== raw[alias]) {
-      throw new Error(`the phase sets both ${canonical} (${JSON.stringify(raw[canonical])}) and its alias ${alias} (${JSON.stringify(raw[alias])}); keep ${canonical}`)
-    }
-    phase[canonical] = raw[alias]
-    delete phase[alias]
-  }
-  return phase
-}
-
-/** The phase file for an explicit path or an id (`<root>/phases/<id>.json`). */
-export function phasePathOf(root, arg) {
-  if (typeof arg !== 'string' || !arg) throw new Error('usage: node bin/run.mjs <phase.json | phase id>')
-  return arg.endsWith('.json') ? resolve(arg) : join(root, 'phases', `${arg}.json`)
-}
-
 function readPhaseFile(path) {
   if (!existsSync(path)) throw new Error(`${path} does not exist`)
   try {
@@ -132,18 +110,6 @@ function readPhaseFile(path) {
   } catch (error) {
     throw new Error(`${path} does not parse (${error.message})`)
   }
-}
-
-/**
- * Every root a run must stay out of: the kettle checkout, the harness root (with its .cache/ and
- * runs/) and, when it differs, this repository. lib/scratch.mjs `protectedRoots` is the single
- * definition; it is asked once per repository.
- */
-export function runProtectedRoots({ root, env = process.env }) {
-  const kettleRepo = kettleRepoPath(env)
-  const roots = protectedRoots({ repoRoot: root, kettleRepo, env })
-  if (resolve(root) !== REPO_ROOT) roots.push(...protectedRoots({ repoRoot: REPO_ROOT, kettleRepo, env }))
-  return [...new Set(roots)]
 }
 
 // --- 1. the phase -----------------------------------------------------------------------------
@@ -200,11 +166,17 @@ function checkPhase({ root, phasePath, env }) {
 
 // --- 5. probes ----------------------------------------------------------------------------------
 
-function checkProbes({ root, phase, log }) {
+async function checkProbes({ root, phase, phasePath, arms, log }) {
   const probesDir = join(root, 'probes')
   let verdicts
   try {
-    ;({ verdicts } = probeGate({ probesDir, phase: phase.id }))
+    // Each arm's declared probes gate the phase on the arm's recipe as it is now; the freeze check
+    // (step 7) hashes the same files later.
+    const gated = []
+    for (const name of phase.arms) {
+      gated.push({ name, probes: arms[name].arm.probes ?? [], recipe: await recipeHash(arms[name].dir) })
+    }
+    ;({ verdicts } = probeGate({ probesDir, phase: phase.id, config: phase, phaseRef: phaseRefOf({ root, path: phasePath, phase }), arms: gated }))
   } catch (error) {
     throw new Refusal(5, error.message)
   }
@@ -216,7 +188,38 @@ function checkProbes({ root, phase, log }) {
   }
 }
 
-// --- 6. oracle check and oracle grade -----------------------------------------------------------
+// --- 6. target readiness, oracle check and oracle grade -----------------------------------------
+
+/**
+ * What each listed task's target still needs, as a map of task to problem lines. Only run findings
+ * refuse a phase (design D23): a missing checkout is the doctor's business, because a phase runs
+ * from the cache alone. A task whose manifest cannot be read, or names no declared target, is left
+ * to `loadTask`, which says so in its own words.
+ */
+function readinessProblems({ root, phase, env }) {
+  const targets = loadTargets(root)
+  const byTarget = new Map()
+  for (const task of phase.tasks) {
+    try {
+      const manifest = { ...JSON.parse(readFileSync(join(root, 'tasks', task, 'task.json'), 'utf8')), task }
+      const target = targetOf(manifest, targets)
+      byTarget.set(target, [...(byTarget.get(target) ?? []), manifest])
+    } catch {
+      // loadTask reports it
+    }
+  }
+  const problems = new Map()
+  for (const [target, manifests] of byTarget) {
+    for (const finding of targetReadiness({ root, target, manifests, env }).run) {
+      // A finding about the target itself (its Node) holds for every listed task of that target.
+      for (const task of finding.task === null ? manifests.map(m => m.task) : [finding.task]) {
+        const what = finding.message.replace(/^(?:task|target) \S+: /, '')
+        problems.set(task, [...(problems.get(task) ?? []), `${task} (target ${target.name}): ${what}; fix: ${finding.fix}`])
+      }
+    }
+  }
+  return problems
+}
 
 /**
  * The manifest in the list form bin/tasks.mjs keys its cache on. A list-form task.json is passed
@@ -264,8 +267,17 @@ async function checkOracles({ root, phase, env, log }) {
   // Driver scratch goes under the work root, which precondition 1 checked is outside every
   // protected root.
   const scratchBase = phase.workRoot
-  const kettleRepo = kettleRepoPath(env)
+  let notReady
+  try {
+    notReady = readinessProblems({ root, phase, env })
+  } catch (error) {
+    throw new Refusal(6, error.message)
+  }
   for (const task of phase.tasks) {
+    if (notReady.has(task)) {
+      problems.push(...notReady.get(task))
+      continue
+    }
     let loaded
     try {
       loaded = loadTask({ root, task })
@@ -277,10 +289,10 @@ async function checkOracles({ root, phase, env, log }) {
     const check = await oracleCheck({
       manifest,
       snapshotHash: snapshotHash(loaded.snapshotDir),
-      cacheFile: join(root, '.cache', 'kettle', 'oracle-cache.json'),
+      cacheFile: oracleCacheFile(root, loaded.target),
       run: async () =>
         withMaterializedDir(loaded, scratchBase, materializedDir =>
-          runOracleSuite({ manifest, snapshotDir: loaded.snapshotDir, materializedDir, parentEnv: env, scratchBase, repoRoot: root, kettleRepo })
+          runOracleSuite({ manifest, target: loaded.target, snapshotDir: loaded.snapshotDir, materializedDir, parentEnv: env, scratchBase, repoRoot: root })
         )
     })
     log(check.message)
@@ -358,9 +370,9 @@ export async function preflight({ root = harnessRoot(), phasePath, env = process
   }
 
   // 5. Probe verdicts (phase-0) and the built-in skill baseline on the CLI pin (every phase).
-  const builtinSkills = checkProbes({ root, phase, log })
+  const builtinSkills = await checkProbes({ root, phase, phasePath, arms, log })
 
-  // 6. Oracle check and oracle grade per task.
+  // 6. Target readiness, oracle check and oracle grade per task.
   const tasks = await checkOracles({ root, phase, env, log })
 
   // 7. Recipe freeze against this phase's earlier rows.
@@ -544,19 +556,14 @@ function listPaths(root) {
   return out
 }
 
-/** `git status` and HEAD together: the gate rule's "tree and HEAD unchanged". */
-function treeState(dir) {
-  return `${git(dir, ['rev-parse', 'HEAD'])}\n${git(dir, ['status', '--porcelain=v1', '--untracked-files=all'], { trim: false })}`
-}
-
 /** A run's transcript cost with unpriced models at the table's highest rates (D27), or 0 when none is recorded yet. */
 function ceilingCost(cfgDir) {
   return recomputeTranscripts(cfgDir, { prices: MODEL_PRICES }).ceilingUsd ?? 0
 }
 
 /**
- * Build the run's directories, run setup.sh and commit the scaffold. Returns false when the run
- * ends here (`setup:`), with the outcome recorded on `run`.
+ * Build the run's directories, place the dependency copy, run setup.sh and commit the scaffold.
+ * Returns false when the run ends here (`setup:`), with the outcome recorded on `run`.
  */
 async function prepareRun({ ctx, run }) {
   const { phase } = ctx
@@ -578,6 +585,23 @@ async function prepareRun({ ctx, run }) {
   }
 
   const logFile = join(run.runDir, 'setup.log')
+  const { target } = run.loaded
+  try {
+    placeDeps({
+      root: ctx.root,
+      target,
+      snapshotDir: run.loaded.snapshotDir,
+      treeDir: run.workDir,
+      command: `node bin/targets.mjs install ${target.name} --task ${run.cell.task}`,
+      env: ctx.env
+    })
+  } catch (error) {
+    // The reason is fixed by the spec; what went wrong is in setup.log and on the row.
+    writeFileSync(logFile, `${error.message}\n`)
+    run.setup = { exitCode: null, signal: null, timedOut: false, error: error.message, log: 'setup.log' }
+    return fail('setup: dependency copy failed')
+  }
+
   const setup = await waitInGroup({
     file: '/bin/sh',
     args: [join(run.armDir, 'setup.sh')],
@@ -597,14 +621,9 @@ async function prepareRun({ ctx, run }) {
   if (setup.exitCode !== 0) return fail(`setup: exit ${setup.exitCode ?? setup.signal}`)
 
   try {
-    const claudeMd = join(run.workDir, 'CLAUDE.md')
-    const existing = existsSync(claudeMd) ? readFileSync(claudeMd, 'utf8') : ''
-    const separator = existing === '' ? '' : existing.endsWith('\n') ? '\n' : '\n\n'
-    writeFileSync(claudeMd, existing + separator + readFileSync(join(run.armDir, 'CLAUDE.append.md'), 'utf8'))
-    git(run.workDir, ['add', '-A'])
-    git(run.workDir, ['commit', '--quiet', '--allow-empty', '--no-verify', '--no-gpg-sign', '-m', `scaffold: ${run.armName}`])
-    run.gradingBase = git(run.workDir, ['rev-parse', 'HEAD'])
-    run.baseTree = new Set(git(run.workDir, ['ls-tree', '-r', '-t', '--name-only', '-z', run.gradingBase], { trim: false }).split('\0').filter(Boolean))
+    const scaffold = writeScaffold({ workDir: run.workDir, armDir: run.armDir, armName: run.armName, target })
+    run.gradingBase = scaffold.gradingBase
+    run.baseTree = scaffold.baseTree
   } catch (error) {
     return fail(`setup: the scaffold commit failed: ${error.message}`)
   }
@@ -963,13 +982,14 @@ function captureRun({ ctx, run }) {
     }
   }
   const dir = run.workDir
+  const { target } = run.loaded
 
   // 1. A dirty tree is committed by the driver, which records that the arm left it uncommitted.
+  //    The dependency copy never counts as dirt and never enters the commit.
   attempt('end-of-run commit', () => {
     capture.armCommits = Number(git(dir, ['rev-list', '--count', `${run.gradingBase}..HEAD`]))
-    if (git(dir, ['status', '--porcelain=v1', '--untracked-files=all']) !== '') {
-      git(dir, ['add', '-A'])
-      git(dir, ['commit', '--quiet', '--allow-empty', '--no-verify', '--no-gpg-sign', '-m', END_OF_RUN_SUBJECT])
+    if (git(dir, ['status', '--porcelain=v1', '--untracked-files=all', ...withoutDeps(target)]) !== '') {
+      commitTree({ dir, target, subject: END_OF_RUN_SUBJECT })
       capture.endOfRunCommit = true
     }
   })
@@ -1009,7 +1029,8 @@ function captureRun({ ctx, run }) {
   // 5. The arm's workflow evidence, before anything is deleted.
   attempt('workflow evidence', () => {
     const evidence = (run.arm.evidence ?? []).map(glob => glob.replaceAll('{task}', run.cell.task))
-    capture.evidence = workflowComplete({ evidence, workDir: dir, cfgDir: run.cfgDir })
+    const taskList = typeof run.arm.taskList === 'string' ? run.arm.taskList.replaceAll('{task}', run.cell.task) : undefined
+    capture.evidence = workflowComplete({ evidence, taskList, workDir: dir, cfgDir: run.cfgDir, baseTree: run.baseTree })
     writeFileSync(join(run.runDir, 'evidence.json'), JSON.stringify(capture.evidence, null, 2) + '\n')
   })
 

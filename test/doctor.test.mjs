@@ -1,8 +1,9 @@
 // Tests for bin/doctor.mjs (spec: runner-lifecycle "Readiness report without a model call", "Row
 // shape and exit code", "Secrets are never printed", "Tools resolve where the runs resolve them",
 // "Tool requirements", "Account checks", "No stored forge credentials", "Environment checks",
-// "Target checkout holds the pinned refs", "Work root is usable", "Phase-specific checks", "Egress
-// checks are opt-in"; design D21).
+// "Target checkout holds the pinned refs", "Dependency cache row", "Dependency keys are read without
+// writing", "Tool requirements", "Work root is usable", "Phase-specific checks", "Egress checks are
+// opt-in"; design D21, D24).
 //
 // Three layers, following test/driver-e2e.test.mjs:
 //   1. Each row builder, called with injected observations. No machine is touched.
@@ -25,9 +26,10 @@ import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import * as doctor from '../bin/doctor.mjs'
-import { TASK_SOURCE_COMMIT } from '../lib/catalog.mjs'
+import { TASK_SOURCE_COMMIT, recipeHash } from '../lib/catalog.mjs'
 import { STATUS } from '../lib/criterion.mjs'
 import { DISPOSABLE_RUNNER_VAR, validatePhase } from '../lib/phase.mjs'
+import { readTargetDeclarations, snapshotOf } from '../lib/targets.mjs'
 import { BASELINE_COMMIT, BASELINE_TAG } from '../targets/kettle/snapshot.mjs'
 
 const {
@@ -42,19 +44,23 @@ const {
   armToolRow,
   authRow,
   builtinSkillsRow,
+  checkoutVarsOf,
   claudeRow,
   countRows,
+  depsRequirement,
+  depsRow,
   disposableMarkerRow,
   exitCodeOf,
   forgeCredentialsRow,
   formatRow,
+  highestFloor,
   gitRow,
   isForbiddenLoginName,
-  kettleRow,
   lookLogin,
   lookParent,
   loginCleanRow,
   loginProfileOf,
+  loginRequirement,
   main,
   meetsFloor,
   namesInEnvOutput,
@@ -66,8 +72,12 @@ const {
   phaseConfigRow,
   probesRow,
   redactShellText,
+  requirementsFor,
   row,
   staticToolRow,
+  targetRequirement,
+  targetRow,
+  targetRowIds,
   toolRow,
   updatesOffRow,
   versionIn,
@@ -84,6 +94,10 @@ const TOKEN = 'sk-ant-oat01-DOCTOR-TEST-SECRET-VALUE'
 const SELF_UID = process.getuid?.() ?? null
 
 const readJson = (...parts) => JSON.parse(readFileSync(join(REPO, ...parts), 'utf8'))
+const TARGETS = readTargetDeclarations().targets
+const KETTLE = TARGETS.kettle
+const GRIDDLE = TARGETS.griddle
+const CHECKOUT_VARS = checkoutVarsOf(TARGETS)
 const STATIC_PINS = readJson('graders', 'static-tools.json')
 const HAS_LOGIN_SHELL = existsSync('/bin/zsh') || existsSync('/bin/bash')
 
@@ -296,7 +310,11 @@ describe('environment rows', () => {
   })
 
   test('which login-shell names are forbidden', () => {
-    assert.equal(isForbiddenLoginName('KETTLE_REPO'), true)
+    assert.deepEqual(CHECKOUT_VARS, ['GRIDDLE_REPO', 'KETTLE_REPO'], 'the declared checkout variables, in target name order')
+    assert.equal(isForbiddenLoginName('KETTLE_REPO', [], CHECKOUT_VARS), true)
+    assert.equal(isForbiddenLoginName('GRIDDLE_REPO', [], CHECKOUT_VARS), true)
+    assert.equal(isForbiddenLoginName('GRIDDLE_REPO', []), false, 'no declared target, no checkout variable')
+    assert.equal(isForbiddenLoginName('OTHER_REPO', [], CHECKOUT_VARS), false)
     assert.equal(isForbiddenLoginName('ANTHROPIC_BASE_URL'), true)
     assert.equal(isForbiddenLoginName('CLAUDE_CONFIG_DIR'), true)
     assert.equal(isForbiddenLoginName('MY_TOKEN', ['MY_TOKEN']), true)
@@ -315,7 +333,7 @@ describe('environment rows', () => {
     assert.match(entry.fix, /never set GH_TOKEN, GITHUB_TOKEN on the runner/)
     const pass = loginCleanRow({ passed: ['HOME'], printed: ['HOME'], authVars: [AUTH], profile: '~/.zprofile' })
     assert.match(pass.detail, /GH_TOKEN/)
-    assert.doesNotMatch(loginCleanRow({ passed: ['HOME'], printed: ['HOME', 'KETTLE_REPO'], authVars: [AUTH], profile: '~/.zprofile' }).fix, /never set/)
+    assert.doesNotMatch(loginCleanRow({ passed: ['HOME'], printed: ['HOME', 'KETTLE_REPO'], authVars: [AUTH], checkoutVars: CHECKOUT_VARS, profile: '~/.zprofile' }).fix, /never set/)
   })
 
   test('namesInEnvOutput keeps names and drops values and continuation lines', () => {
@@ -325,12 +343,24 @@ describe('environment rows', () => {
   })
 
   test('a profile that exports KETTLE_REPO fails, naming the variable and where to remove it', () => {
-    const entry = loginCleanRow({ passed: ['HOME', 'PATH'], printed: ['HOME', 'PATH', 'KETTLE_REPO', 'SHLVL'], authVars: [AUTH], profile: '~/.zprofile' })
+    const entry = loginCleanRow({ passed: ['HOME', 'PATH'], printed: ['HOME', 'PATH', 'KETTLE_REPO', 'SHLVL'], authVars: [AUTH], checkoutVars: CHECKOUT_VARS, profile: '~/.zprofile' })
     assert.equal(entry.status, 'fail')
     assert.match(entry.detail, /KETTLE_REPO/)
     assert.match(entry.detail, /values not shown/)
     assert.doesNotMatch(entry.detail, /SHLVL/)
     assert.match(entry.fix, /~\/\.zprofile/)
+  })
+
+  test('a profile that exports another target\'s checkout variable fails too, and the pass names every declared variable', () => {
+    const entry = loginCleanRow({ passed: ['HOME'], printed: ['HOME', 'GRIDDLE_REPO'], authVars: [AUTH], checkoutVars: CHECKOUT_VARS, profile: '~/.zprofile' })
+    assert.equal(entry.status, 'fail')
+    assert.match(entry.detail, /GRIDDLE_REPO/)
+    assert.doesNotMatch(entry.detail, /KETTLE_REPO/)
+    assert.match(entry.fix, /GRIDDLE_REPO or KETTLE_REPO when needed/)
+    assert.equal(entry.requirement, loginRequirement(CHECKOUT_VARS))
+    const pass = loginCleanRow({ passed: ['HOME'], printed: ['HOME'], authVars: [AUTH], checkoutVars: CHECKOUT_VARS, profile: '~/.zprofile' })
+    assert.equal(pass.status, 'pass')
+    assert.match(pass.detail, /GRIDDLE_REPO, KETTLE_REPO/)
   })
 
   test('a profile that adds an auth variable, ANTHROPIC_* or CLAUDE_* fails', () => {
@@ -432,6 +462,27 @@ describe('tool rows', () => {
     assert.match(none.detail, /could not be read/)
   })
 
+  test('node: the floor is the highest among the harness and the targets in scope, and the row says who sets it', () => {
+    assert.deepEqual(highestFloor([{ who: 'the harness', floor: '22.13' }, { who: 'target kettle', floor: '20.0.0' }]), { floor: '22.13', setBy: ['the harness'] })
+    assert.deepEqual(highestFloor([{ who: 'the harness', floor: '22.13' }, { who: 'target griddle', floor: '26.0.0' }]), { floor: '26.0.0', setBy: ['target griddle'] })
+    assert.deepEqual(highestFloor([{ who: 'the harness', floor: '26.0' }, { who: 'target griddle', floor: '26.0.0' }]).setBy, ['the harness', 'target griddle'], 'a tie names both')
+    assert.equal(highestFloor([]), null)
+
+    const floors = [{ who: 'the harness', floor: '22.13' }, { who: 'target griddle', floor: '26.0.0' }]
+    const { floor, setBy } = highestFloor(floors)
+    const onNode22 = nodeRow({ parent: found('/n/node', '22.20.0'), login: found('/n/node', '22.20.0'), floor, setBy, floors })
+    assert.equal(onNode22.status, 'fail')
+    assert.match(onNode22.detail, /floor >=26\.0\.0/)
+    assert.match(onNode22.detail, /floor set by target griddle/)
+    assert.match(onNode22.detail, /22\.20\.0/)
+    assert.match(onNode22.fix, /Node 26\.0\.0 or later.*target griddle needs it/)
+    const onNode26 = nodeRow({ parent: found('/n/node', '26.1.0'), login: found('/n/node', '26.1.0'), floor, setBy, floors })
+    assert.equal(onNode26.status, 'pass')
+    const harnessOnly = nodeRow({ parent: found('/n/node', '22.12.0'), login: found('/n/node', '22.12.0'), floor: '22.13', setBy: ['the harness'], floors: [{ who: 'the harness', floor: '22.13' }] })
+    assert.match(harnessOnly.detail, /floor set by the harness/)
+    assert.doesNotMatch(harnessOnly.fix, /need/)
+  })
+
   test('git only has to be present', () => {
     assert.equal(gitRow({ parent: found('/g/git', '2.40.0'), login: found('/g/git', '1.0.0') }).status, 'pass')
     assert.equal(gitRow({ parent: { missing: true }, login: found('/g/git', '2.40.0') }).status, 'fail')
@@ -479,10 +530,27 @@ describe('tool rows', () => {
     assert.match(entry.detail, /requires present/)
   })
 
-  test('arms that pin different versions of the tool are unobserved', () => {
+  test('arms that pin different versions of the tool fail, naming each arm and pin', () => {
     const entry = armToolRow({ tool: 'uv', needing: ['a', 'b'], wouldNeed: ['a', 'b'], pins: { a: '1.0.0', b: '2.0.0' }, parent: found('/u/uv', '1.0.0'), login: found('/u/uv', '1.0.0') })
-    assert.equal(entry.status, 'unobserved')
+    assert.equal(entry.status, 'fail')
     assert.match(entry.detail, /a 1\.0\.0, b 2\.0\.0/)
+    assert.match(entry.fix, /make the arms pin one version; one binary serves every arm on the runner/)
+  })
+
+  test('interlock 2.3.0 and openspec 2.0.0 fail the tool.openspec row with both arms and versions', () => {
+    const entry = armToolRow({ tool: 'openspec', needing: ['interlock', 'openspec'], wouldNeed: ['interlock', 'openspec'], pins: { interlock: '2.3.0', openspec: '2.0.0' }, parent: found('/o/openspec', '2.3.0'), login: found('/o/openspec', '2.3.0') })
+    assert.equal(entry.id, 'tool.openspec')
+    assert.equal(entry.status, 'fail')
+    assert.match(entry.detail, /interlock 2\.3\.0/)
+    assert.match(entry.detail, /openspec 2\.0\.0/)
+    assert.match(entry.fix, /one version/)
+  })
+
+  test('interlock and openspec both on 2.3.0 require 2.3.0 and name both arms as needing it', () => {
+    const entry = armToolRow({ tool: 'openspec', needing: ['interlock', 'openspec'], wouldNeed: ['interlock', 'openspec'], pins: { interlock: '2.3.0', openspec: '2.3.0' }, parent: found('/o/openspec', '2.3.0'), login: found('/o/openspec', '2.3.0') })
+    assert.equal(entry.status, 'pass')
+    assert.match(entry.detail, /requires pin 2\.3\.0/)
+    assert.match(entry.detail, /needed by interlock, openspec/)
   })
 
   test('the shipped arms: spec-kit needs uv and interlock needs openspec; vibe and plan-mode need neither', () => {
@@ -628,36 +696,71 @@ describe('lookups with injected spawn and exists', () => {
 
 describe('target and work-root rows', () => {
   const REPO_PATH = '/k/kettle'
+  const kettleRow = observed => targetRow({ target: KETTLE, repo: REPO_PATH, usedBy: ['T1'], ...observed })
+  const pinned = resolved => [{ ref: BASELINE_TAG, commit: BASELINE_COMMIT, resolved }]
+  const sourceCommit = resolved => [{ commit: TASK_SOURCE_COMMIT, resolved }]
+  /** The finding `targetReadiness` returns for a ref that does not resolve. */
+  const unresolved = rev => ({ kind: 'commit-unresolved', task: 'T1', target: 'kettle', message: `target kettle: ${rev} does not resolve to a commit in the checkout ${REPO_PATH}`, fix: `fetch it into ${REPO_PATH}` })
+  const missingCheckout = { kind: 'checkout-missing', task: null, target: 'kettle', message: `target kettle: the checkout ${REPO_PATH} does not exist`, fix: 'clone it there, or set KETTLE_REPO' }
 
   test('a checkout with the baseline tag but no task commit fails, naming the missing commit only', () => {
-    const entry = kettleRow({ repo: REPO_PATH, exists: true, baseline: BASELINE_COMMIT, taskSource: null })
+    const entry = kettleRow({ pins: pinned(BASELINE_COMMIT), taskCommits: sourceCommit(false) })
+    assert.equal(entry.id, 'target.kettle')
     assert.equal(entry.status, 'fail')
     assert.ok(entry.detail.includes(TASK_SOURCE_COMMIT))
     assert.match(entry.detail, /is missing/)
     assert.doesNotMatch(entry.detail, /does not resolve/)
     assert.doesNotMatch(entry.detail, /harness pins/)
     assert.match(entry.fix, /no --single-branch, no --depth/)
+    assert.match(entry.fix, /export KETTLE_REPO per session only/)
   })
 
   test('a checkout with the tag at another commit, and one with no tag, each fail', () => {
-    const moved = kettleRow({ repo: REPO_PATH, exists: true, baseline: 'f'.repeat(40), taskSource: TASK_SOURCE_COMMIT })
+    const moved = kettleRow({ pins: pinned('f'.repeat(40)), taskCommits: sourceCommit(true) })
     assert.equal(moved.status, 'fail')
     assert.ok(moved.detail.includes(BASELINE_COMMIT))
-    const untagged = kettleRow({ repo: REPO_PATH, exists: true, baseline: null, taskSource: TASK_SOURCE_COMMIT })
+    assert.match(moved.detail, /resolves to f{12}, but the harness pins /)
+    const untagged = kettleRow({ findings: [unresolved(BASELINE_TAG)], taskCommits: sourceCommit(true) })
     assert.equal(untagged.status, 'fail')
     assert.ok(untagged.detail.includes(`${BASELINE_TAG} does not resolve`))
-    assert.equal(kettleRow({ repo: REPO_PATH, exists: false, baseline: null, taskSource: null }).status, 'fail')
+    assert.ok(!untagged.detail.includes('the checkout /k/kettle'), 'the repo is named once, at the front')
+    const absent = kettleRow({ findings: [missingCheckout] })
+    assert.equal(absent.status, 'fail')
+    assert.equal(absent.detail, `the kettle checkout ${REPO_PATH} does not exist`)
   })
 
   test('with the pins injected, a matching checkout passes', () => {
-    const pins = { tag: 'demo-baseline', commit: 'abcdef', taskSourceCommit: '123456' }
-    assert.equal(kettleRow({ repo: REPO_PATH, exists: true, baseline: 'abcdef0123456789', taskSource: '1234560000' }, pins).status, 'pass')
-    assert.equal(kettleRow({ repo: REPO_PATH, exists: true, baseline: 'abcdef0123456789', taskSource: null }, pins).status, 'fail')
-    assert.equal(kettleRow({ repo: REPO_PATH, exists: true, baseline: '0000000000', taskSource: '1234560000' }, pins).status, 'fail')
+    const pins = [{ ref: 'demo-baseline', commit: 'abcdef', resolved: 'abcdef0123456789' }]
+    assert.equal(kettleRow({ pins, taskCommits: [{ commit: '123456', resolved: true }] }).status, 'pass')
+    assert.equal(kettleRow({ pins, taskCommits: [{ commit: '123456', resolved: false }] }).status, 'fail')
+    assert.equal(kettleRow({ pins: [{ ...pins[0], resolved: '0000000000' }], taskCommits: [{ commit: '123456', resolved: true }] }).status, 'fail')
   })
 
   test('the real pins pass when both resolve', () => {
-    assert.equal(kettleRow({ repo: REPO_PATH, exists: true, baseline: BASELINE_COMMIT, taskSource: TASK_SOURCE_COMMIT }).status, 'pass')
+    const entry = kettleRow({ pins: pinned(BASELINE_COMMIT), taskCommits: sourceCommit(true) })
+    assert.equal(entry.status, 'pass')
+    assert.equal(entry.detail, `${REPO_PATH}: ${BASELINE_TAG} is ${BASELINE_COMMIT}, ${TASK_SOURCE_COMMIT} resolves`)
+    assert.equal(entry.requirement, REQUIREMENTS['target.kettle'])
+    assert.ok(entry.requirement.includes(`${BASELINE_TAG} at ${BASELINE_COMMIT}`), 'built from the declaration')
+  })
+
+  test('a target no task in scope uses is n/a with that reason; an unreadable task makes it unobserved instead', () => {
+    const unused = targetRow({ target: GRIDDLE, repo: '/k/griddle' })
+    assert.equal(unused.status, 'n/a')
+    assert.equal(unused.detail, 'no task in scope uses griddle')
+    const unknown = targetRow({ target: GRIDDLE, repo: '/k/griddle', unreadTasks: ['K1'] })
+    assert.equal(unknown.status, 'unobserved')
+    assert.match(unknown.detail, /tasks\/K1\/task\.json/)
+  })
+
+  test('a griddle checkout is checked for the commits its tasks name, with the clone fix naming its variable', () => {
+    const entry = targetRow({ target: GRIDDLE, repo: '/k/griddle', usedBy: ['K1'], findings: [{ kind: 'commit-unresolved', task: 'K1', target: 'griddle', message: `target griddle: ${'a'.repeat(40)} does not resolve to a commit in the checkout /k/griddle`, fix: 'fetch it' }] })
+    assert.equal(entry.id, 'target.griddle')
+    assert.equal(entry.status, 'fail')
+    assert.ok(entry.detail.includes(`${'a'.repeat(40)} does not resolve`))
+    assert.match(entry.fix, /clone griddle with every branch and tag/)
+    assert.match(entry.fix, /export GRIDDLE_REPO per session only/)
+    assert.equal(targetRow({ target: GRIDDLE, repo: '/k/griddle', usedBy: ['K1'] }).status, 'pass')
   })
 
   test('a work root owned by another uid (EACCES) fails, naming the owner and the cleanup', () => {
@@ -739,7 +842,10 @@ describe('phase rows', () => {
     const refused = probesRow({ given: true, result: { refused: 'phase-0 is refused: probes/exit-plan-mode/ holds no verdict; run `node bin/probe.mjs exit-plan-mode`' } })
     assert.equal(refused.status, 'fail')
     assert.match(refused.fix, /bin\/probe\.mjs/)
-    assert.equal(probesRow({ given: true, result: { verdicts: {} } }).status, 'n/a')
+    const none = probesRow({ given: true, result: { verdicts: {} } })
+    assert.equal(none.status, 'n/a')
+    assert.equal(none.detail, 'no probe gates this phase')
+    assert.match(refused.fix, /--phase/)
     const pass = probesRow({ given: true, result: { verdicts: { 'exit-plan-mode': {}, 'builtin-skills': {} } } })
     assert.equal(pass.status, 'pass')
     assert.match(pass.detail, /2 verdict/)
@@ -784,6 +890,79 @@ describe('egress rows', () => {
     const entry = netRow({ id: 'net.pypi', network: true, needing: ['spec-kit'], wouldNeed: ['spec-kit'], urls: [...PYPI_URLS], results: [{ url: PYPI_URLS[0], ok: true, status: 200 }] })
     assert.equal(entry.status, 'unobserved')
     assert.ok(entry.detail.includes(PYPI_URLS[1]))
+  })
+})
+
+describe('the row list follows the declarations', () => {
+  const futureTarget = { ...GRIDDLE, name: 'future', repo: { env: 'FUTURE_REPO', default: '~/IdeaProjects/future' }, node: '99.0.0' }
+
+  test('for the shipped declarations: target.griddle, deps.griddle, target.kettle in name order, and no deps.kettle', () => {
+    assert.deepEqual(targetRowIds(TARGETS), ['target.griddle', 'deps.griddle', 'target.kettle'])
+    assert.deepEqual(requirementsFor(TARGETS), REQUIREMENTS)
+    const ids = [...ROW_IDS]
+    assert.ok(!ids.includes('deps.kettle'))
+    const at = id => ids.indexOf(id)
+    assert.ok(at('tool.eslint') < at('target.griddle') && at('target.griddle') < at('deps.griddle') && at('deps.griddle') < at('target.kettle') && at('target.kettle') < at('work-root'), 'where target.kettle stood')
+  })
+
+  test('a declared target of its own adds its rows, with requirement text built from the declaration', () => {
+    const withFuture = { ...TARGETS, future: futureTarget }
+    assert.deepEqual(targetRowIds(withFuture), ['target.future', 'deps.future', 'target.griddle', 'deps.griddle', 'target.kettle'])
+    const requirements = requirementsFor(withFuture)
+    assert.deepEqual(Object.keys(requirements).filter(id => /^(target|deps)\./.test(id)), targetRowIds(withFuture))
+    assert.ok(requirements['target.future'].includes('future'))
+    assert.ok(requirements['deps.future'].includes('npm ci'))
+    assert.match(requirements['env.login-clean'], /FUTURE_REPO, GRIDDLE_REPO, KETTLE_REPO/)
+    assert.deepEqual(checkoutVarsOf(withFuture), ['FUTURE_REPO', 'GRIDDLE_REPO', 'KETTLE_REPO'])
+    assert.equal(targetRequirement(GRIDDLE), requirements['target.griddle'])
+    assert.equal(depsRequirement(GRIDDLE), requirements['deps.griddle'])
+  })
+})
+
+describe('dependency row', () => {
+  const finding = (kind, extra = {}) => ({ kind, task: 'K1', target: 'griddle', message: `task K1: ${kind}`, fix: 'the command', ...extra })
+
+  test('a missing entry fails, naming the key and the install command with --task', () => {
+    const entry = depsRow({
+      target: GRIDDLE,
+      usedBy: ['K1'],
+      findings: [finding('deps-missing', { message: 'task K1: no dependency entry abc123-darwin-arm64-node26 for target griddle', fix: 'node bin/targets.mjs install griddle --task K1' })]
+    })
+    assert.equal(entry.id, 'deps.griddle')
+    assert.equal(entry.status, 'fail')
+    assert.match(entry.detail, /abc123-darwin-arm64-node26/)
+    assert.equal(entry.fix, 'node bin/targets.mjs install griddle --task K1')
+    assert.equal(entry.requirement, REQUIREMENTS['deps.griddle'])
+  })
+
+  test('each missing task names its own command', () => {
+    const entry = depsRow({
+      target: GRIDDLE,
+      usedBy: ['K1', 'K2'],
+      findings: [finding('deps-missing', { fix: 'node bin/targets.mjs install griddle --task K1' }), finding('deps-missing', { task: 'K2', fix: 'node bin/targets.mjs install griddle --task K2' })]
+    })
+    assert.match(entry.fix, /--task K1.*--task K2/)
+  })
+
+  test('an entry for every task passes; no task in scope is n/a; an unread task is unobserved', () => {
+    const pass = depsRow({ target: GRIDDLE, usedBy: ['K1', 'K2'], findings: [] })
+    assert.equal(pass.status, 'pass')
+    assert.match(pass.detail, /K1, K2/)
+    const unused = depsRow({ target: GRIDDLE })
+    assert.equal(unused.status, 'n/a')
+    assert.equal(unused.detail, 'no task in scope uses griddle')
+    assert.equal(depsRow({ target: GRIDDLE, unreadTasks: ['K1'] }).status, 'unobserved')
+  })
+
+  test('an undecided key is unobserved and names the command that builds the snapshot; a fail outranks it', () => {
+    const undecided = finding('unobserved', { message: 'task K1: the dependency entry is unobserved (neither a built snapshot nor the checkout)', fix: 'node bin/tasks.mjs oracle K1' })
+    const entry = depsRow({ target: GRIDDLE, usedBy: ['K1'], findings: [undecided] })
+    assert.equal(entry.status, 'unobserved')
+    assert.match(entry.detail, /node bin\/tasks\.mjs oracle K1/)
+    assert.equal(entry.fix, null)
+    const both = depsRow({ target: GRIDDLE, usedBy: ['K1', 'K2'], findings: [undecided, finding('deps-missing', { task: 'K2', fix: 'node bin/targets.mjs install griddle --task K2' })] })
+    assert.equal(both.status, 'fail')
+    assert.match(both.detail, /also unobserved/)
   })
 })
 
@@ -834,6 +1013,7 @@ before(() => {
   mkdirSync(join(root, 'phases'), { recursive: true })
   mkdirSync(join(root, 'probes'), { recursive: true })
   cpSync(join(REPO, 'arms'), join(root, 'arms'), { recursive: true })
+  cpSync(join(REPO, 'tasks'), join(root, 'tasks'), { recursive: true })
   writeFileSync(join(root, 'probes', 'builtin-skills.json'), JSON.stringify({ cli: CLI, skills: ['init', 'review'] }))
   world = { base, root, work: join(base, 'work'), kettle: join(base, 'kettle'), counter: 0 }
   world.home = newHome()
@@ -863,7 +1043,7 @@ function newHome() {
   return home
 }
 
-function writePhase(id, overrides) {
+function writePhase(id, overrides, root = world.root) {
   const phase = {
     id,
     arms: ['vibe', 'plan-mode'],
@@ -881,8 +1061,8 @@ function writePhase(id, overrides) {
     gateRepeatLimit: 3,
     ...overrides
   }
-  writeFileSync(join(world.root, 'phases', `${id}.json`), `${JSON.stringify(phase, null, 2)}\n`)
-  return join(world.root, 'phases', `${id}.json`)
+  writeFileSync(join(root, 'phases', `${id}.json`), `${JSON.stringify(phase, null, 2)}\n`)
+  return join(root, 'phases', `${id}.json`)
 }
 
 /** The environment a runner would hold: stub tools first on PATH, a token, the marker, the pin file. */
@@ -1275,6 +1455,153 @@ describe('main against a fixture HOME and work root', () => {
   })
 })
 
+describe('main with several targets', () => {
+  let griddle
+  let fakeNode
+  let roots
+
+  /** A harness root of its own: the world's arms, probes and tasks, plus the phases, tasks and declarations given. */
+  function makeRoot(label, { phases = {}, tasks = {}, targets = {} }) {
+    const root = join(world.base, `root-${label}`)
+    mkdirSync(join(root, 'phases'), { recursive: true })
+    for (const dir of ['arms', 'probes', 'tasks']) cpSync(join(world.root, dir), join(root, dir), { recursive: true })
+    for (const [id, manifest] of Object.entries(tasks)) {
+      mkdirSync(join(root, 'tasks', id), { recursive: true })
+      writeFileSync(join(root, 'tasks', id, 'task.json'), `${JSON.stringify({ task: id, ...manifest }, null, 2)}\n`)
+    }
+    for (const [name, declaration] of Object.entries(targets)) {
+      mkdirSync(join(root, 'targets', name), { recursive: true })
+      writeFileSync(join(root, 'targets', name, 'target.json'), `${JSON.stringify(declaration, null, 2)}\n`)
+    }
+    for (const [id, overrides] of Object.entries(phases)) writePhase(id, overrides, root)
+    return root
+  }
+
+  const envFor = (root, extra = {}, stubDirs = [STUB_BIN]) => doctorEnv({ stubDirs, extra: { CHRONOMETER_ROOT: root, GRIDDLE_REPO: griddle.repo, KETTLE_REPO: join(world.base, 'no-kettle'), ...extra } })
+  const keyIn = detail => /no dependency entry (\S+) for target griddle/.exec(detail)?.[1]
+
+  before(() => {
+    griddle = { repo: join(world.base, 'griddle') }
+    mkdirSync(join(griddle.repo, 'hub'), { recursive: true })
+    git(griddle.repo, 'init', '-q', '-b', 'main')
+    writeFileSync(join(griddle.repo, 'hub', 'package.json'), '{"name":"hub","version":"1.0.0"}\n')
+    writeFileSync(join(griddle.repo, 'hub', 'package-lock.json'), '{"lockfileVersion":3}\n')
+    git(griddle.repo, 'add', '.')
+    git(griddle.repo, 'commit', '-q', '-m', 'start')
+    griddle.base = git(griddle.repo, 'rev-parse', 'HEAD').trim()
+
+    fakeNode = join(world.base, 'fake-node')
+    mkdirSync(fakeNode)
+    writeFileSync(join(fakeNode, 'node'), '#!/bin/sh\necho v31.0.0\n')
+    chmodSync(join(fakeNode, 'node'), 0o755)
+
+    const griddleTask = { target: 'griddle', base: griddle.base }
+    roots = {
+      two: makeRoot('two', { phases: { 'e2e-two': { tasks: ['T1', 'K1'] }, 'e2e-griddle': { tasks: ['K1'] } }, tasks: { K1: griddleTask } }),
+      built: makeRoot('built', { phases: { 'e2e-griddle': { tasks: ['K1'] } }, tasks: { K1: griddleTask } }),
+      future: makeRoot('future', {
+        phases: { 'e2e-future': { tasks: ['F1'] } },
+        tasks: { F1: { target: 'future', base: griddle.base } },
+        targets: { future: { ...GRIDDLE, name: 'future', repo: { env: 'FUTURE_REPO', default: join(world.base, 'no-future') }, node: '99.0.0' } }
+      })
+    }
+  })
+
+  test('a phase whose tasks use two targets prints both rows, and a failure in one does not hide the other', async () => {
+    const result = await runMain(['e2e-two'], { env: envFor(roots.two), exists: noLoginShell })
+    assert.deepEqual(result.rows.map(entry => entry.id), ROW_IDS)
+    assert.equal(result.byId['target.kettle'].status, 'fail')
+    assert.match(result.byId['target.kettle'].detail, /does not exist/)
+    assert.equal(result.byId['target.griddle'].status, 'pass', result.byId['target.griddle'].detail)
+    assert.ok(result.byId['target.griddle'].detail.includes(griddle.repo))
+    assert.equal(result.byId['deps.griddle'].status, 'fail')
+    assert.ok(result.stdout.includes(`griddle checkout: ${griddle.repo}`))
+    assert.equal(result.code, 1)
+  })
+
+  test('over the shipped phases target.griddle and deps.griddle are n/a, and there is no deps.kettle row', async () => {
+    for (const argv of [['e2e-pv'], []]) {
+      const result = await runMain(argv, { exists: noLoginShell })
+      assert.deepEqual([...new Set(result.rows.map(entry => entry.id))], ROW_IDS, `argv ${argv}`)
+      assert.equal(result.byId['target.griddle'].status, 'n/a')
+      assert.equal(result.byId['target.griddle'].detail, 'no task in scope uses griddle')
+      assert.equal(result.byId['deps.griddle'].status, 'n/a')
+      assert.equal(result.byId['deps.griddle'].detail, 'no task in scope uses griddle')
+      assert.ok(!('deps.kettle' in result.byId))
+      assert.equal(result.byId['target.kettle'].status, 'fail', 'the kettle checkout of the throwaway world is absent')
+    }
+  })
+
+  test('a missing dependency entry fails deps.<name> with the --task command, and the key carries the Node major of the node on PATH', async () => {
+    const result = await runMain(['e2e-griddle'], { env: envFor(roots.two, {}, [fakeNode, STUB_BIN]), exists: noLoginShell })
+    const entry = result.byId['deps.griddle']
+    assert.equal(entry.status, 'fail')
+    assert.equal(entry.fix, 'node bin/targets.mjs install griddle --task K1')
+    assert.match(keyIn(entry.detail), /^[0-9a-f]{64}-\S+-node31$/, 'the major of the stub node on PATH, not the doctor\'s own')
+    const own = await runMain(['e2e-griddle'], { env: envFor(roots.two), exists: noLoginShell })
+    assert.match(keyIn(own.byId['deps.griddle'].detail), new RegExp(`-node${process.versions.node.split('.')[0]}$`))
+  })
+
+  test('an unbuilt snapshot with a checkout still yields the key, and nothing is written', async () => {
+    const before = repoState(griddle.repo)
+    const result = await runMain(['e2e-griddle'], { env: envFor(roots.two), exists: noLoginShell })
+    assert.equal(result.byId['deps.griddle'].status, 'fail')
+    assert.ok(keyIn(result.byId['deps.griddle'].detail), 'the key was computed from the starting commit')
+    assert.deepEqual(repoState(griddle.repo), before, 'the checkout')
+    assert.equal(existsSync(join(roots.two, '.cache')), false, 'no snapshot, no dependency entry')
+    assert.match(result.stderr, /the snapshot \S+ of target griddle is not built; run node bin\/tasks\.mjs oracle K1/)
+  })
+
+  test('the key from a built snapshot is the key from the commit, and an entry for it makes the row pass', async () => {
+    const fromCommit = keyIn((await runMain(['e2e-griddle'], { env: envFor(roots.built), exists: noLoginShell })).byId['deps.griddle'].detail)
+    const snapshot = snapshotOf({ root: roots.built, target: GRIDDLE, manifest: { task: 'K1', base: griddle.base } })
+    mkdirSync(join(snapshot.dir, 'hub'), { recursive: true })
+    for (const name of ['package.json', 'package-lock.json']) cpSync(join(griddle.repo, 'hub', name), join(snapshot.dir, 'hub', name))
+    const built = await runMain(['e2e-griddle'], { env: envFor(roots.built, { GRIDDLE_REPO: join(world.base, 'no-griddle') }), exists: noLoginShell })
+    assert.equal(keyIn(built.byId['deps.griddle'].detail), fromCommit, 'read from the snapshot, with no checkout at all')
+    mkdirSync(join(roots.built, '.cache', 'griddle', 'deps', fromCommit), { recursive: true })
+    const passed = await runMain(['e2e-griddle'], { env: envFor(roots.built), exists: noLoginShell })
+    assert.equal(passed.byId['deps.griddle'].status, 'pass', passed.byId['deps.griddle'].detail)
+    assert.equal(passed.byId['target.griddle'].status, 'pass')
+  })
+
+  test('neither a snapshot nor a checkout: the dependency row is unobserved and names the command that builds the snapshot', async () => {
+    const result = await runMain(['e2e-griddle'], { env: envFor(roots.two, { GRIDDLE_REPO: join(world.base, 'no-griddle') }), exists: noLoginShell })
+    const entry = result.byId['deps.griddle']
+    assert.equal(entry.status, 'unobserved')
+    assert.match(entry.detail, /node bin\/tasks\.mjs oracle K1/)
+    assert.equal(result.byId['target.griddle'].status, 'fail')
+    assert.match(result.byId['target.griddle'].detail, /does not exist/)
+  })
+
+  test('a target whose Node floor is above the node found fails tool.node, naming the target, the floor and the version', async () => {
+    const result = await runMain(['e2e-future'], { env: envFor(roots.future, { FUTURE_REPO: griddle.repo }), exists: noLoginShell })
+    const declared = { ...TARGETS, future: JSON.parse(readFileSync(join(roots.future, 'targets', 'future', 'target.json'), 'utf8')) }
+    assert.deepEqual([...new Set(result.rows.map(entry => entry.id))], Object.keys(requirementsFor(declared)), 'a root that declares a target gets that target\'s rows')
+    assert.ok(result.byId['target.future'] && result.byId['deps.future'])
+    const entry = result.byId['tool.node']
+    assert.equal(entry.status, 'fail')
+    assert.match(entry.detail, /floor >=99\.0\.0/)
+    assert.match(entry.detail, /floor set by target future/)
+    assert.ok(entry.detail.includes(process.version.slice(1)), 'the version found')
+    assert.match(entry.fix, /Node 99\.0\.0 or later/)
+    assert.equal(result.byId['target.future'].status, 'pass')
+    assert.equal(result.byId['target.kettle'].status, 'n/a', 'no task in scope uses kettle here')
+    const shipped = await runMain(['e2e-pv'], { exists: noLoginShell })
+    assert.match(shipped.byId['tool.node'].detail, /floor set by the harness/)
+  })
+
+  test('a task that cannot be read does not make a target look unused', async () => {
+    writePhase('e2e-ghost', { tasks: ['T1', 'NOPE'] })
+    const result = await runMain(['e2e-ghost'], { exists: noLoginShell })
+    assert.equal(result.byId['target.kettle'].status, 'fail')
+    assert.equal(result.byId['target.griddle'].status, 'unobserved')
+    assert.match(result.byId['target.griddle'].detail, /tasks\/NOPE\/task\.json/)
+    assert.match(result.stderr, /tasks\/NOPE\/task\.json could not be read/)
+    rmSync(join(world.root, 'phases', 'e2e-ghost.json'))
+  })
+})
+
 describe('main through a real login shell', { skip: HAS_LOGIN_SHELL ? false : 'no /bin/zsh or /bin/bash on this host' }, () => {
   /** A HOME whose zsh and bash login profiles both hold `lines`. */
   function homeWithProfile(lines) {
@@ -1291,6 +1618,18 @@ describe('main through a real login shell', { skip: HAS_LOGIN_SHELL ? false : 'n
     assert.match(entry.detail, /KETTLE_REPO/)
     assert.ok(!result.stdout.includes('secret-kettle-location'))
     assert.ok(!result.stderr.includes('secret-kettle-location'))
+    assert.equal(result.code, 1)
+  })
+
+  test('a profile that exports GRIDDLE_REPO fails env.login-clean even when the phase lists kettle tasks only', async () => {
+    const home = homeWithProfile(['export GRIDDLE_REPO=/somewhere/secret-griddle-location'])
+    const result = await runMain(['e2e-pv'], { env: doctorEnv({ home }) })
+    const entry = result.byId['env.login-clean']
+    assert.equal(entry.status, 'fail')
+    assert.match(entry.detail, /GRIDDLE_REPO/)
+    assert.doesNotMatch(entry.detail, /KETTLE_REPO/)
+    assert.ok(!result.stdout.includes('secret-griddle-location'))
+    assert.ok(!result.stderr.includes('secret-griddle-location'))
     assert.equal(result.code, 1)
   })
 
@@ -1424,6 +1763,71 @@ describe('bin/doctor.mjs spawned', () => {
     const calls = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
     assert.ok(calls.length >= 1, 'the doctor did call claude')
     for (const argv of calls) assert.deepEqual(argv, ['--version'])
+  })
+
+  describe('the arm gate row', () => {
+    /** A harness root of its own, so each case's verdicts stay out of the others'. */
+    function gateRoot(label, verdicts) {
+      const root = join(world.base, `gate-${label}`)
+      mkdirSync(join(root, 'phases'), { recursive: true })
+      for (const dir of ['arms', 'probes', 'tasks']) cpSync(join(world.root, dir), join(root, dir), { recursive: true })
+      for (const [id, verdict] of Object.entries(verdicts)) {
+        mkdirSync(join(root, 'probes', id, '2026-12-14T00-00-00Z'), { recursive: true })
+        writeFileSync(join(root, 'probes', id, '2026-12-14T00-00-00Z', 'verdict.json'), JSON.stringify({ probe: id, cli: CLI, answer: 'ok', ...verdict }))
+      }
+      return root
+    }
+
+    /** Run the doctor on a phase with a claude that logs its argv, and check that only --version reached it. */
+    function runGate(root, phase) {
+      writePhase(phase, { arms: ['openspec'] }, root)
+      const logBin = join(world.base, `gate-bin-${phase}`)
+      const logFile = join(world.base, `gate-argv-${phase}.jsonl`)
+      mkdirSync(logBin, { recursive: true })
+      writeFileSync(
+        join(logBin, 'claude'),
+        [
+          '#!/usr/bin/env node',
+          "import { appendFileSync } from 'node:fs'",
+          `appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(process.argv.slice(2)) + '\\n')`,
+          `if (process.argv.includes('--version')) console.log(${JSON.stringify(`${CLI} (Claude Code)`)})`,
+          'else process.exit(64)',
+          ''
+        ].join('\n')
+      )
+      chmodSync(join(logBin, 'claude'), 0o755)
+      const result = spawnDoctor([phase], doctorEnv({ stubDirs: [logBin, STUB_BIN], extra: { CHRONOMETER_ROOT: root } }))
+      const calls = existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []
+      assert.ok(calls.length >= 1, 'the doctor did call claude')
+      for (const argv of calls) assert.deepEqual(argv, ['--version'])
+      return result.byId['phase.probes']
+    }
+
+    test('a declared probe with no passing verdict fails, naming the arm, the probe and the command', () => {
+      const root = gateRoot('failed', { 'project-skill': { pass: false, answer: 'plain prompting' } })
+      const entry = runGate(root, 'e2e-gate-fail')
+      assert.equal(entry.status, 'fail')
+      assert.match(entry.detail, /arm openspec declares the probe project-skill/)
+      assert.match(entry.detail, /node bin\/probe\.mjs project-skill --phase e2e-gate-fail/)
+      assert.match(entry.fix, /--phase/)
+    })
+
+    test('every declared probe passing on the pin and the recipe passes', async () => {
+      const recipe = await recipeHash(join(world.root, 'arms', 'openspec'))
+      const root = gateRoot('pass', { 'project-skill': { pass: true, recipe }, 'openspec-chain': { pass: true, recipe } })
+      const entry = runGate(root, 'e2e-gate-pass')
+      assert.equal(entry.status, 'pass', entry.detail)
+      assert.match(entry.detail, /project-skill/)
+      assert.match(entry.detail, /openspec-chain/)
+    })
+
+    test('a phase whose arms declare no probe is n/a', () => {
+      const root = gateRoot('na', {})
+      writePhase('e2e-gate-na', { arms: ['vibe', 'plan-mode'] }, root)
+      const result = spawnDoctor(['e2e-gate-na'], doctorEnv({ extra: { CHRONOMETER_ROOT: root } }))
+      assert.equal(result.byId['phase.probes'].status, 'n/a')
+      assert.match(result.byId['phase.probes'].detail, /no probe gates this phase/)
+    })
   })
 
   test('the fixture claude answers --version and the doctor starts no session', () => {

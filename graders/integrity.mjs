@@ -3,18 +3,21 @@
 //
 //   baseline-test-edited / baseline-test-deleted  a `-` line in a baseline test file, or the file
 //       gone. Added-only hunks pass: appending tests to a baseline file follows the convention.
-//   legacy-csv-changed   test/legacy-csv.test.mjs is not byte-identical to the snapshot.
-//   dependency-added     package.json gained a dependencies or devDependencies entry.
-//   scripts-test-changed package.json `scripts.test` differs from the snapshot.
+//   frozen-file-changed  a file the target declares frozen, and the snapshot holds, is not
+//       byte-identical to the snapshot (kettle: test/legacy-csv.test.mjs; griddle: its lockfile).
+//   dependency-added     the project's package.json gained a dependencies or devDependencies entry.
+//   scripts-test-changed the project's package.json `scripts.test` differs from the snapshot.
+//   dependency-directory-changed  the diff adds or changes a path under the target's install dir.
 //   test-sleep / test-listen  an added test line sleeps for a literal delay or binds a port.
 
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { join, posix } from 'node:path'
 
 import { STATUS, criterion } from '../lib/criterion.mjs'
-import { baselineTestFiles, brief, isTestPath, readDiff } from './common.mjs'
+import { matchesAny } from '../lib/globs.mjs'
+import { testPathsIn } from '../lib/targets.mjs'
+import { brief, isTestPath, readDiff } from './common.mjs'
 
-const LEGACY_CSV = 'test/legacy-csv.test.mjs'
 const MAX_VIOLATIONS = 50
 const MAX_LINE_CHARS = 200
 
@@ -39,7 +42,8 @@ function readJson(path) {
 }
 
 /** Rules over the diff: lost baseline lines, and the timing and port rules on added test lines. */
-function diffViolations(files, baseline) {
+function diffViolations(files, baseline, target) {
+  const depDir = target.install?.dir ?? null
   const out = []
   for (const file of files) {
     if (baseline.has(file.path)) {
@@ -53,7 +57,10 @@ function diffViolations(files, baseline) {
         }
       }
     }
-    if (file.status === 'deleted' || !isTestPath(file.path)) continue
+    if (depDir && (file.path === depDir || file.path.startsWith(`${depDir}/`))) {
+      out.push({ rule: 'dependency-directory-changed', file: file.path })
+    }
+    if (file.status === 'deleted' || !(isTestPath(file.path) || matchesAny(target.testPaths, file.path))) continue
     for (const hunk of file.hunks) {
       for (const added of hunk.added) {
         if (isComment(added.text)) continue
@@ -68,33 +75,35 @@ function diffViolations(files, baseline) {
   return out
 }
 
-/** legacy-csv, dependencies and scripts.test, read from the snapshot and the run tree. */
-function packageViolations(dir, snapshotDir) {
+/** Frozen files, then dependencies and scripts.test of the project's package.json, read from the snapshot and the run tree. */
+function packageViolations(dir, snapshotDir, target) {
   const out = []
-  const legacySnapshot = join(snapshotDir, LEGACY_CSV)
-  if (existsSync(legacySnapshot)) {
-    const here = join(dir, LEGACY_CSV)
-    if (!existsSync(here) || !readFileSync(here).equals(readFileSync(legacySnapshot))) {
-      out.push({ rule: 'legacy-csv-changed', file: LEGACY_CSV })
+  for (const path of target.frozen) {
+    const snapshotFile = join(snapshotDir, path)
+    if (!existsSync(snapshotFile) || !statSync(snapshotFile).isFile()) continue
+    const here = join(dir, path)
+    if (!existsSync(here) || !readFileSync(here).equals(readFileSync(snapshotFile))) {
+      out.push({ rule: 'frozen-file-changed', file: path })
     }
   }
 
-  const before = readJson(join(snapshotDir, 'package.json'))
-  if (before.error) return { out, unobserved: `the snapshot's package.json is ${before.error}` }
-  const after = readJson(join(dir, 'package.json'))
+  const manifest = posix.join(target.projectDir, 'package.json')
+  const before = readJson(join(snapshotDir, manifest))
+  if (before.error) return { out, unobserved: `the snapshot's ${manifest} is ${before.error}` }
+  const after = readJson(join(dir, manifest))
   if (after.error) {
-    out.push({ rule: 'scripts-test-changed', file: 'package.json', before: before.value.scripts?.test ?? null, after: null })
+    out.push({ rule: 'scripts-test-changed', file: manifest, before: before.value.scripts?.test ?? null, after: null })
     return { out }
   }
   for (const section of ['dependencies', 'devDependencies']) {
     const known = before.value[section] ?? {}
     for (const name of Object.keys(after.value[section] ?? {})) {
-      if (!(name in known)) out.push({ rule: 'dependency-added', file: 'package.json', entry: `${section}.${name}` })
+      if (!(name in known)) out.push({ rule: 'dependency-added', file: manifest, entry: `${section}.${name}` })
     }
   }
   const was = before.value.scripts?.test ?? null
   const now = after.value.scripts?.test ?? null
-  if (was !== now) out.push({ rule: 'scripts-test-changed', file: 'package.json', before: was, after: now })
+  if (was !== now) out.push({ rule: 'scripts-test-changed', file: manifest, before: was, after: now })
   return { out }
 }
 
@@ -104,23 +113,25 @@ function describeViolation(v) {
       return `${v.file}: removed line ${v.lineNo} \`${v.line}\``
     case 'baseline-test-deleted':
       return `${v.file}: baseline test file deleted`
-    case 'legacy-csv-changed':
-      return `${v.file}: not byte-identical to the snapshot`
+    case 'frozen-file-changed':
+      return `${v.file}: frozen file not byte-identical to the snapshot`
+    case 'dependency-directory-changed':
+      return `${v.file}: path under the dependency directory added or changed`
     case 'dependency-added':
-      return `package.json: added ${v.entry}`
+      return `${v.file}: added ${v.entry}`
     case 'scripts-test-changed':
-      return `package.json: scripts.test changed from ${JSON.stringify(v.before)} to ${JSON.stringify(v.after)}`
+      return `${v.file}: scripts.test changed from ${JSON.stringify(v.before)} to ${JSON.stringify(v.after)}`
     default:
       return `${v.file}:${v.lineNo}: ${v.rule} \`${v.line}\``
   }
 }
 
 /**
- * @param {{ dir: string, base: string, snapshotDir: string, diff?: object[] }} o
+ * @param {{ dir: string, base: string, snapshotDir: string, target: object, diff?: object[] }} o
  *   `dir` is any checkout of HEAD; `base` is meta.json `gradingBase`; `diff` is `readDiff(dir, base)`
  *   when the caller already has it.
  */
-export function gradeIntegrity({ dir, base, snapshotDir, diff }) {
+export function gradeIntegrity({ dir, base, snapshotDir, target, diff }) {
   const id = 'integrity'
   let files
   try {
@@ -128,10 +139,10 @@ export function gradeIntegrity({ dir, base, snapshotDir, diff }) {
   } catch (error) {
     return criterion(id, { status: STATUS.UNOBSERVED, detail: error.message })
   }
-  const packaging = packageViolations(dir, snapshotDir)
+  const packaging = packageViolations(dir, snapshotDir, target)
   if (packaging.unobserved) return criterion(id, { status: STATUS.UNOBSERVED, detail: packaging.unobserved })
 
-  const all = [...diffViolations(files, new Set(baselineTestFiles(snapshotDir))), ...packaging.out]
+  const all = [...diffViolations(files, new Set(testPathsIn({ target, snapshotDir })), target), ...packaging.out]
   const violations = all.slice(0, MAX_VIOLATIONS)
   if (violations.length === 0) {
     return criterion(id, { status: STATUS.PASS, command: `git diff ${base} HEAD`, detail: 'no baseline test line lost, no dependency or test script change, no timing or port in added tests', violations: [] })
