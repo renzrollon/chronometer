@@ -1176,6 +1176,10 @@ describe('probes', () => {
     fs.mkdirSync(path.join(snapshotDir, 'src'));
     fs.writeFileSync(path.join(snapshotDir, 'src', 'a.mjs'), 'export const a = 1;\n');
     home = tmp('chrono-home-');
+    // A login shell with no profile lets macOS path_helper put /usr/local/bin first, so an old node there would run the stub.
+    for (const name of ['.zprofile', '.profile']) {
+      fs.writeFileSync(path.join(home, name), `export PATH="${path.dirname(process.execPath)}:$PATH"\n`);
+    }
   });
 
   const scenario = (value) => {

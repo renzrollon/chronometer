@@ -348,6 +348,9 @@ describe('driver end to end', { timeout: 600_000 }, () => {
   const base = mkdtempSync(join(tmpdir(), 'chronometer-e2e-'))
   const env = { base, root: null, home: join(base, 'home'), workRoot: join(base, 'work') }
   mkdirSync(env.home, { recursive: true })
+  // A login shell with no profile lets macOS path_helper put /usr/local/bin first, so an old node there would run the stub.
+  const profile = `export PATH="${dirname(process.execPath)}:$PATH"\n`
+  for (const name of ['.zprofile', '.profile']) writeFileSync(join(env.home, name), profile)
   mkdirSync(env.workRoot, { recursive: true })
   env.root = buildRoot(base)
 
