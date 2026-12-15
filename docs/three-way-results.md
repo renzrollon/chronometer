@@ -51,3 +51,23 @@ Not arm behaviour; each makes interlock look worse than its code is. Nothing has
 1. **Scope counts interlock's runtime state.** Most of interlock's out-of-scope lines (52 to 110 a run) are its own `.claude/autonomy.json` and `.claude/metrics/**` files. [measured]
 2. **interlock never commits.** Every run prints `SHIP COMPLETE` yet `armCommits` is 0, so `arm-committed` fails on all five. Cause not yet found. [measured]
 3. **interlock verifies nothing.** Its ship step prints `VERIFICATION SKIPPED: reason=no-detectable-command`: the arm's setup leaves it without a test profile (`.claude/testing/profile.json`), so it never runs the suite. [measured]
+
+## 4. Code quality: blind review
+
+Two reviewer agents scored the 19 runs' `src/` and `test/` diffs, one per task. Labels were random and the arm names were withheld; each reviewer saw the brief, the contract and kettle's base code, and did not run anything. Each run got 1 to 5 on design, readability, robustness, tests and footprint (total out of 25). [read, blind]
+
+| Arm | T5 totals | T8 totals | Mean |
+|---|---|---|---:|
+| plan-mode | 21, 22, 23 | 19, 22 | 21.4 |
+| vibe | 18, 18, 23 | 24 | 20.8 |
+| openspec | 18, 19, 20 | 20, 22 | 19.8 |
+| interlock | 18, 19, 19 | 17, 19 | 18.4 |
+
+- **The spread inside an arm is as large as the gap between arms.** vibe's T5 runs score 18 and 23; the best T8 run is vibe's single run (24) and the best T5 runs are vibe rep 3 and plan-mode rep 2 (23 each). With three runs per arm at most, the order of the means is not a finding. [interpretation]
+- **The T8 reviewer found the contract departures on its own.** Without the grades, it named exactly the four runs that fail hidden tests and why: openspec rep 1 has no `sku: null`; openspec rep 2 and both interlock runs take an array in `stampsEarned`. This supports section 2 and suggests the blind review reads closely. [read, blind]
+- **A gap the hidden tests miss.** On T8, openspec rep 1, interlock rep 1 and plan-mode rep 2 never pass the placement time into `priceLines` from `place()`, so happy hour cannot apply to an order placed through the till. The brief asks that prices follow "when the order was placed". plan-mode rep 2 passed 50/50 anyway. Not yet checked against the contract's out-of-scope line. [read, blind]
+- **T5's main quality split is reuse.** The better runs move the receipt's `row`/`rule` into one shared printer module and define the "is it low" rule once; the weaker ones copy `row` into `src/stock/sheet.mjs` (one copy has drifted) or repeat the threshold test in each place. This split cuts across arms. [read, blind]
+- **Scope creep comes from every arm.** Unrequested env-var thresholds, extra callback options, overflow guards and a `createApp` appear in openspec rep 1, vibe reps 1 and 2, and interlock rep 1. [read, blind]
+- **Caveat that costs the spec arms points.** interlock reps 2 and 3 and openspec rep 3 cite design decisions in code comments ("D7", "design §5"). The reviewer marked these as pointing nowhere because the packets held only `src/` and `test/`; in the run's own tree they point to `openspec/changes/<change>/design.md`, which exists but is not permanent documentation. Part of interlock's and openspec's lower readability scores comes from this. [interpretation]
+
+The model judge (`bin/judge.mjs`, pairwise and blind, in the runner account) has not been run yet; its scores replace these once it has.
