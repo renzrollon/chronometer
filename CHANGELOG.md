@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Cut `three-way` to T5, T8, `griddle-5` and `griddle-6` (16 cells). T5 and T8 already sample the small, fully specified tasks; `griddle-5` and `griddle-6` are the two large ones (21 and 36 oracle files, 20 hidden test files each, short contracts), where the spec arms could differ. Rows already recorded for dropped tasks stay in the ledger.
 - Run `three-way` at one repetition (32 cells), for time. Resume skips every cell with a ledger row, so the rep 2 and 3 rows T5 and T8 already hold stay in the ledger and the report.
 - Take `griddle-3` out of `three-way`, which now holds 96 cells (T5, T8, T9, `griddle-1`, `griddle-2` and `griddle-4` to `griddle-6`). Its oracle grade fails pass-to-pass on one seed test (`src/db/seed.test.ts`, two PGlite databases built, seeded, reset and migrated under vitest's 5 s default) that the oracle check passed on the same tree, so the driver refused the phase at precondition 6, and the same test would fail arms' pass-to-pass on timing alone.
 - Set the caps of `three-way`: the smoke phase's step caps (10 USD, 200 turns, 45 minutes a step) and a 600 USD ceiling.
