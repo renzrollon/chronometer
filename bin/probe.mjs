@@ -53,6 +53,8 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_PHASE = 'phase-0'
 const HANG_GUARD_MINUTES = 30
 const EXCERPT_CHARS = 400
+/** How much of a failed shell step's stdout and stderr the verdict keeps, each. */
+const OUTPUT_TAIL_CHARS = 4000
 // The shell watchdog's tick, as the driver's (bin/run.mjs SHELL_WATCHDOG_MS, which a probe cannot import).
 const SHELL_WATCHDOG_MS = 5_000
 const LIMIT_KEYS = Object.freeze(['stepBudgetUsd', 'stepMaxTurns', 'stepWallClockMinutes', 'gateRepeatLimit'])
@@ -85,6 +87,11 @@ const shq = text => `'${String(text).replace(/'/g, `'\\''`)}'`
 const excerpt = (text, max = EXCERPT_CHARS) => {
   const flat = String(text ?? '').replace(/\s+/g, ' ').trim()
   return flat.length > max ? `${flat.slice(0, max)}...` : flat
+}
+/** The end of a text, where a failing command prints its reason: at most `max` characters, whitespace kept. */
+const tail = (text, max = OUTPUT_TAIL_CHARS) => {
+  const whole = String(text ?? '').trimEnd()
+  return whole.length > max ? `...${whole.slice(-max)}` : whole
 }
 /** The last `result` event itself (lib/stream.mjs resultEnvelope wraps every field), or null. */
 function lastResult(events) {
@@ -166,7 +173,7 @@ function claudeArgs({ phase, mode, flags = [], prompt, resume, sessionId = null,
 function makeContext({ phase, claudePath, env, repoRoot = ROOT, workDir, cfgDir, runBase, stepsDir, caps, runEnvExtra, target = null, shellTickMs = SHELL_WATCHDOG_MS }) {
   const childEnv = cleanChildEnv({ parentEnv: env, authVar: phase.authVar, runEnv: { CLAUDE_CONFIG_DIR: cfgDir, ...runEnvExtra } })
   const wallClockMs = (caps.timeoutMinutes ?? HANG_GUARD_MINUTES) * 60_000
-  const log = { events: [], steps: [], problems: [] }
+  const log = { events: [], steps: [], problems: [], outputs: [] }
   let counter = 0
 
   const nextDir = kind => join(stepsDir, `${String((counter += 1)).padStart(2, '0')}-${kind}`)
@@ -228,6 +235,17 @@ function makeContext({ phase, claudePath, env, repoRoot = ROOT, workDir, cfgDir,
         budgetExceeded: async () => caps.maxBudgetUsd > 0 && ceilingCost(cfgDir) - spentBefore >= caps.maxBudgetUsd
       })
       log.steps.push({ kind: 'shell', label, exitCode: run.exitCode, timedOut: run.timedOut, overBudget: run.overBudget === true })
+      // A step that did not end cleanly keeps the end of what it printed: the scratch directory that
+      // holds the step's files is gone once the verdict is written, unless the probe ran with --keep.
+      if (run.exitCode !== 0 || run.timedOut || run.spawnError) {
+        writeFileSync(join(stepDir, 'stderr.log'), run.stderrTail ?? '')
+        const file = join(stepDir, 'stream.jsonl')
+        log.outputs.push({
+          label,
+          stdout: tail(existsSync(file) ? readFileSync(file, 'utf8') : ''),
+          stderr: tail(run.stderrTail)
+        })
+      }
       if (run.timedOut) log.problems.push(`shell step "${label}" hit the ${wallClockMs / 60_000} minute wall clock`)
       const failed = run.exitCode !== 0 && !run.timedOut && !run.overBudget && !run.spawnError
       const found = failed ? transcriptUsageLimit({ cfgDir, sinceMs: startedMs }) : null
@@ -283,6 +301,11 @@ function commonEvidence(events, log) {
   }
   for (const step of log.steps) {
     evidence.push({ type: `step/${step.kind}`, excerpt: excerpt(JSON.stringify(step)) })
+  }
+  for (const output of log.outputs ?? []) {
+    for (const stream of ['stderr', 'stdout']) {
+      if (output[stream]) evidence.push({ type: `output/${output.label}/${stream}`, excerpt: output[stream] })
+    }
   }
   return evidence
 }

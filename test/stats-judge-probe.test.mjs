@@ -2361,6 +2361,9 @@ if (mode === 'burn') {
       assert.match(verdict.answer, /ship/);
       assert.match(verdict.answer, /exit 2/);
       assert.equal(verdict.pass, false);
+      const stderr = verdict.evidence.find((e) => e.type === 'output/ship/stderr');
+      assert.ok(stderr, 'the failed ship step keeps its stderr in the verdict');
+      assert.match(stderr.excerpt, /ship failed on purpose/);
     });
 
     it('kills ship at the step budget and answers no, naming ship and the cap', async () => {
