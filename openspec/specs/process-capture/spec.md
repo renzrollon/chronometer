@@ -189,7 +189,7 @@ The harness SHALL record:
 The price table SHALL carry an id naming the published list it was read from. A change to any figure SHALL take a new id, and each observed cost SHALL name in its reason the id it was priced under. The table SHALL price the session model of every shipped phase, and the model each of the aliases `haiku`, `sonnet` and `opus` names in the model reference bundled with the pinned CLI. A model outside the table stays `unobserved`, with its name.
 
 #### Scenario: The pinned models are priced
-- **WHEN** the shipped phases pin `claude-opus-5-5`, and the interlock arm at v1.24.0 asks for its lanes by the names `haiku`, `sonnet` and `opus`
+- **WHEN** the shipped phases pin `claude-opus-5-5`, and the interlock arm at v1.26.0 asks for its lanes by the names `haiku`, `sonnet` and `opus`
 - **THEN** the table prices `claude-opus-5-5`, `claude-sonnet-5-5` and `claude-haiku-5-5`
 
 #### Scenario: A cache read is priced at the model's own multiplier

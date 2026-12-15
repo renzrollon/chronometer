@@ -186,7 +186,7 @@ Recipe: `setup.sh` is `exit 0`; one step, prompt `{brief}`, gate rule; no eviden
 
 ### 5.3 interlock
 
-Recipe: `setup.sh` clones `renzrollon/interlock` at v1.24.0 (`f7b29006eebaca82cd9e694186deef3be1562854`), needs `openspec` on PATH, and writes `.claude/testing/profile.json`.
+Recipe: `setup.sh` clones `renzrollon/interlock` at v1.26.0 (`d3053f4cdb86565c78d9b04c5e86aa1905bb6231`), needs `openspec` on PATH, and writes `.claude/testing/profile.json`.
 
 Steps:
 1. `/interlock:spec {brief}`, with `--plugin-dir <clone>` and `<clone>/cli` first on PATH.

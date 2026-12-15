@@ -486,7 +486,7 @@ const ARMS = ['interlock', 'mattpocock', 'pstack', 'superpowers', 'spec-kit', 'v
 // arm list grew, and a phase file that is already published did not.
 const LEGACY_PHASE_ARMS = ['interlock', 'mattpocock', 'pstack', 'superpowers', 'spec-kit', 'vibe', 'plan-mode']
 const EXTERNAL = {
-  interlock: ['https://github.com/renzrollon/interlock', 'f7b29006eebaca82cd9e694186deef3be1562854'],
+  interlock: ['https://github.com/renzrollon/interlock', 'd3053f4cdb86565c78d9b04c5e86aa1905bb6231'],
   mattpocock: ['https://github.com/mattpocock/skills', '49dd158d1076134a641b33efb035946536778336'],
   pstack: ['https://github.com/cursor/plugins', 'd457567332aa6989e753ea289f30ea2bfbc80bc0'],
   superpowers: ['https://github.com/obra/superpowers', '2ce8aa15d05bd57213e6f746f953aafb7ded7a8b'],
@@ -661,9 +661,9 @@ test('a null source.url makes that arm setup.sh exit non-zero and name the field
 
 test('the shipped interlock recipe loads the clone cli/, declares no marker, and pins the current releases', () => {
   const arm = readArm('interlock')
-  assert.equal(arm.load.pathPrepend, 'cli', 'v1.24.0 ships its CLIs under cli/')
+  assert.equal(arm.load.pathPrepend, 'cli', 'v1.26.0 ships its CLIs under cli/')
   assert.equal(arm.bootstrapMarker, null, 'the preflight line is hook output; expectedPlugins proves the load')
-  assert.equal(arm.pins.interlock, '1.24.0')
+  assert.equal(arm.pins.interlock, '1.26.0')
   assert.equal(arm.pins.openspec, '2.3.0')
 })
 

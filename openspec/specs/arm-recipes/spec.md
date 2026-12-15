@@ -21,7 +21,7 @@ The harness SHALL define the arms `interlock`, `mattpocock`, `pstack`, `superpow
 - `setup.sh`: the arm's scaffold step;
 - `CLAUDE.append.md`: the eval-only autonomy block.
 
-Every `arm.json` source SHALL pin a full 40-character commit SHA, not a branch or tag. That SHA SHALL match the revision named in the eval plan. The one exception is `interlock`: its revision is the release this requirement names, v1.24.0, which is later than the plan's. For `pstack`, the SHA SHALL be the upstream commit that ships the plan's version, v0.15.28, as a Claude Code build (decision D10).
+Every `arm.json` source SHALL pin a full 40-character commit SHA, not a branch or tag. That SHA SHALL match the revision named in the eval plan. The one exception is `interlock`: its revision is the release this requirement names, v1.26.0, which is later than the plan's. For `pstack`, the SHA SHALL be the upstream commit that ships the plan's version, v0.15.28, as a Claude Code build (decision D10).
 
 `vibe`, `plan-mode` and `openspec` SHALL declare no source. `openspec` takes its workflow from the OpenSpec CLI, which it pins by version.
 
@@ -30,7 +30,7 @@ No two arms SHALL pin different versions of the same tool, because one binary on
 #### Scenario: Pins match the plan
 - **WHEN** the catalog validator reads every `arm.json`
 - **THEN** each external arm's pin is:
-  - `interlock`: `f7b29006eebaca82cd9e694186deef3be1562854` (v1.24.0, the commit the tag `v1.24.0` points at)
+  - `interlock`: `d3053f4cdb86565c78d9b04c5e86aa1905bb6231` (v1.26.0, the commit the tag `v1.26.0` points at)
   - `mattpocock`: `49dd158d1076134a641b33efb035946536778336`
   - `superpowers`: `2ce8aa15d05bd57213e6f746f953aafb7ded7a8b` (v7.0.1)
   - `spec-kit`: `74be0a63e93c7087c5b06556b7561810d8f78a45` (v1.2.2)

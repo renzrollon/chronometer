@@ -1,6 +1,6 @@
 #!/bin/sh
 # Interlock arm scaffold (design D7, D12, D19). Pre-registered from docs/01-first-hour.md at
-# v1.24.0 (f7b2900): clone the pinned release, fail unless HEAD is the pin, check the binaries, Node and
+# v1.26.0 (d3053f4): clone the pinned release, fail unless HEAD is the pin, check the binaries, Node and
 # OpenSpec, write the test profile the ship loop reads from the target's runner and project directory. The driver loads the clone with --plugin-dir and
 # puts its cli/ first on PATH (arm.json load), because `interlock-run` on the runner's own PATH could be a
 # different release.
@@ -60,7 +60,7 @@ CLONE="${CHRONOMETER_ARM_DIR:-$WORK.arm}"
 [ ! -e "$CLONE" ] || fail "$CLONE already exists; every run needs a fresh clone"
 
 git clone --quiet "$URL" "$CLONE" || fail "git clone of $URL failed"
-# The pin is a commit id (v1.24.0 is f7b2900...); an annotated tag's object id also peels to one
+# The pin is a commit id (v1.26.0 is d3053f4...); an annotated tag's object id also peels to one
 # commit, and HEAD must be exactly that commit.
 PIN_COMMIT=$(git -C "$CLONE" rev-parse --verify --quiet "$SHA^{commit}") || fail "$SHA is not in $URL"
 git -C "$CLONE" checkout --quiet --detach "$PIN_COMMIT" || fail "could not check out $PIN_COMMIT in $CLONE"

@@ -630,7 +630,7 @@ runner$ node bin/probe.mjs plugin-slash --phase three-way-smoke
 runner$ node bin/probe.mjs interlock-chain --phase three-way-smoke
 ```
 
-`interlock` sits out of `three-way-smoke` for now, so the doctor does not ask for `interlock-chain` on that phase: skip that probe until the arm is re-pinned. On CLI 2.1.337 its verdict is `no`. `interlock-run` did the work of T1 and its tests passed, but the worker agent declares a `tools:` allowlist, and with `--json-schema` that leaves `claude -p` returning `success` with no `structured_output` (anthropics/claude-code#82258, closed upstream as not planned). The ship loop then had no result for the lane or for verification, and halted before its commit. `three-way` still lists `interlock`, and its doctor still refuses the phase until the probe passes.
+`interlock` sits out of `three-way-smoke`, so the doctor does not ask for `plugin-slash` or `interlock-chain` on that phase: run them for `three-way` in step 11. At v1.24.0 the `interlock-chain` verdict was `no` on CLI 2.1.337. `interlock-run` did the work of T1 and its tests passed, but the worker agent declares a `tools:` allowlist, and with `--json-schema` that left `claude -p` returning `success` with no `structured_output` (anthropics/claude-code#82258, closed upstream as not planned), so the ship loop halted before its commit. v1.26.0, which the arm now pins, lists `StructuredOutput` on its schema agents and recovers a text result. `three-way` lists `interlock`, and its doctor refuses the phase until both probes pass.
 
 If `interlock-chain` or `openspec-chain` stops at a cap of `three-way-smoke`, the chain needs more than the smoke phase allows: raise that cap in `phases/three-way-smoke.json`, commit the file and rerun the probe, before the phase has a row.
 
@@ -644,7 +644,15 @@ runner$ node bin/report.mjs three-way-smoke
 
 Check the `vibe` and `plan-mode` runs of `griddle-1` first. Each must have changed source files and made no spec edits. A run that stopped at a spec means the griddle session note did not reach it: do not start `three-way` until that is understood. Then read the per-stage rows of the report (see "The per-stage table"): they show the cost, time and turns of every step of every run, a capped run included, and a cap is sized from the largest figure, not the median.
 
-**11. Set the caps of `three-way`.** The phase ships with its four caps null, and the driver refuses it, naming each, until you set `ceilingUsd`, `stepBudgetUsd`, `stepMaxTurns` and `stepWallClockMinutes` in `phases/three-way.json`. Size them from the smoke runs with room to spare, and commit the file. If you set a per-step cap or `gateRepeatLimit` below that of `three-way-smoke`, rerun `project-skill`, `openspec-chain`, `plugin-slash` and `interlock-chain` with `--phase three-way`, because a verdict recorded under higher limits is refused.
+**11. Set the caps of `three-way`.** The phase ships with its four caps null, and the driver refuses it, naming each, until you set `ceilingUsd`, `stepBudgetUsd`, `stepMaxTurns` and `stepWallClockMinutes` in `phases/three-way.json`. Size them from the smoke runs with room to spare, and commit the file. Then run the interlock probes for this phase. A verdict holds only for the recipe it ran on, so after any change to an arm's recipe, run that arm's probes again here too (`project-skill` and `openspec-chain` for `openspec`), and after lowering a per-step cap or `gateRepeatLimit` below that of `three-way-smoke`, run all four: a verdict recorded under higher limits is refused.
+
+```sh
+runner$ node bin/probe.mjs plugin-slash --phase three-way
+runner$ node bin/probe.mjs interlock-chain --phase three-way
+runner$ node bin/doctor.mjs three-way
+```
+
+The doctor names any probe still missing.
 
 **12. Run the comparison, judge and report.**
 
