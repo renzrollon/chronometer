@@ -31,7 +31,7 @@ export function runTargetTests({ target, dir, files, parentEnv = process.env }) 
   try {
     const reportFile = join(reportDir, 'report.json')
     const depsDir = target.install ? join(dir, target.install.dir) : null
-    const argv = adapter.argv({ files: relative, depsDir, reportFile })
+    const argv = adapter.argv({ files: relative, depsDir, reportFile, workers: target.workers })
     const run = shell(argvCommand(argv), { cwd: projectDir, env: gradingEnv({ parentEnv }) })
     const parsed = adapter.parse({ stdout: run.stdout, reportFile, files: relative, projectDir })
     return { ...run, ...parsed }

@@ -56,6 +56,13 @@ describe('node-test adapter', () => {
     assert.throws(() => nodeTest.argv({ files: [] }))
   })
 
+  it('argv caps the workers with --test-concurrency before the files when the target declares workers', () => {
+    assert.deepEqual(nodeTest.argv({ files: ['a.test.mjs'], workers: 3 }), [
+      'node', '--test', '--test-reporter=tap', '--test-concurrency=3', 'a.test.mjs'
+    ])
+    assert.throws(() => nodeTest.argv({ files: ['a.test.mjs'], workers: 0 }), /positive whole number/)
+  })
+
   it('parse reads three outcomes, two passed, with the failing name', () => {
     const out = nodeTest.parse({ stdout: TAP })
     assert.equal(out.tests.length, 3)
@@ -100,6 +107,20 @@ describe('vitest adapter', () => {
     assert.equal(vitest.version({ depsDir: deps }), '9.9.9')
     assert.equal(vitest.version({ depsDir: join(root, 'nowhere') }), null)
     assert.throws(() => vitest.argv({ files: [], depsDir: deps, reportFile: 'r' }))
+  })
+
+  it('argv caps the workers with --maxWorkers before the files when the target declares workers', () => {
+    assert.deepEqual(vitest.argv({ files: ['test/a.test.ts'], depsDir: deps, reportFile: '/scratch/r.json', workers: 2 }), [
+      'node', join(deps, 'vitest', 'vitest.mjs'), 'run', '--reporter=json', '--outputFile=/scratch/r.json', '--maxWorkers=2', 'test/a.test.ts'
+    ])
+    for (const workers of [0, -1, 1.5, '2']) assert.throws(() => vitest.argv({ files: ['x'], depsDir: deps, reportFile: 'r', workers }), /positive whole number/)
+  })
+
+  it('workerEnv caps a command the adapter did not build with VITEST_MAX_WORKERS, and is empty without a cap', () => {
+    assert.deepEqual(vitest.workerEnv(2), { VITEST_MAX_WORKERS: '2' })
+    assert.deepEqual(vitest.workerEnv(undefined), {})
+    assert.throws(() => vitest.workerEnv(0), /positive whole number/)
+    assert.deepEqual(nodeTest.workerEnv(3), {})
   })
 
   it('argv accepts a string bin', () => {

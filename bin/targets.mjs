@@ -127,7 +127,7 @@ async function runTests({ target, treeDir, snapshotDir, depsDir, env, timeoutMs 
   const files = testFilesIn({ target, snapshotDir }).map(path => (prefix && path.startsWith(prefix) ? path.slice(prefix.length) : path))
   if (files.length === 0) return { files, tests: [], output: 'the target lists no test file the snapshot holds', exitCode: null }
   const reportFile = join(treeDir, '.chrono-selftest-report.json')
-  const run = shell(argvCommand(runner.argv({ files, depsDir, reportFile })), { cwd: projectDir, env: gradingEnv({ parentEnv: env }), timeoutMs })
+  const run = shell(argvCommand(runner.argv({ files, depsDir, reportFile, workers: target.workers })), { cwd: projectDir, env: gradingEnv({ parentEnv: env }), timeoutMs })
   const output = `${run.command}\nexit ${run.exitCode ?? run.error}\n${tail(run.stdout)}\n${tail(run.stderr)}`
   const parsed = runner.parse({ stdout: run.stdout, reportFile, files, projectDir })
   return { files, tests: parsed.tests, output, exitCode: run.exitCode, runner, error: run.error }

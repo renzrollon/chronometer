@@ -4,6 +4,7 @@
   "projectDir": "hub",
   "node": "26.0.0",
   "runner": "vitest",
+  "workers": 2,
   "install": {
     "argv": ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
     "inputs": ["hub/package.json", "hub/package-lock.json"],

@@ -119,6 +119,7 @@ describe('shipped declarations', () => {
     assert.deepEqual(griddle.frozen, ['hub/package-lock.json', 'hub/vitest.config.ts'])
     assert.deepEqual(griddle.staticTools, [])
     assert.equal(griddle.checkCommit, '6b26065a381bab5cd992b66032c348a8c4177341')
+    assert.equal(griddle.workers, 2, 'griddle\'s suite times out with one PGlite worker per core on a 12-core, 16 GB runner')
   })
 })
 
@@ -143,6 +144,14 @@ describe('validateTarget', () => {
     assert.match(problem, /target alpha/)
     assert.match(problem, /runner/)
     assert.match(problem, /node-test, vitest/)
+  })
+
+  test('workers is optional, and when given must be a positive whole number', () => {
+    assert.deepEqual(only({ workers: 2 }), [])
+    for (const workers of [0, -2, 1.5, '2', null]) {
+      const problems = only({ workers })
+      assert.ok(problems.some(p => p.includes('target alpha') && p.includes('workers') && p.includes('positive whole number')), `${workers}: ${problems}`)
+    }
   })
 
   test('a name that differs from its directory names both', () => {

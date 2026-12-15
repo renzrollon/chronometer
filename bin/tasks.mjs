@@ -196,7 +196,7 @@ export function runOracleSuite({ manifest, target, snapshotDir, materializedDir,
     const adapter = adapterOf(target)
     const reportFile = join(reportDir, 'report.json')
     const depsDir = target.install ? join(dir, target.install.dir) : null
-    const command = argvCommand(adapter.argv({ files, depsDir, reportFile }))
+    const command = argvCommand(adapter.argv({ files, depsDir, reportFile, workers: target.workers }))
     const run = shell(command, { cwd: projectDir, env: gradingEnv({ parentEnv }) })
     const { tests } = adapter.parse({ stdout: run.stdout, reportFile, files, projectDir })
     const failures = tests.filter(t => !t.passed).map(t => t.name)
@@ -250,7 +250,7 @@ export function runPrecheckSuite({ manifest, target, snapshotDir, materializedDi
     const adapter = adapterOf(target)
     const reportFile = join(reportDir, 'report.json')
     const depsDir = target.install ? join(dir, target.install.dir) : null
-    const run = shell(argvCommand(adapter.argv({ files, depsDir, reportFile })), { cwd: projectDir, env: gradingEnv({ parentEnv }) })
+    const run = shell(argvCommand(adapter.argv({ files, depsDir, reportFile, workers: target.workers })), { cwd: projectDir, env: gradingEnv({ parentEnv }) })
     if (run.error) return { failed: 0, ran: 0, error: `the hidden tests could not be run (${run.error})` }
     const { tests } = adapter.parse({ stdout: run.stdout, reportFile, files, projectDir })
     if (tests.length === 0) return { failed: 0, ran: 0, error: 'no hidden test outcome was reported' }

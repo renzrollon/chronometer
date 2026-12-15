@@ -5,7 +5,8 @@
 // of the run tree), run through the shell in that directory with its node_modules/.bin on PATH,
 // as `npm test` would; for a target with an install that directory is the dependency copy.
 // (Unlike the hidden and pass-to-pass graders, this one is meant to follow what the arm wrote;
-// integrity is what flags a changed script.)
+// integrity is what flags a changed script.) A target's `workers` cap reaches the command through
+// the environment only (the adapter's `workerEnv`), so the command itself is never rewritten.
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -57,10 +58,11 @@ export function gradeOwnSuite({ dir, base, target, oracle = false, parentEnv = p
     // the suite result stands without the size signal
   }
 
-  const env = gradingEnv({ parentEnv })
+  const adapter = adapterOf(target)
+  const env = gradingEnv({ parentEnv, runEnv: adapter.workerEnv(target.workers) })
   env.PATH = [join(projectDir, 'node_modules', '.bin'), env.PATH].filter(Boolean).join(':')
   const run = shell(command, { cwd: projectDir, env })
-  const read = adapterOf(target).counts(run.stdout + '\n' + run.stderr, { exitCode: run.exitCode })
+  const read = adapter.counts(run.stdout + '\n' + run.stderr, { exitCode: run.exitCode })
   const counts = read ?? { total: null, passed: null, failed: null, failures: [] }
   const countsReason = read === null ? `the output held no counts the ${target.runner} runner reads` : null
   const failed = counts.failed
