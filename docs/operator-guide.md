@@ -28,7 +28,7 @@ Every cost and `$` figure in this guide and in the report is a list-price estima
 | `plan-mode-smoke` | one run, under $1 expected, stops at $30 | a few minutes |
 | `plan-mode-vs-vibe` | 30 runs, $16.27 when run on 2026-12-14, stops at $310 | about 1 hour, plus any wait for a limit to reset |
 | `three-way-smoke` | 6 runs, three arms (interlock sits out) on T1 and `griddle-1`, stops at $240 | not measured yet |
-| `three-way` | 96 runs; the ceiling is yours to set from the smoke runs | not measured yet |
+| `three-way` | 32 runs; the ceiling is yours to set from the smoke runs | not measured yet |
 | Judge | roughly $10 to $40 for 30 runs, not measured yet | 15 to 60 minutes, not measured yet |
 
 The phase figures come from `docs/plan-mode-vs-vibe-results.md`. They hold for these small tasks and these two arms only: size any other phase from a smoke run.
@@ -564,7 +564,7 @@ The table is keyed by doctor row id, then by the driver's own outcomes. Whenever
 
 ## The three-way comparison
 
-For an operator whose runner has already run a phase, such as the plan-mode pair. The comparison runs `vibe`, `plan-mode`, `openspec` and `interlock` on kettle's T5, T8 and T9 and on `griddle-1`, `griddle-2` and `griddle-4` to `griddle-6` (griddle-3 is out: its seed test fails the oracle grade's pass-to-pass on timing). Run `three-way-smoke` first (6 runs: `vibe`, `plan-mode` and `openspec` on T1 and `griddle-1`), then `three-way` (96 runs, three repetitions). Follow the steps in order. Blocks run as the runner account in `~/IdeaProjects/chronometer`, with the token exported as in section 2.
+For an operator whose runner has already run a phase, such as the plan-mode pair. The comparison runs `vibe`, `plan-mode`, `openspec` and `interlock` on kettle's T5, T8 and T9 and on `griddle-1`, `griddle-2` and `griddle-4` to `griddle-6` (griddle-3 is out: its seed test fails the oracle grade's pass-to-pass on timing). Run `three-way-smoke` first (6 runs: `vibe`, `plan-mode` and `openspec` on T1 and `griddle-1`), then `three-way` (32 runs, one repetition; T5 and T8 also hold the rep 2 and 3 rows recorded before the cut). Follow the steps in order. Blocks run as the runner account in `~/IdeaProjects/chronometer`, with the token exported as in section 2.
 
 **1. Back up the old results, before anything else.** `node bin/clean.mjs --state` deletes `runs/`, `results/` and `probes/`. It is not to be run first, and nothing in this section needs it.
 

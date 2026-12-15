@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Run `three-way` at one repetition (32 cells), for time. Resume skips every cell with a ledger row, so the rep 2 and 3 rows T5 and T8 already hold stay in the ledger and the report.
 - Take `griddle-3` out of `three-way`, which now holds 96 cells (T5, T8, T9, `griddle-1`, `griddle-2` and `griddle-4` to `griddle-6`). Its oracle grade fails pass-to-pass on one seed test (`src/db/seed.test.ts`, two PGlite databases built, seeded, reset and migrated under vitest's 5 s default) that the oracle check passed on the same tree, so the driver refused the phase at precondition 6, and the same test would fail arms' pass-to-pass on timing alone.
 - Set the caps of `three-way`: the smoke phase's step caps (10 USD, 200 turns, 45 minutes a step) and a 600 USD ceiling.
 - Move the `interlock` arm to v1.26.0 (`d3053f4cdb86565c78d9b04c5e86aa1905bb6231`). It lists `StructuredOutput` on its schema agents (interlock PR #57), the fix for the `interlock-chain` verdict of `no` on CLI 2.1.337. The binaries are still in `cli/` and the test profile is unchanged. The recipe hash changes, so run `plugin-slash` and `interlock-chain` again, with `--phase three-way`, before that phase. `docs/operator-guide.md` step 11 now lists them.

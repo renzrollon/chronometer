@@ -16,7 +16,7 @@
     "griddle-5",
     "griddle-6"
   ],
-  "repetitions": 3,
+  "repetitions": 1,
   "model": "claude-opus-5-5",
   "effort": "high",
   "cli": "2.1.337",
