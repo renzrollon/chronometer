@@ -30,6 +30,7 @@
 //                 with a question; turn 1 checks the other and replies `2/2 tasks complete`
 //   opsx-apply-stuck  checks one task and replies `1/2 tasks complete` on every turn
 //   opsx-apply-claims replies `2/2 tasks complete` and checks nothing
+//   opsx-apply-quiet  checks both tasks and replies without a count or a completion heading
 //   extras        the default scenario, plus an edit of a living spec and a version bump in the
 //                 project's package.json: two classes of out-of-scope lines
 //   ship          what `interlock-run` does: writes the project's hello.mjs, checks every task of the
@@ -256,6 +257,12 @@ function finish() {
       break
     case 'opsx-apply-claims':
       text = '2/2 tasks complete'
+      break
+    case 'opsx-apply-quiet':
+      writeHello()
+      checkOneTask()
+      checkOneTask()
+      text = 'Every task in add-hello is checked (2 of 2).'
       break
     case 'extras': {
       writeHello()

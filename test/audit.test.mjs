@@ -657,6 +657,25 @@ test('a glob predicate is met by a matching path, a result pattern by the result
   assert.equal(evaluatePredicate(pattern, { resultText: 'Merge it?', paths: [] }), false)
 })
 
+test('a tasksChecked predicate is met only when every task list it matched is read and fully checked', () => {
+  const tasks = { tasksChecked: 'openspec/changes/**/tasks.md', max: 3, continuePrompt: 'go' }
+  const met = taskLists => evaluatePredicate(tasks, { resultText: '2/2 tasks complete', taskLists })
+  assert.equal(met([{ path: 'a/tasks.md', checked: 2, total: 2 }]), true)
+  assert.equal(met([{ path: 'a/tasks.md', checked: 2, total: 2 }, { path: 'b/tasks.md', checked: 3, total: 3 }]), true)
+  assert.equal(met([{ path: 'a/tasks.md', checked: 1, total: 2 }]), false, 'an open box, whatever the reply says')
+  assert.equal(met([{ path: 'a/tasks.md', checked: 0, total: 0 }]), false, 'a list with no task')
+  assert.equal(met([{ path: 'a/tasks.md', error: 'EACCES' }]), false, 'an unreadable list')
+  assert.equal(met([]), false, 'no list at all')
+  assert.throws(() => evaluatePredicate({ max: 3, continuePrompt: 'go' }, {}), /none of glob, resultPattern and tasksChecked/)
+})
+
+test('a tasksChecked repeat that runs out stalls naming the glob', () => {
+  const step = { kind: 'claude', prompt: 'apply', repeatUntil: { tasksChecked: 'openspec/changes/**/tasks.md', max: 3, continuePrompt: 'go' } }
+  const d = decideContinuation({ stepIndex: 3, step, resultText: 'Done.', treeChanged: true, predicateMet: false, repeatsDone: 3, gatesDone: 0 })
+  assert.equal(d.action, 'stalled')
+  assert.equal(d.reason, 'repeat: every task checked in openspec/changes/**/tasks.md unmet after 3')
+})
+
 // --- continuation: the two rules --------------------------------------------
 
 const QUESTION = 'I looked around.\n\nWhich storage should I use?'

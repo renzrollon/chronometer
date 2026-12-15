@@ -165,6 +165,7 @@ const ARMS = {
   'fx-opsx-empty': opsxArm('fx-opsx-empty', 'opsx-plan-empty', 'opsx-apply'),
   'fx-opsx-stuck': opsxArm('fx-opsx-stuck', 'opsx-plan', 'opsx-apply-stuck'),
   'fx-opsx-claims': opsxArm('fx-opsx-claims', 'opsx-plan', 'opsx-apply-claims'),
+  'fx-opsx-quiet': opsxArm('fx-opsx-quiet', 'opsx-plan', 'opsx-apply-quiet'),
   // Declares a readiness probe, so the driver gates every phase that lists it.
   'fx-gated': { probes: ['project-skill'], steps: [claudeStep('plain')] },
   'fx-gated-more': { probes: ['openspec-chain', 'plugin-slash', 'interlock-chain'], steps: [claudeStep('plain')] },
@@ -931,7 +932,7 @@ describe('driver end to end', { timeout: 600_000 }, () => {
 
   describe('arms shaped like the openspec recipe', () => {
     const PHASE = 'e2e-opsx'
-    const ARM_NAMES = ['fx-opsx', 'fx-opsx-empty', 'fx-opsx-stuck', 'fx-opsx-claims']
+    const ARM_NAMES = ['fx-opsx', 'fx-opsx-empty', 'fx-opsx-stuck', 'fx-opsx-claims', 'fx-opsx-quiet']
     const evidenceOf = arm => readJson(join(runDirOf(env, 'T1', arm), 'evidence.json'))
     const sessionOf = (arm, stepIndex) => {
       const stream = readJsonl(join(runDirOf(env, 'T1', arm), 'steps', String(stepIndex), 'stream.jsonl'))
@@ -1002,12 +1003,21 @@ describe('driver end to end', { timeout: 600_000 }, () => {
       assert.match(evidenceOf('fx-opsx-stuck').detail, /1\/2/)
     })
 
-    test('an apply step that claims completion with nothing checked is ok, and workflow-complete names 0/2', () => {
+    test('an apply step that claims completion with nothing checked is repeated, then stalls, and workflow-complete names 0/2', () => {
       const row = rowOf(env, PHASE, 'fx-opsx-claims')
-      assert.equal(row.status, 'ok', `${row.status} ${row.reason ?? ''}`)
-      assert.equal(row.repeats, 0)
+      assert.equal(row.status, 'stalled', `${row.status} ${row.reason ?? ''}`)
+      assert.equal(row.reason, `repeat: every task checked in ${OPSX_REPEAT.tasksChecked} unmet after ${OPSX_REPEAT.max}`)
+      assert.equal(row.repeats, OPSX_REPEAT.max)
       assert.equal(row.criteria['workflow-complete'], 'fail')
       assert.match(evidenceOf('fx-opsx-claims').detail, /0\/2/)
+    })
+
+    test('an apply step that checks every task is done at once, however its reply is worded', () => {
+      const row = rowOf(env, PHASE, 'fx-opsx-quiet')
+      assert.equal(row.status, 'ok', `${row.status} ${row.reason ?? ''}`)
+      assert.equal(row.repeats, 0)
+      assert.equal(callsOf(env, 'fx-opsx-quiet').length, 3, 'explore, propose and one apply')
+      assert.equal(row.criteria['workflow-complete'], 'pass')
     })
   })
 

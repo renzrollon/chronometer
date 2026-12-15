@@ -56,7 +56,7 @@ The driver SHALL substitute `{brief}`, `{task}` and `{cfg}` from the run in ever
 ### Requirement: Step continuation
 After each `claude` step that ends with `subtype: success`, the driver SHALL apply exactly one of two rules. Which rule applies depends on whether the step declares `repeatUntil`.
 
-- **Repeat rule (the step declares `repeatUntil`).** The predicate is a path glob or a pattern on the result text. While it is unmet, the driver SHALL resume the same session with the step's own `continuePrompt`, up to the step's `max` repeats. It resumes whether or not the tree changed and whether or not the result asks a question. Every resume SHALL count as one repeat. If the predicate is still unmet after `max` repeats, the run SHALL end `stalled` with reason `repeat: <predicate> unmet after <max>`.
+- **Repeat rule (the step declares `repeatUntil`).** The predicate is a path glob, a pattern on the result text, or `tasksChecked`: a glob of task lists, met when it matches at least one file, and every matching file is readable, holds a task and has every task checked. A `tasksChecked` glob in the work tree skips the files the scaffold commit holds. While it is unmet, the driver SHALL resume the same session with the step's own `continuePrompt`, up to the step's `max` repeats. It resumes whether or not the tree changed and whether or not the result asks a question. Every resume SHALL count as one repeat. If the predicate is still unmet after `max` repeats, the run SHALL end `stalled` with reason `repeat: <predicate> unmet after <max>`.
 - **Gate rule (no `repeatUntil`).** The driver SHALL resume the session with the shared answer when both of these hold:
   - the working tree and HEAD are unchanged since the step began;
   - the result asks a question, meaning its last paragraph (the text after the final blank line, trailing whitespace removed) contains `?`.
@@ -78,6 +78,14 @@ After each `claude` step that ends with `subtype: success`, the driver SHALL app
 #### Scenario: The repeat rule runs whatever the turn did
 - **WHEN** a step declares `repeatUntil` glob `docs/superpowers/plans/*` with max 3, and ends having written files, with no `?` in its result and no file matching the glob
 - **THEN** the driver resumes with the step's `continuePrompt` and counts a repeat, not a gate hit
+
+#### Scenario: A task-list repeat ends on the boxes, not on the reply
+- **WHEN** a step declares `repeatUntil` with `tasksChecked` `openspec/changes/**/tasks.md`, and its turn checks every task in the one new `tasks.md` and replies without a count or a completion heading
+- **THEN** the driver does not resume, and counts no repeat
+
+#### Scenario: A claimed completion over an open box is repeated
+- **WHEN** the same step replies `## Implementation Complete` while a task in that file is unchecked
+- **THEN** the driver resumes with the step's `continuePrompt` and counts a repeat
 
 #### Scenario: Gate limit stalls the run
 - **WHEN** a step has been resumed the gate limit number of times and still ends with a question and no change

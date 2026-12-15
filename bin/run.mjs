@@ -64,7 +64,7 @@ import { classifyShellStep, classifyStep, isUsageLimit, killProcessGroup, runCla
 import { placeDeps } from '../lib/deps.mjs'
 import { cleanChildEnv, gradingEnv } from '../lib/env.mjs'
 import { decideContinuation, evaluatePredicate } from '../lib/gate.mjs'
-import { checkFired, workflowComplete } from '../lib/fired.mjs'
+import { checkFired, readTaskLists, workflowComplete } from '../lib/fired.mjs'
 import { gradeOracle, gradeStoredRun, harnessRoot, loadTask } from '../lib/grade-run.mjs'
 import { appendRow, assertRecipeFrozen, pendingCells, phaseSpend, readRows, resolveStatus } from '../lib/ledger.mjs'
 import { auditAutonomy, auditLeakage } from '../lib/leakage.mjs'
@@ -644,7 +644,7 @@ async function prepareRun({ ctx, run }) {
  * `run.vars`. Returns null, or the `discover:` stall reason with the matched paths.
  */
 async function resolveTokens({ run, step }) {
-  const texts = [step.kind === 'shell' ? step.command : step.prompt, step.repeatUntil?.continuePrompt, step.repeatUntil?.glob]
+  const texts = [step.kind === 'shell' ? step.command : step.prompt, step.repeatUntil?.continuePrompt, step.repeatUntil?.glob, step.repeatUntil?.tasksChecked]
   const wanted = new Set(texts.flatMap(text => templateTokens(text)).filter(token => !BUILT_IN_TOKENS.includes(token)))
   for (const name of wanted) {
     const spec = run.arm.discover?.[name]
@@ -656,13 +656,30 @@ async function resolveTokens({ run, step }) {
   return null
 }
 
-/** Whether a repeatUntil predicate holds now. A `{cfg}/` glob is matched in the config directory. */
+/**
+ * Whether a repeatUntil predicate holds now. A `{cfg}/` glob is matched in the config directory. A
+ * `tasksChecked` glob reads the task lists it matches; in the work tree it skips the files the
+ * scaffold commit holds, as `workflow-complete` does.
+ */
 function predicateMet({ run, repeatUntil, resultText }) {
-  if (typeof repeatUntil.glob !== 'string') return evaluatePredicate(repeatUntil, { resultText })
-  const glob = substitute(repeatUntil.glob.replace(/^\{cfg\}\//, '\0cfg/'), run.vars)
-  const inCfg = glob.startsWith('\0cfg/')
-  const paths = listPaths(inCfg ? run.cfgDir : run.workDir)
-  return evaluatePredicate({ ...repeatUntil, glob: inCfg ? glob.slice('\0cfg/'.length) : glob }, { resultText, paths })
+  const rooted = template => {
+    const glob = substitute(template.replace(/^\{cfg\}\//, '\0cfg/'), run.vars)
+    const inCfg = glob.startsWith('\0cfg/')
+    return { inCfg, root: inCfg ? run.cfgDir : run.workDir, pattern: inCfg ? glob.slice('\0cfg/'.length) : glob }
+  }
+  const predicate = { ...repeatUntil }
+  const inputs = { resultText }
+  if (typeof repeatUntil.glob === 'string') {
+    const { root, pattern } = rooted(repeatUntil.glob)
+    predicate.glob = pattern
+    inputs.paths = listPaths(root)
+  }
+  if (typeof repeatUntil.tasksChecked === 'string') {
+    const { inCfg, root, pattern } = rooted(repeatUntil.tasksChecked)
+    const paths = listPaths(root).filter(path => inCfg || !run.baseTree?.has(path))
+    inputs.taskLists = readTaskLists({ root, pattern, paths })
+  }
+  return evaluatePredicate(predicate, inputs)
 }
 
 /** One `claude -p` invocation of a step, its stream appended to the step's stream.jsonl. */

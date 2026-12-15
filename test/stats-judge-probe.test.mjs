@@ -1952,13 +1952,13 @@ describe('probes', () => {
       assert.equal(calls()[0].args[calls()[0].args.indexOf('--max-turns') + 1], '33');
     });
 
-    it('answers no, naming 5/7, when the chain leaves tasks unchecked', async () => {
+    it('answers no, with 2/7 on record, when apply claims completion over open boxes', async () => {
       const entries = WHOLE_CHAIN();
       entries[2] = chainCall('**Progress:** 7/7 tasks complete', { session: 'sess-a', writes: { [CHANGE]: tasksMd(2, 7) } });
       const { outcome, verdict } = await chain({ entries });
       assert.equal(outcome.exitCode, 0);
       assert.match(verdict.answer, /^no\b/);
-      assert.match(verdict.answer, /2\/7/);
+      assert.match(verdict.answer, /repeat: every task checked in openspec\/changes\/\*\*\/tasks\.md unmet/);
       assert.equal(verdict.pass, false);
       assert.equal(verdict.tasksChecked, 2);
       assert.equal(verdict.tasksTotal, 7);

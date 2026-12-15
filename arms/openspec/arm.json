@@ -27,7 +27,7 @@
       "flags": [],
       "resume": "none",
       "repeatUntil": {
-        "resultPattern": "\\b(\\d+)/\\1 tasks complete|Implementation Complete",
+        "tasksChecked": "openspec/changes/**/tasks.md",
         "max": 3,
         "continuePrompt": "No human is available. Take your own recommended answer, record it, and continue until every task is checked."
       }

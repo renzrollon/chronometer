@@ -149,13 +149,15 @@ test("a change the target's repository already held is not counted with the arm'
   assert.equal(out.tasksTotal, 7)
 })
 
-test('a chain that leaves tasks unchecked answers no and names 5/7', async () => {
+test('an apply that claims completion over open boxes is repeated, then stalls, and the chain answers no with 5/7 on record', async () => {
   const apply = [({ workDir }) => (writeChange(workDir, tasksText(5, 7)), reply('## Implementation Complete', { session: 'sess-apply' }))]
-  const { out } = await chain({ plans: { apply } })
-  assert.deepEqual(outcomes(out), ['done', 'done', 'done'])
+  const { out, of, arm } = await chain({ plans: { apply } })
+  // A reply that claims completion does not end the step while a box is open.
+  assert.deepEqual(outcomes(out), ['done', 'done', 'stalled'])
+  assert.equal(out.stages[2].reason, `repeat: every task checked in openspec/changes/**/tasks.md unmet after ${arm.steps[2].repeatUntil.max}`)
+  assert.equal(of('apply').length, 1 + arm.steps[2].repeatUntil.max)
   assert.equal(out.pass, false)
-  assert.match(out.answer, /^no/)
-  assert.match(out.answer, /5\/7/)
+  assert.match(out.answer, /^no: \/openspec-apply-change stalled: repeat: /)
   assert.equal(out.tasksChecked, 5)
   assert.equal(out.tasksTotal, 7)
 })
@@ -169,6 +171,14 @@ test('no new change after propose stops the chain at apply, which never starts',
   assert.match(out.answer, /^no/)
   assert.match(out.answer, /\/openspec-apply-change/)
   assert.equal(of('apply').length, 0)
+})
+
+test('an apply that checks every task is done in one call, however its reply is worded', async () => {
+  const apply = [({ workDir }) => (writeChange(workDir, tasksText(7, 7)), reply('Every task was already checked (7 of 7).', { session: 'sess-apply' }))]
+  const { out, of } = await chain({ plans: { apply } })
+  assert.equal(of('apply').length, 1)
+  assert.deepEqual(outcomes(out), ['done', 'done', 'done'])
+  assert.equal(out.pass, true)
 })
 
 test('a paused apply is resumed once with the arm\'s continue prompt in the same session', async () => {
@@ -315,7 +325,8 @@ test('an unreadable tasks.md after every stage is done is unobserved', async () 
     return reply('done', { session: 'sess-propose' })
   }]
   const apply = [() => reply('**Progress:** 7/7 tasks complete', { session: 'sess-apply' })]
-  const { out } = await chain({ plans: { propose, apply } })
+  // Without the repeat, apply ends after one call; with it, an unreadable list keeps it unmet.
+  const { out } = await chain({ plans: { propose, apply }, mutate: arm => { delete arm.steps[2].repeatUntil } })
   assert.deepEqual(outcomes(out), ['done', 'done', 'done'])
   assert.equal(out.tasksChecked, 'unobserved')
   assert.equal(out.tasksTotal, 'unobserved')

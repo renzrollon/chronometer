@@ -96,7 +96,7 @@ Its verdict SHALL name each stage with its outcome, the first stage that stopped
 - **THEN** the answer begins `no` and names `/openspec-apply-change` as the stage that could not start and why, `pass` is `false`, and the probe exits 0
 
 #### Scenario: A paused apply is resumed as the driver would
-- **WHEN** the apply stage's first reply reports `4/7 tasks complete` and its second reports `7/7 tasks complete`
+- **WHEN** the apply stage's first call leaves 4 of 7 tasks checked and its second leaves all 7 checked
 - **THEN** the probe resumed the apply session once with the arm's continue prompt, and the apply stage is recorded as done after one repeat
 
 #### Scenario: A question with no work is answered as the driver would

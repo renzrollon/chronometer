@@ -74,7 +74,7 @@ The arm is `arms/plan-mode/`. Nothing in the recipe needs to change before its f
 | C5 | Archiving writes `openspec/specs/**`, which is not on the artifact list | `lib/artifact-paths.mjs` lists `openspec/changes/**` only | add it. Otherwise every archived run fails `scope`, and the blind judge sees spec files that give the arm away | S |
 | C6 | OpenSpec's telemetry switch never reaches a run | `bin/run.mjs` `RUN_VARIABLES` holds only the superpowers switch; the child environment drops everything else | add `OPENSPEC_TELEMETRY=0` | S |
 | C7 | No probe shows that a project skill expands from a leading `/` under `-p` | `docs/workflow-test-plan.md` §5.7 records the same hole for spec-kit | add a project-skill probe; it serves both arms | M |
-| C8 | The driver cannot tell that apply finished | `repeatUntil` takes a glob or a result pattern; "no unchecked box in `tasks.md`" is neither | record tasks checked against tasks total as an artifact fact (E3); let the archive stage's evidence glob prove the end | M |
+| C8 | The driver cannot tell that apply finished | `repeatUntil` takes a glob or a result pattern; "no unchecked box in `tasks.md`" is neither | done 2026-12-15: `repeatUntil.tasksChecked` ends the repeat when every box in the matched task lists is checked, after a griddle-1 apply that finished all nine tasks stalled on the reply pattern | M |
 | C9 | What `openspec-explore` does with nobody to talk to is unobserved | the skill is a conversation partner by design | an `openspec-chain` probe on T1, from explore to an archived change | M |
 
 ### D. Interlock

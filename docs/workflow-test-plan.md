@@ -311,7 +311,7 @@ Recipe: `setup.sh` needs `openspec` 2.3.0 on PATH (`pins.openspec`, the version 
 Three `-p` sessions follow:
 1. `/openspec-explore {brief}`, a new session.
 2. `/openspec-propose …`, resuming the explore session (`resume: "last"`), because explore writes no file and keeps its findings in the conversation.
-3. `/openspec-apply-change {change}`, a new session, repeated until the result matches `\b(\d+)/\1 tasks complete|Implementation Complete` (max 3; the continue prompt takes the recommended answer and continues). `{change}` is the one new `openspec/changes/*`.
+3. `/openspec-apply-change {change}`, a new session, repeated until every task in `openspec/changes/**/tasks.md` is checked (`repeatUntil.tasksChecked`, max 3; the continue prompt takes the recommended answer and continues). `{change}` is the one new `openspec/changes/*`.
 
 The run ends at the implementation. The arm does not archive: by the owner's decision of 2026-12-14 its workflow is complete when every task in `tasks.md` is checked.
 

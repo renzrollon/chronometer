@@ -542,8 +542,8 @@ test('every repeatUntil carries a predicate, a max and a continuePrompt', () => 
       if (!step.repeatUntil) continue
       seen += 1
       const where = `${name} step ${i + 1}`
-      const { glob, resultPattern, max, continuePrompt } = step.repeatUntil
-      assert.equal([glob, resultPattern].filter(v => typeof v === 'string' && v.length > 0).length, 1, `${where}: exactly one predicate`)
+      const { glob, resultPattern, tasksChecked, max, continuePrompt } = step.repeatUntil
+      assert.equal([glob, resultPattern, tasksChecked].filter(v => typeof v === 'string' && v.length > 0).length, 1, `${where}: exactly one predicate`)
       assert.ok(Number.isInteger(max) && max > 0, `${where}: max`)
       assert.ok(typeof continuePrompt === 'string' && continuePrompt.length > 0, `${where}: continuePrompt`)
     }
@@ -1015,18 +1015,20 @@ test('the openspec arm runs three claude steps, explore then propose in one sess
   assert.deepEqual(readArm('openspec').discover, { change: { glob: 'openspec/changes/*', lastSegment: true } })
 })
 
-test('the apply predicate matches a complete count and the completion heading, and no partial count', async () => {
+test('the apply predicate reads the task lists, not the reply', async () => {
   const { evaluatePredicate } = await load('../lib/gate.mjs')
   const { repeatUntil } = readArm('openspec').steps[2]
   assert.equal(repeatUntil.max, 3)
-  const met = text => evaluatePredicate(repeatUntil, { resultText: text })
-  assert.equal(met('7/7 tasks complete'), true)
-  assert.equal(met('**Progress:** 12/12 tasks complete'), true)
-  assert.equal(met('## Implementation Complete'), true)
-  assert.equal(met('7/17 tasks complete'), false)
-  assert.equal(met('4/7 tasks complete'), false)
-  assert.equal(met('17/7 tasks complete'), false)
-  assert.equal(met(''), false)
+  assert.equal(repeatUntil.tasksChecked, readArm('openspec').taskList, 'the same files workflow-complete reads')
+  assert.equal(repeatUntil.resultPattern, undefined)
+  const met = (taskLists, resultText = '') => evaluatePredicate(repeatUntil, { resultText, taskLists })
+  assert.equal(met([{ path: 'a', checked: 7, total: 7 }]), true)
+  assert.equal(met([{ path: 'a', checked: 9, total: 9 }], 'Every task was already checked (9 of 9).'), true)
+  assert.equal(met([{ path: 'a', checked: 5, total: 7 }], '## Implementation Complete\n\n7/7 tasks complete'), false)
+  assert.equal(met([{ path: 'a', checked: 7, total: 7 }, { path: 'b', checked: 0, total: 2 }]), false)
+  assert.equal(met([{ path: 'a', checked: 0, total: 0 }]), false, 'a file with no task')
+  assert.equal(met([{ path: 'a', error: 'EISDIR' }]), false, 'an unreadable file')
+  assert.equal(met([]), false, 'no file')
 })
 
 test('no shipped arm names a template token in a continue prompt, because the driver sends it as written', async () => {
@@ -1100,7 +1102,7 @@ test('openspec NOTES.md names the five departures from the published flow', () =
   assert.match(notes, /no archive step/i, 'the missing archive step')
   assert.match(notes, /plan-mode.*interlock|interlock.*plan-mode/is, 'and why')
   assert.match(notes, /repeat/i, 'the apply repeat')
-  assert.ok(notes.includes('\\b(\\d+)/\\1 tasks complete|Implementation Complete'), 'and its predicate')
+  assert.ok(notes.includes('`tasksChecked`') && notes.includes('openspec/changes/**/tasks.md'), 'and its predicate')
   assert.match(notes, /XDG_CONFIG_HOME/, "the install's own configuration folders")
   assert.match(notes, /XDG_DATA_HOME/)
   assert.match(notes, /pre-answered gates/i, 'each pre-answered gate')

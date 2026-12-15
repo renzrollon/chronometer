@@ -181,18 +181,18 @@ The `openspec` arm SHALL plan and then implement, as the `plan-mode` arm does, i
 - **THEN** the run is not a `harness_failure` on account of a skill outside the arm, the skill named `openspec` included
 
 ### Requirement: OpenSpec apply repeats until its tasks are complete
-The `openspec` arm's apply step SHALL repeat, at most three times, until its reply reports every task complete: a count of the form `N/N tasks complete`, or the heading `Implementation Complete`. Each repeat SHALL resume the apply session with a prompt that says no human is available and tells it to take its own recommended answer and continue until every task is checked. That prompt SHALL hold no template token, because the driver sends a continue prompt as written; the resumed session already knows the change.
+The `openspec` arm's apply step SHALL repeat, at most three times, until every task is checked: its `repeatUntil` is `tasksChecked` on `openspec/changes/**/tasks.md`, the arm's task list. The wording of the reply SHALL NOT decide it. Each repeat SHALL resume the apply session with a prompt that says no human is available and tells it to take its own recommended answer and continue until every task is checked. That prompt SHALL hold no template token, because the driver sends a continue prompt as written; the resumed session already knows the change.
 
 #### Scenario: A paused apply is resumed
-- **WHEN** the apply step's reply reads `4/7 tasks complete` and ends with a question, after the step changed files
+- **WHEN** the apply step leaves 4 of 7 tasks checked and ends with a question, after the step changed files
 - **THEN** the driver resumes the same session with the arm's continue prompt exactly as `arm.json` holds it, with no brace token in it, and the row counts one repeat
 
 #### Scenario: A finished apply moves on
-- **WHEN** the apply step's reply reads `7/7 tasks complete`
+- **WHEN** the apply step leaves all 7 tasks checked, whatever its reply says (`7/7 tasks complete`, or `9 of 9`)
 - **THEN** the driver does not repeat the step, and the run's steps are over
 
-#### Scenario: A partial count is not complete
-- **WHEN** the apply step's reply reads `7/17 tasks complete`
+#### Scenario: A claimed completion over an open box is not complete
+- **WHEN** the apply step's reply reads `## Implementation Complete` while 5 of 7 tasks are checked
 - **THEN** the predicate is not met
 
 #### Scenario: An apply that never finishes stalls the run

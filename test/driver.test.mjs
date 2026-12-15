@@ -463,6 +463,25 @@ test('a step permissionMode other than plan fails arm validation, naming the arm
   assert.ok(!plan.some(e => /permissionMode/.test(e)), 'plan is the one accepted override')
 })
 
+test('repeatUntil takes exactly one of glob, resultPattern and tasksChecked', async () => {
+  const { validateArm } = await load('../lib/catalog.mjs')
+  const arm = repeatUntil => ({
+    name: 'demo',
+    source: null,
+    discover: {},
+    evidence: [],
+    steps: [{ kind: 'claude', prompt: 'first {brief}', resume: 'none', repeatUntil: { max: 3, continuePrompt: 'go', ...repeatUntil } }]
+  })
+  const repeatErrors = errors => errors.filter(e => /repeatUntil/.test(e))
+  assert.deepEqual(repeatErrors(validateArm(arm({ tasksChecked: 'openspec/changes/**/tasks.md' }), { name: 'demo' })), [])
+  const two = repeatErrors(validateArm(arm({ tasksChecked: 'a/tasks.md', resultPattern: 'done' }), { name: 'demo' }))
+  assert.ok(two.some(e => /exactly one non-empty glob, resultPattern or tasksChecked/.test(e)), JSON.stringify(two))
+  const none = repeatErrors(validateArm(arm({}), { name: 'demo' }))
+  assert.ok(none.some(e => /exactly one/.test(e)), JSON.stringify(none))
+  const unknown = validateArm(arm({ tasksChecked: 'openspec/changes/{nope}/tasks.md' }), { name: 'demo' })
+  assert.ok(unknown.some(e => /nope/.test(e)), `a tasksChecked token is checked as other templates are: ${JSON.stringify(unknown)}`)
+})
+
 // --- pins -------------------------------------------------------------------
 
 test('a model mismatch from system/init is a pin harness failure with both values', async () => {
