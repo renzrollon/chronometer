@@ -206,7 +206,7 @@ The ceiling only decides how many runs start, so you may raise it to finish a pa
 
 - **Regrade**: `node bin/grade.mjs phase <phase id>`. Every stored run is rebuilt from its snapshot and `run.bundle`, and every grader reruns. No `claude` process is spawned. A rebuilt `baseline` whose SHA differs from `meta.json` is refused, never graded against the wrong base. Off the runner, the graders that execute run code record `unobserved` with reason `executes run code: not a disposable runner`, and the diff-only graders still grade.
 - **Judge**: `node bin/judge.mjs <phase id>`.
-  - It runs a blind, both-order pairwise judgment per dimension, plus a 0–10 score and a merge verdict per scored run.
+  - For each task it takes each arm's latest scored run and scores them together, blind, in two presentation orders (one call each, every dimension and a merge verdict at once, the diffs as files the judge reads). The scores become pairwise wins and each run's 0–10 scores; earlier repetitions are set aside as `superseded`.
   - The diffs are stripped and scrubbed first.
   - The default judge model is `claude-fable-5-1`. A run whose `modelUsage` includes the judge model is left out as `judge-overlap`.
   - Judge cost comes from the judge's own result envelope and is kept apart from arm cost.

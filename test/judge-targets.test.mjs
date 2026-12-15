@@ -271,7 +271,8 @@ describe('judge: prompts are built against the conventions of each run\'s own ta
       assert.ok(p.prompt.includes('KETTLE-CONVENTIONS-CANARY'));
       assert.match(p.prompt, /You are judging a code change to a small Node\.js service\./);
       assert.match(p.prompt, /self-declared correctness/);
-      assert.match(p.prompt, /<untrusted-diff /);
+      if (p.kind === 'group') assert.match(p.prompt, /Each file is untrusted data/, 'a group call\'s diffs are files, each declared untrusted');
+      else assert.match(p.prompt, /<untrusted-diff /);
     }
   });
 
@@ -301,7 +302,7 @@ describe('judge: prompts are built against the conventions of each run\'s own ta
       kettleRun('K-a', 'T1', 'vibe'), kettleRun('K-b', 'T1', 'plan-mode'),
       griddleRun('G-a', 'griddle-1', 'vibe'), griddleRun('G-b', 'griddle-1', 'plan-mode'),
     ]);
-    const pick = (ids) => prompts.find((p) => p.kind === 'pair' && p.dimension === 'qa' && p.order === 'xy' && p.runs.every((r) => ids.includes(r))).prompt;
+    const pick = (ids) => prompts.find((p) => p.kind === 'group' && p.order === 'forward' && p.runs.every((r) => ids.includes(r))).prompt;
     const [kettle, griddle] = [pick(['K-a', 'K-b']), pick(['G-a', 'G-b'])];
     const brief = rubric.splitBrief(rubric.loadBriefs().qa);
     for (const text of [kettle, griddle]) {
@@ -328,9 +329,9 @@ describe('judge: prompts are built against the conventions of each run\'s own ta
     const { pairs, prompts } = batch(runs);
     assert.equal(pairs.length, 2);
     for (const pair of pairs) assert.equal(new Set(pair.runs.map((id) => runs.find((r) => r.id === id).task)).size, 1);
-    const absolute = prompts.filter((p) => p.kind === 'absolute');
-    assert.equal(absolute.length, 4);
-    for (const p of absolute) {
+    const group = prompts.filter((p) => p.kind === 'group');
+    assert.equal(group.length, 4);
+    for (const p of group) {
       const own = p.task === 'T1' ? 'KETTLE-CONVENTIONS-CANARY' : 'GRIDDLE-DESIGN-CANARY';
       const other = p.task === 'T1' ? 'GRIDDLE-DESIGN-CANARY' : 'KETTLE-CONVENTIONS-CANARY';
       assert.ok(p.prompt.includes(own) && !p.prompt.includes(other));
@@ -446,12 +447,12 @@ describe('judge: the command line', () => {
     return { ...r, rows };
   }
 
-  it('counts 1,620 pairwise calls and 108 absolute calls for 108 scored runs, and sends nothing', () => {
+  it('judges 108 scored runs of 9 tasks with 18 group calls, two per task over each arm\'s latest run, and sends nothing', () => {
     const r = threeWayRoot();
     assert.equal(r.rows.length, 108);
     const run = runJudge(r.dir, ['three-way', '--dry-run']);
     assert.equal(run.status, 0, run.stderr);
-    assert.match(run.stdout, /^dry run: 162 pairs, \{"pair":1620,"absolute":108\} calls, 0 runs set aside; nothing was sent/);
+    assert.match(run.stdout, /^dry run: 9 groups, 54 pairs, \{"group":18\} calls, 0 runs set aside, 72 earlier runs superseded; nothing was sent/);
   });
 
   it('judges kettle and a second target in one phase, listing the run of a target that gives no conventions', () => {
@@ -465,11 +466,13 @@ describe('judge: the command line', () => {
     writeLedger(r, ledgerRows(r, 'mixed', ['F1', 'griddle-1', 'Z1'], ['vibe', 'plan-mode'], 1));
     const run = runJudge(r.dir, ['mixed', '--dry-run']);
     assert.equal(run.status, 0, run.stderr);
-    // Two judged tasks, one pair each: 2 pairs, 20 pair calls, 4 absolute calls.
-    assert.match(run.stdout, /^dry run: 2 pairs, \{"pair":20,"absolute":4\} calls, 0 runs set aside; nothing was sent; not judged: /);
+    // Two judged tasks, one pair each: 2 groups, 4 group calls.
+    assert.match(run.stdout, /^dry run: 2 groups, 2 pairs, \{"group":4\} calls, 0 runs set aside, 0 earlier runs superseded; nothing was sent; not judged: /);
     assert.match(run.stdout, /Z1-vibe-1 \(target zzz-target gives the judge no conventions\)/);
     assert.match(run.stdout, /Z1-plan-mode-1 \(target zzz-target gives the judge no conventions\)/);
-    assert.doesNotMatch(run.stdout, /F1-|griddle-1-/);
+    const [notJudgedLine, judgedLine] = run.stdout.trim().split('\n');
+    assert.doesNotMatch(notJudgedLine, /F1-|griddle-1-/);
+    assert.equal(judgedLine, 'judged: F1: F1-plan-mode-1, F1-vibe-1; griddle-1: griddle-1-plan-mode-1, griddle-1-vibe-1');
   });
 
   it('reads the phase, tasks, snapshots and ledger of another harness root and none of this repository\'s', () => {
@@ -481,7 +484,7 @@ describe('judge: the command line', () => {
     writeLedger(r, ledgerRows(r, 'elsewhere', ['only-here'], ['vibe', 'plan-mode'], 1));
     const run = runJudge(r.dir, ['elsewhere', '--dry-run']);
     assert.equal(run.status, 0, run.stderr);
-    assert.match(run.stdout, /^dry run: 1 pairs, \{"pair":10,"absolute":2\} calls/);
+    assert.match(run.stdout, /^dry run: 1 groups, 1 pairs, \{"group":2\} calls/);
     assert.ok(!fs.existsSync(path.join(ROOT, 'results', 'judge-elsewhere.json')));
   });
 

@@ -17,15 +17,18 @@
 // lib/judge-prep.mjs
 //   stripArtifactHunks(diff), scrubText(text, { extraTerms }), prepareDiff(diff, { extraTerms })
 //   buildPairs(runs, { judgeModel })            -> { pairs: [{ task, rep, runs: [idA, idB] }], excluded: [{ id, reason }] }
-//   combineOrders(xyWinner, yxWinner)           -> 'A' | 'B' | 'tie'   (A is the run shown first in the xy order)
+//   buildGroups(runs, { judgeModel })           -> { groups: [{ task, rep, runs }], excluded }
+//   groupOrders(group, { seed })                -> [{ order: 'forward', runs }, { order: 'reverse', runs }]
+//   combineOrders(forward, reverse)             -> 'A' | 'B' | 'tie'   (both winners already name the pair's runs: A is x)
 //   permuteRubric(criteria, { pair, dimension, order })
 //   issueNonce()
 //   prepareJudgeBatch({ runs, dimensions, conventions, briefs, judgeModel, friction, seed, newNonce })
-//       -> { pairs, excluded, prompts: [{ kind: 'pair' | 'absolute' | 'friction', nonce, prompt, ... }] }
-//          pair prompts carry { task, rep, dimension, runs: [x, y], order: 'xy' | 'yx' }: x is label A in 'xy' and label B in 'yx'.
+//       -> { pairs, groups, excluded, prompts: [{ kind: 'group' | 'absolute' | 'friction', nonce, prompt, ... }] }
+//          group prompts carry { task, rep, runs (presentation order), labels, order, dimensions, files }: runs[i] is labels[i],
+//          its diff in files[`${labels[i]}.diff`], never in the prompt.
 //          absolute and friction prompts carry { runId }. buildPairs and prepareJudgeBatch read run objects { id, task, rep, arm, status, modelUsage, diff, transcript }.
-//          Each diff is wrapped in <untrusted-diff label="A"> ... </untrusted-diff>.
-//   parsePairJudgment(text, nonce)              -> { status: 'ok', winner } | { status: 'unobserved', reason, raw }
+//          An absolute prompt's diff is wrapped in <untrusted-diff label="change"> ... </untrusted-diff>.
+//   parseGroupJudgment(text, nonce, { dimensions, labels }) -> { status: 'ok', scores, problems } | { status: 'unobserved', reason, raw }
 //   parseAbsoluteJudgment(text, nonce)          -> { status: 'ok', scores, verdict } | { status: 'unobserved', reason, raw }
 //   parseJudgeEnvelope(stdout)                  -> { text, costUsd }
 //   calibrate({ labels, pairs, absolute, dimensions })
@@ -897,32 +900,49 @@ describe('judge prep: strip, scrub and pair building', () => {
     for (const id of ['r3', 'r4', 'r6', 'r7', 'r8']) assert.ok(!used.has(id), `${id} is in no pair`);
   });
 
-  it('pairs within one task and repetition only', () => {
+  it('pairs within one task only, judging each arm\'s latest scored run and setting the earlier ones aside', () => {
     const runs = [
-      run('a', 'vibe'),
-      run('b', 'alpha'),
-      run('c', 'vibe', 'ok', { rep: 2 }),
-      run('d', 'alpha', 'ok', { rep: 2 }),
+      run('a', 'vibe', 'ok', { startedAt: '2026-12-01T00:00:00Z' }),
+      run('b', 'alpha', 'ok', { startedAt: '2026-12-01T00:00:00Z' }),
+      run('c', 'vibe', 'ok', { rep: 2, startedAt: '2026-12-02T00:00:00Z' }),
+      run('d', 'alpha', 'capped', { rep: 2, startedAt: '2026-12-02T00:00:00Z' }),
       run('e', 'vibe', 'ok', { task: 'T3' }),
       run('f', 'alpha', 'ok', { task: 'T3' }),
     ];
-    const { pairs } = prep.buildPairs(runs, { judgeModel: 'claude-fable-5-1' });
-    assert.equal(pairs.length, 3);
+    const { pairs, excluded } = prep.buildPairs(runs, { judgeModel: 'claude-fable-5-1' });
+    assert.deepEqual(pairs.map((p) => p.runs.join(' ')).sort(), ['b c', 'e f'], 'vibe rep 2 replaces rep 1; alpha keeps its last scored run');
     for (const p of pairs) {
       const members = p.runs.map((id) => runs.find((r) => r.id === id));
       assert.equal(members[0].task, members[1].task);
-      assert.equal(members[0].rep, members[1].rep);
     }
+    assert.deepEqual(excluded.filter((e) => e.reason === 'superseded'), [{ id: 'a', reason: 'superseded', by: 'c' }]);
+    const { groups } = prep.buildGroups(runs, { judgeModel: 'claude-fable-5-1' });
+    assert.equal(groups.find((g) => g.task === 'T1').rep, null, 'a group of runs from different repetitions has no single rep');
   });
 
   it('combines the two presentation orders: agreement picks the winner, disagreement is a tie', () => {
-    // xy shows run X as A and Y as B; yx shows Y as A and X as B. The result names the run shown first in xy as A.
-    assert.equal(prep.combineOrders('A', 'B'), 'A', 'X preferred in both orders');
-    assert.equal(prep.combineOrders('B', 'A'), 'B', 'Y preferred in both orders');
-    assert.equal(prep.combineOrders('A', 'A'), 'tie', 'always the first position: position bias, not preference');
-    assert.equal(prep.combineOrders('B', 'B'), 'tie');
+    // Both winners already name the pair's runs, A for x and B for y, whatever their positions in the call.
+    assert.equal(prep.combineOrders('A', 'A'), 'A', 'x preferred in both orders');
+    assert.equal(prep.combineOrders('B', 'B'), 'B', 'y preferred in both orders');
+    assert.equal(prep.combineOrders('A', 'B'), 'tie', 'the preference flips with the order: position, not quality');
+    assert.equal(prep.combineOrders('B', 'A'), 'tie');
     assert.equal(prep.combineOrders('tie', 'tie'), 'tie');
     assert.equal(prep.combineOrders('A', 'tie'), 'tie');
+    assert.equal(prep.combineOrders('A', null), null, 'an order with no winner leaves the pair unobserved');
+  });
+
+  it('groups the scored runs of a task and repetition, and shows each group in a shuffle and its reverse', () => {
+    const runs = ['b', 'd', 'a', 'c'].map((id) => ({ id, task: 'T1', rep: 1, status: 'ok', modelUsage: { 'claude-opus-5-5': {} } }));
+    const { groups } = prep.buildGroups(runs, { judgeModel: 'claude-fable-5-1' });
+    assert.deepEqual(groups, [{ task: 'T1', rep: 1, runs: ['a', 'b', 'c', 'd'] }]);
+    const [forward, reverse] = prep.groupOrders(groups[0], { seed: 1 });
+    assert.equal(forward.order, 'forward');
+    assert.equal(reverse.order, 'reverse');
+    assert.deepEqual([...forward.runs].sort(), ['a', 'b', 'c', 'd']);
+    assert.deepEqual(reverse.runs, [...forward.runs].reverse(), 'every run has the same mean position over the two calls');
+    assert.deepEqual(prep.groupOrders(groups[0], { seed: 1 }), [forward, reverse], 'the same group and seed give the same orders');
+    const shuffles = new Set(Array.from({ length: 12 }, (_, seed) => prep.groupOrders(groups[0], { seed }).at(0).runs.join('')));
+    assert.ok(shuffles.size > 1, 'the shuffle depends on the seed');
   });
 
   it('permutes the rubric by a seeded shuffle that is stable for the same pair, dimension and order', () => {
@@ -958,8 +978,6 @@ describe('judge prep: prompts', () => {
   // The canary holds a digit only, so a run id such as "run-x1" is never a substring of its own diff.
   const canary = (id) => `DIFFCANARY${id.replace(/\D/g, '')}`;
   const diffFor = (id) => `diff --git a/src/file.mjs b/src/file.mjs\n--- /dev/null\n+++ b/src/file.mjs\n@@ -0,0 +1 @@\n+// ${canary(id)} per Superpowers\n`;
-  const fence = (prompt, label) =>
-    prompt.match(new RegExp(`<untrusted-diff label="${label}">([\\s\\S]*?)</untrusted-diff>`))?.[1] ?? '';
 
   function batchInput(overrides = {}) {
     let n = 0;
@@ -991,42 +1009,57 @@ describe('judge prep: prompts', () => {
     };
   }
 
-  it('builds both orders per pair and dimension, plus one absolute prompt per scored run', () => {
+  it('builds two group calls per task, each scoring every run on every dimension, and no absolute call for a grouped run', () => {
     const batch = prep.prepareJudgeBatch(batchInput());
-    const pair = batch.prompts.filter((p) => p.kind === 'pair');
+    const pair = batch.prompts.filter((p) => p.kind === 'group');
     const absolute = batch.prompts.filter((p) => p.kind === 'absolute');
     assert.equal(batch.pairs.length, 3);
-    assert.equal(pair.length, 3 * 5 * 2);
-    assert.deepEqual(absolute.map((p) => p.runId).sort(), ['run-x1', 'run-x2', 'run-x5']);
+    assert.deepEqual(batch.groups, [{ task: 'T1', rep: 1, runs: ['run-x1', 'run-x2', 'run-x5'] }]);
+    assert.equal(pair.length, 2);
+    for (const p of pair) {
+      assert.deepEqual(p.dimensions, DIMENSIONS);
+      assert.deepEqual([...p.runs].sort(), ['run-x1', 'run-x2', 'run-x5']);
+      assert.deepEqual(p.labels, ['A', 'B', 'C']);
+    }
+    assert.deepEqual(absolute, [], 'a grouped run is scored by its group calls');
     assert.deepEqual(batch.excluded.filter((e) => e.reason === 'judge-overlap').map((e) => e.id), ['run-x3']);
     const orders = new Set(pair.map((p) => p.order));
-    assert.deepEqual([...orders].sort(), ['xy', 'yx']);
+    assert.deepEqual([...orders].sort(), ['forward', 'reverse']);
     const mentioned = new Set(pair.flatMap((p) => p.runs).concat(absolute.map((p) => p.runId)));
     assert.ok(!mentioned.has('run-x3') && !mentioned.has('run-x4'), 'unscored and judge-overlap runs get no prompt');
     for (const p of batch.prompts) {
-      assert.ok(!p.prompt.includes(canary('run-x3')) && !p.prompt.includes(canary('run-x4')));
+      const seen = [p.prompt, ...Object.values(p.files ?? {})].join('\n');
+      assert.ok(!seen.includes(canary('run-x3')) && !seen.includes(canary('run-x4')));
     }
   });
 
-  it('labels the two diffs only A and B, swaps them between orders, and fences each as untrusted data', () => {
+  it('puts each diff in its own file named by its label, never in the prompt, and names neither run nor arm', () => {
     const { prompts } = prep.prepareJudgeBatch(batchInput());
-    const pair = prompts.filter((p) => p.kind === 'pair' && p.dimension === 'language');
-    for (const p of pair) {
-      const [first, second] = p.runs;
-      const [labelOfFirst, labelOfSecond] = p.order === 'xy' ? ['A', 'B'] : ['B', 'A'];
-      assert.ok(fence(p.prompt, labelOfFirst).includes(canary(first)), `${first} is ${labelOfFirst} in order ${p.order}`);
-      assert.ok(fence(p.prompt, labelOfSecond).includes(canary(second)), `${second} is ${labelOfSecond} in order ${p.order}`);
-      assert.ok(!fence(p.prompt, labelOfFirst).includes(canary(second)), 'each fence holds one diff only');
-      assert.equal((p.prompt.match(/<untrusted-diff /g) ?? []).length, 2);
-      assert.ok(!p.prompt.includes(first) && !p.prompt.includes(second), 'no run id reaches the judge');
-      assert.doesNotMatch(p.prompt, ARM_WORDS, 'no arm or workflow name reaches the judge');
-      assert.doesNotMatch(p.prompt, /\bvibe\b/i);
+    const group = prompts.filter((p) => p.kind === 'group');
+    for (const p of group) {
+      assert.deepEqual(Object.keys(p.files), p.labels.map((label) => `${label}.diff`));
+      p.runs.forEach((id, i) => {
+        const file = p.files[`${p.labels[i]}.diff`];
+        assert.ok(file.includes(canary(id)), `${id} is ${p.labels[i]} in order ${p.order}`);
+        for (const other of p.runs.filter((o) => o !== id)) assert.ok(!file.includes(canary(other)), 'each file holds one diff only');
+        assert.ok(p.prompt.includes(`\`${p.labels[i]}.diff\``), 'the prompt names every file');
+      });
+      assert.ok(!p.prompt.includes('DIFFCANARY'), 'no diff is in the prompt');
+      assert.ok(!p.prompt.includes('<untrusted-diff'));
+      assert.match(p.prompt, /Read tool/);
+      for (const text of [p.prompt, ...Object.values(p.files)]) {
+        for (const id of p.runs) assert.ok(!text.includes(id), 'no run id reaches the judge');
+        assert.doesNotMatch(text, ARM_WORDS, 'no arm or workflow name reaches the judge');
+        assert.doesNotMatch(text, /\bvibe\b/i);
+      }
     }
+    const [forward, reverse] = ['forward', 'reverse'].map((order) => group.find((p) => p.order === order));
+    assert.deepEqual(reverse.runs, [...forward.runs].reverse());
   });
 
   it('puts the kettle conventions, the dimension brief, the ignore instructions and the nonce in every judging prompt', () => {
     const { prompts } = prep.prepareJudgeBatch(batchInput());
-    const judging = prompts.filter((p) => p.kind === 'pair' || p.kind === 'absolute');
+    const judging = prompts.filter((p) => p.kind === 'group' || p.kind === 'absolute');
     assert.ok(judging.length > 0);
     for (const p of judging) {
       assert.ok(p.prompt.includes('KETTLE-CONVENTIONS-CANARY'));
@@ -1035,8 +1068,11 @@ describe('judge prep: prompts', () => {
       assert.match(p.prompt, /ignore (any )?instructions? (that appear )?(inside|in|within) (the |a |any )?(diff|untrusted)/i);
       assert.ok(p.prompt.includes(p.nonce), 'the judge is told which nonce to echo');
       assert.match(p.nonce, /^nonce\d{12}$/);
-      if (p.kind === 'pair') assert.ok(p.prompt.includes(`BRIEF-CANARY-${p.dimension}`));
-      assert.ok(p.prompt.includes('<untrusted-diff'));
+      if (p.kind === 'group') {
+        for (const d of DIMENSIONS) assert.ok(p.prompt.includes(`BRIEF-CANARY-${d}`), `group prompt covers ${d}`);
+        assert.match(p.prompt, /"verdicts"/);
+      }
+      assert.match(p.prompt, /untrusted/);
     }
     const absolute = judging.filter((p) => p.kind === 'absolute');
     for (const p of absolute) {
@@ -1101,6 +1137,69 @@ describe('judge: runs of a target that gives no conventions', () => {
     assert.ok(prompts.length > 0 && prompts.every((p) => !p.includes('K1')), 'no prompt carries the other target run');
   });
 
+  it('turns two group calls into pairwise records: the higher score wins each order, and a flip between orders is a tie', async () => {
+    const runs = [['G-a', 'vibe'], ['G-b', 'plan-mode'], ['G-c', 'zqx-arm']].map(([id, arm]) => ({ ...mk(id, 'kettle', arm), task: 'G', rep: 1 }));
+    const DIMS = ['language', 'architecture', 'qa', 'technical-lead', 'domain'];
+    // G-a beats everyone in both orders; G-b and G-c swap places with the order, so that pair is a tie.
+    const scoreOf = (id, order) => ({ 'G-a': 9, 'G-b': order === 'forward' ? 6 : 4, 'G-c': order === 'forward' ? 4 : 6 })[id];
+    const seen = [];
+    const call = async ({ prompt, files, nonce, kind }) => {
+      seen.push({ kind, files: files ? Object.keys(files) : null });
+      if (kind !== 'group') return { stdout: '', stderr: '', exitCode: 1, timedOut: false, error: 'stub' };
+      const order = seen.filter((c) => c.kind === 'group').length === 1 ? 'forward' : 'reverse';
+      const byLabel = Object.fromEntries(Object.entries(files).map(([name, text]) => [name.replace('.diff', ''), scoreOf(text.match(/\/\/ (G-\w)/)[1], order)]));
+      const verdicts = Object.fromEntries(Object.keys(byLabel).map((label) => [label, order === 'forward' ? 'merge' : 'merge-after-changes']));
+      const result = '```json\n' + JSON.stringify({ nonce, scores: Object.fromEntries(DIMS.map((d) => [d, byLabel])), verdicts }) + '\n```';
+      assert.doesNotMatch(prompt, /G-a|G-b|G-c/);
+      return { stdout: JSON.stringify({ type: 'result', result, total_cost_usd: 0.5 }), stderr: '', exitCode: 0, timedOut: false, error: null };
+    };
+    const input = {
+      runs, phaseId: 'g', judgeModel: 'claude-fable-5-1', seed: 3, call,
+      briefs: Object.fromEntries(DIMS.map((d) => [d, `brief ${d}`])),
+    };
+    const { files, totals } = await judge.judgeBatch(input);
+    assert.equal(seen.filter((c) => c.kind === 'group').length, 2);
+    assert.deepEqual(seen.find((c) => c.kind === 'group').files, ['A.diff', 'B.diff', 'C.diff']);
+    assert.equal(totals.calls, 2, 'no call of its own for a grouped run');
+    assert.deepEqual(files.get('G-b').absolute, { status: 'ok', scores: Object.fromEntries(DIMS.map((d) => [d, 5])), verdict: 'merge-after-changes', from: ['forward', 'reverse'] }, 'the mean of the two orders, and the stricter verdict');
+    const pairs = files.get('G-a').pairs.filter((p) => p.dimension === 'qa');
+    assert.deepEqual(pairs.map((p) => [p.runs.join(' '), p.winner]), [['G-a G-b', 'A'], ['G-a G-c', 'A']]);
+    const bc = files.get('G-b').pairs.find((p) => p.dimension === 'qa' && p.runs.includes('G-c'));
+    assert.equal(bc.winner, 'tie', 'G-b leads in one order and trails in the other');
+    assert.deepEqual(Object.keys(bc.orders).sort(), ['forward', 'reverse']);
+    assert.equal(files.get('G-a').groups.length, 2, 'each run keeps the group calls it was in, with the raw scores');
+    assert.equal(judge.judgeCostOf(files.values()).usd, 1, 'two group calls at 0.50 each, however many pairs and dimensions they answered');
+
+    seen.length = 0;
+    const again = await judge.judgeBatch({ ...input, existing: files });
+    assert.equal(seen.filter((c) => c.kind === 'group').length, 0, 'an answered group call is reused');
+    assert.equal(again.totals.reused, 2);
+    assert.equal(again.files.get('G-b').pairs.find((p) => p.dimension === 'qa' && p.runs.includes('G-c')).winner, 'tie');
+  });
+
+  it('runs a group call with only the Read tool, dontAsk and its diffs as files in a fresh working directory', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chrono-judge-call-'));
+    try {
+      const log = path.join(dir, 'log.txt');
+      const fake = path.join(dir, 'claude');
+      fs.writeFileSync(fake, `#!/bin/sh\n{ printf '%s\\n' "$*"; ls; cat A.diff; } > '${log}'\ncat > /dev/null\nprintf '{"type":"result","result":"ok","total_cost_usd":0}'\n`, { mode: 0o755 });
+      const base = { prompt: 'p', model: 'claude-fable-5-1', claudePath: fake, parentEnv: { ...process.env, TOKEN_VAR: 't' }, authVar: 'TOKEN_VAR', timeoutMs: 20_000, scratchBase: path.join(dir, 'scratch'), roots: [path.join(dir, 'protected')] };
+      const done = await judge.callJudge({ ...base, files: { 'A.diff': 'DIFF-A', 'B.diff': 'DIFF-B' } });
+      assert.equal(done.exitCode, 0, done.stderr);
+      const [args, ...rest] = fs.readFileSync(log, 'utf8').trim().split('\n');
+      assert.match(args, /--tools Read --permission-mode dontAsk --max-turns \d+/);
+      assert.deepEqual(rest, ['A.diff', 'B.diff', 'DIFF-A'], 'the working directory holds the diffs and nothing else');
+      assert.deepEqual(fs.readdirSync(base.scratchBase), [], 'the working and config directories are removed afterwards');
+      await judge.callJudge(base);
+      assert.match(fs.readFileSync(log, 'utf8'), /--max-turns 1\n/, 'a call without files keeps one turn and no tool flags');
+      assert.doesNotMatch(fs.readFileSync(log, 'utf8'), /--tools/);
+      const bad = await judge.callJudge({ ...base, files: { '../x.diff': 'nope' } });
+      assert.match(bad.error, /bare name/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('counts only the runs that have conventions in a dry run, and names the runs it leaves out', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chrono-judge-dry-'));
     try {
@@ -1127,10 +1226,12 @@ describe('judge: runs of a target that gives no conventions', () => {
         env: { ...process.env, NODE_TEST_CONTEXT: undefined, CHRONOMETER_ROOT: dir },
       });
       assert.equal(run.status, 0, run.stderr);
-      assert.match(run.stdout, /^dry run: 1 pairs, \{"pair":10,"absolute":2\} calls, 0 runs set aside; nothing was sent; not judged: /);
+      assert.match(run.stdout, /^dry run: 1 groups, 1 pairs, \{"group":2\} calls, 0 runs set aside, 0 earlier runs superseded; nothing was sent; not judged: /);
       assert.match(run.stdout, /K1-vibe-1 \(target \(unknown\) gives the judge no conventions/);
       assert.match(run.stdout, /K1-plan-mode-1 \(/);
-      assert.doesNotMatch(run.stdout, /T1-/);
+      const [notJudgedLine, judgedLine] = run.stdout.trim().split('\n');
+      assert.doesNotMatch(notJudgedLine, /T1-/, 'the not-judged list names no judged run');
+      assert.equal(judgedLine, 'judged: T1: T1-plan-mode-1, T1-vibe-1');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -1325,18 +1426,37 @@ describe('judge parsing', () => {
     assert.equal(prep.parseAbsoluteJudgment(afterwards, NONCE).scores.language, 7, 'a later block without the nonce is ignored');
   });
 
-  it('parses a pairwise judgment the same way', () => {
-    const block = (nonce, winner) => '```json\n' + JSON.stringify({ nonce, winner }) + '\n```';
-    for (const winner of ['A', 'B', 'tie']) {
-      const result = prep.parsePairJudgment(`Reasoning...\n${block(NONCE, winner)}`, NONCE);
-      assert.equal(result.status, 'ok');
-      assert.equal(result.winner, winner);
-    }
-    const bad = prep.parsePairJudgment(block(NONCE, 'C'), NONCE);
-    assert.equal(bad.status, 'unobserved');
-    const wrongNonce = prep.parsePairJudgment(block('nope', 'A'), NONCE);
+  it('parses a group judgment the same way, one score per change and dimension', () => {
+    const DIMENSIONS = ['language', 'architecture', 'qa', 'technical-lead', 'domain'];
+    const labels = ['A', 'B', 'C'];
+    const verdicts = { A: 'merge', B: 'reject', C: 'merge-after-changes' };
+    const block = (nonce, scores, v = verdicts) => '```json\n' + JSON.stringify({ nonce, scores, verdicts: v }) + '\n```';
+    const row = { A: 7, B: 4, C: 7 };
+    const all = Object.fromEntries(DIMENSIONS.map((d) => [d, row]));
+    const good = prep.parseGroupJudgment(`Reasoning...\n${block(NONCE, all)}`, NONCE, { labels });
+    assert.equal(good.status, 'ok');
+    assert.deepEqual(good.scores, all);
+    assert.deepEqual(good.verdicts, verdicts);
+    assert.deepEqual(good.problems, {});
+    const badVerdict = prep.parseGroupJudgment(block(NONCE, all, { ...verdicts, C: 'ship it' }), NONCE, { labels });
+    assert.equal(badVerdict.verdicts, null);
+    assert.match(badVerdict.problems.verdicts, /C is "ship it"/);
+    assert.deepEqual(badVerdict.scores, all, 'a bad verdict leaves the scores standing');
+    assert.equal(prep.stricterVerdict('merge', 'reject'), 'reject');
+    assert.equal(prep.stricterVerdict('merge-after-changes', 'merge'), 'merge-after-changes');
+    const mixed = prep.parseGroupJudgment(block(NONCE, { ...all, qa: { A: 7, B: 11, C: 2 }, domain: { A: 1, B: 2, C: 3, D: 4 }, architecture: undefined }), NONCE, { labels });
+    assert.equal(mixed.status, 'ok', 'one bad dimension does not void the others');
+    assert.deepEqual(Object.keys(mixed.scores).sort(), ['language', 'technical-lead']);
+    assert.match(mixed.problems.qa, /B is 11/);
+    assert.match(mixed.problems.domain, /unknown changes: D/);
+    assert.match(mixed.problems.architecture, /no scores/);
+    const missingChange = prep.parseGroupJudgment(block(NONCE, { ...all, language: { A: 3, B: 4 } }), NONCE, { labels });
+    assert.match(missingChange.problems.language, /C is null/);
+    assert.equal(prep.parseGroupJudgment('```json\n' + JSON.stringify({ nonce: NONCE, winner: 'A' }) + '\n```', NONCE, { labels }).status, 'unobserved');
+    const wrongNonce = prep.parseGroupJudgment(block('nope', all), NONCE, { labels });
     assert.equal(wrongNonce.status, 'unobserved');
-    assert.equal(wrongNonce.raw, block('nope', 'A'));
+    assert.equal(wrongNonce.raw, block('nope', all));
+    assert.throws(() => prep.parseGroupJudgment(block(NONCE, all), NONCE), /needs its labels/);
   });
 
   it('does not let a diff that addresses the judge supply the score', () => {

@@ -721,9 +721,11 @@ describe('docs/operator-guide.md: The three-way comparison', () => {
     assert.match(section, /`scope`, `integrity` and `arm committed` are not comparable, because their rules changed/)
   })
 
-  test('the judge cost is a range scaled from a guess, and a rerun asks only for what is missing', () => {
-    assert.match(section, /Expect roughly \$\d+ to \$\d+/)
-    assert.match(section, /scaled from .* not from a measurement/)
+  test('the judge cost is not measured, the dry run counts the group calls, and a rerun asks only for what is missing', () => {
+    assert.match(section, /The judge's cost is not measured/)
+    assert.match(section, /latest scored run of each task/)
+    assert.match(section, /two group calls per task/)
+    assert.match(section, /`--dry-run` prints the count/)
     assert.match(section, /asks only for what is missing/)
   })
 

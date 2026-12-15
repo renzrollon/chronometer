@@ -1,7 +1,7 @@
 # judged-grading Specification
 
 ## Purpose
-Adds a model judge for the qualities tests cannot see: language, architecture, QA, technical lead and domain fit. The judge sees blind, stripped diffs in both presentation orders. Its own cost is kept apart from the arms', and its agreement with human labels is reported.
+Adds a model judge for the qualities tests cannot see: language, architecture, QA, technical lead and domain fit. The judge sees the blind, stripped diffs of a task's runs together, each arm's latest scored run, in two presentation orders. Its own cost is kept apart from the arms', and its agreement with human labels is reported.
 
 ## Requirements
 
@@ -12,11 +12,11 @@ Before judging, the harness SHALL remove every hunk under the canonical artifact
 - **WHEN** a diff contains the comment `// per superpowers plan step 3`
 - **THEN** the text sent to the judge contains no occurrence of `superpowers`, matched case-insensitively
 
-### Requirement: Pairwise, both orders, per dimension
-For each task and repetition, the judge SHALL compare every pair of scored runs' stripped diffs once per dimension (`language`, `architecture`, `qa`, `technical-lead`, `domain`). Each comparison runs in both presentation orders. A pair whose two orders disagree SHALL be recorded as a tie. Rubric criteria SHALL be presented in a permuted order seeded by pair and dimension.
+### Requirement: Group comparison, two orders, every dimension
+For each task, the judge SHALL take each arm's latest scored run (by `startedAt`, then ledger order) and set the arm's earlier scored runs of that task aside as `superseded`; repetitions are not judged separately. When a task has two or more such runs, the judge SHALL score all of them in one call per presentation order, 0–10 on every dimension (`language`, `architecture`, `qa`, `technical-lead`, `domain`), comparing the runs with each other, with a merge verdict for each run. The two orders SHALL be a shuffle seeded by the group and its reverse, so every run has the same mean position. The diffs SHALL be files in the call's working directory, one per run named by its label (`A.diff`, `B.diff`, ...), not text in the prompt. Within one order the run with the higher score SHALL win each pair, equal scores being a tie; a pair whose two orders disagree SHALL be recorded as a tie. Rubric criteria SHALL be presented in a permuted order seeded by the group's presentation, order and dimension.
 
 #### Scenario: Order disagreement is a tie
-- **WHEN** the judge prefers A in order (X, Y) and also prefers A in order (Y, X)
+- **WHEN** the judge scores X above Y in the forward order and Y above X in the reverse order
 - **THEN** the pair result for that dimension is `tie`
 
 #### Scenario: Unscored runs are not judged
@@ -31,7 +31,7 @@ Each dimension's rubric SHALL combine the matching Interlock review dimension br
 - **THEN** it contains the kettle `CLAUDE.md` conventions section, the instruction to ignore comments and self-declared correctness, and the untrusted-data fence around each diff
 
 ### Requirement: Absolute scores and merge verdict
-For each scored run, the judge SHALL also produce a 0–10 score per dimension and a would-you-merge verdict of `merge`, `merge-after-changes` or `reject`. Each judge call SHALL carry a fresh random nonce. The harness SHALL accept a judgment only from the judge's last JSON block whose `nonce` field equals that nonce, so text echoed from a diff cannot become a score.
+For each judged run, the judge SHALL also produce a 0–10 score per dimension and a would-you-merge verdict of `merge`, `merge-after-changes` or `reject`. A run in a group takes them from its group calls: per dimension, the mean of its scores over the answered orders, and the stricter verdict when the orders disagree. Only a run with no other run in its task gets a call of its own for them. Each judge call SHALL carry a fresh random nonce. The harness SHALL accept a judgment only from the judge's last JSON block whose `nonce` field equals that nonce, so text echoed from a diff cannot become a score.
 
 #### Scenario: Output shape
 - **WHEN** an absolute judgment completes
@@ -42,7 +42,7 @@ For each scored run, the judge SHALL also produce a 0–10 score per dimension a
 - **THEN** the stored scores come from the judge's own block carrying the call's nonce, and a reply with no such block is `unobserved`
 
 ### Requirement: Judge isolation and cost
-The judge SHALL run through `claude -p` with a fresh config directory, no plugins, `--strict-mcp-config`, `--max-turns 1` and the configured judge model. A run whose `modelUsage` includes the judge model SHALL be:
+The judge SHALL run through `claude -p` with a fresh config directory, no plugins, `--strict-mcp-config` and the configured judge model, in a new working directory outside every protected root. An absolute or friction call SHALL have `--max-turns 1`. A group call SHALL have `--tools Read` and `--permission-mode dontAsk`, so its only tool is Read and a read outside its working directory is refused, and a bounded number of turns. A run whose `modelUsage` includes the judge model SHALL be:
 - left out of every pair and absolute judgment;
 - listed in `judge.json` with reason `judge-overlap`;
 - counted in the report.

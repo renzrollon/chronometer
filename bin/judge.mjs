@@ -14,12 +14,19 @@
 // not built or a section the target names is missing or empty in it.
 //
 // For every scored (`ok`) run of the phase it builds blind, stripped prompts with
-// lib/judge-prep.mjs: each pair of runs in one task and repetition, per dimension, in both
-// presentation orders; one absolute judgment per run; with --friction, one transcript read per run.
-// Every call is `claude -p --output-format json --model <judge> --strict-mcp-config --max-turns 1`
-// in an empty working directory, with a fresh config directory, no plugin directory and the clean
-// child environment of lib/env.mjs. The prompt goes in on stdin, because a diff can be longer than
-// one argument may be. A reply counts only through the last JSON block carrying the call's nonce.
+// lib/judge-prep.mjs: for the runs of one task and repetition, one group call per presentation
+// order (a seeded shuffle and its reverse) that scores every run on every dimension at once; one
+// absolute judgment per run; with --friction, one transcript read per run. A group call's scores
+// become the pairwise records: within one order the higher score wins the pair, and a pair whose
+// two orders disagree is a tie.
+// Every call is `claude -p --output-format json --model <judge> --strict-mcp-config` in an empty
+// working directory, with a fresh config directory, no plugin directory and the clean child
+// environment of lib/env.mjs. The prompt goes in on stdin, because a diff can be longer than one
+// argument may be. An absolute or friction call carries its diff or transcript in the prompt and
+// gets `--max-turns 1`. A group call's diffs are files in its working directory instead (`A.diff`,
+// `B.diff`, ...), and it gets `--tools Read --permission-mode dontAsk` and GROUP_MAX_TURNS turns: the
+// Read tool is its only tool, and a read outside its working directory needs a permission that
+// dontAsk refuses. A reply counts only through the last JSON block carrying the call's nonce.
 //
 // Output, next to the run's own files: `runs/<stamp>/<task>/<arm>/<rep>/judge.json`
 //
@@ -27,9 +34,15 @@
 //     excluded: null | { reason },                 judge-overlap, model-usage-unobserved, diff-unobserved
 //     absolute: { status: 'ok', scores, verdict } | { status: 'unobserved', reason, raw } | null,
 //     pairs: [ { dimension, runs: [x, y], winner: 'A' | 'B' | 'tie' | null, status, reason?,
-//                orders: { xy: {status, winner|reason, nonce, costUsd}, yx: {...} } } ],
-//                                                   A is the first-listed run `x`; the same pair is
-//                                                   stored in both runs' files
+//                orders: { forward: {status, winner|reason, nonce, costUsd}, reverse: {...} } } ],
+//                                                   A is the first-listed run `x` in every winner,
+//                                                   whatever its position in the call; the same pair is
+//                                                   stored in both runs' files. One group call answers
+//                                                   every pair and dimension of its order, so its nonce
+//                                                   and cost repeat across them
+//     groups: [ { order, runs, labels, status, scores|reason, nonce, costUsd } ],
+//                                                   the group calls this run was in, `runs` in
+//                                                   presentation order and `scores[dimension][label]`
 //     friction: null | { status: 'ok', events } | { status: 'unobserved', reason, raw },
 //     cost: { absoluteUsd, frictionUsd, unobserved: [reason] },
 //     calls: [ { kind, dimension?, order?, nonce, costUsd, costReason? } ] }
@@ -48,7 +61,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { loadRules } from '../lib/catalog.mjs'
@@ -60,7 +73,8 @@ import {
   parseAbsoluteJudgment,
   parseFrictionJudgment,
   parseJudgeEnvelope,
-  parsePairJudgment,
+  parseGroupJudgment,
+  absoluteFromGroups,
   prepareJudgeBatch
 } from '../lib/judge-prep.mjs'
 import { readRows } from '../lib/ledger.mjs'
@@ -76,8 +90,12 @@ export const JUDGE_SCHEMA = 'chronometer.judge/1'
 export const DEFAULT_JUDGE_MODEL = 'claude-fable-5-1'
 export const DEFAULT_AUTH_VAR = 'CLAUDE_CODE_OAUTH_TOKEN'
 export const DEFAULT_TIMEOUT_MINUTES = 15
+/** A group call reads several diffs with the Read tool before it answers, so it gets longer. */
+export const DEFAULT_GROUP_TIMEOUT_MINUTES = 45
+/** Turns for a group call: a read per chunk of every diff, then the answer. */
+export const GROUP_MAX_TURNS = 60
 /** The closed list of reasons a run is left out of judging, as judge.json records them. */
-export const EXCLUDE_REASONS = Object.freeze(['judge-overlap', 'model-usage-unobserved', 'diff-unobserved'])
+export const EXCLUDE_REASONS = Object.freeze(['judge-overlap', 'model-usage-unobserved', 'diff-unobserved', 'superseded'])
 /** The friction read sends at most this many characters of transcript, the tail kept. */
 export const FRICTION_MAX_CHARS = 400_000
 
@@ -171,7 +189,7 @@ function transcriptText(dir, max = FRICTION_MAX_CHARS) {
  */
 export function loadRun(row, { runsDir, root = ROOT, friction = false } = {}) {
   const dir = runDirOf(row, runsDir, root)
-  const run = { id: runIdOf(row), task: row.task, rep: row.rep, arm: row.arm, status: row.status, dir, modelUsage: null, diff: null, transcript: null }
+  const run = { id: runIdOf(row), task: row.task, rep: row.rep, arm: row.arm, status: row.status, startedAt: row.startedAt ?? null, dir, modelUsage: null, diff: null, transcript: null }
   if (!dir || !existsSync(dir)) return run
   run.modelUsage = row.modelUsage && typeof row.modelUsage === 'object' ? row.modelUsage : modelUsageFromSteps(dir)
   run.diff = tryRead(join(dir, 'diff.patch'))
@@ -188,11 +206,24 @@ export function readJudgeFile(dir) {
 // --- the judge call -------------------------------------------------------------
 
 /**
- * One isolated judge call. Returns `{ stdout, stderr, exitCode, timedOut, error }`; never rejects.
- * The working directory is a new empty directory outside every protected root and the config
- * directory is new, so nothing the judge could read or write belongs to a run or to this repository.
+ * The judge's command-line arguments. With files, the call may read them and nothing else: Read is
+ * its only tool, and dontAsk refuses every permission it would have to ask for, a read outside its
+ * working directory included. Without files it has one turn.
  */
-export async function callJudge({ prompt, model, claudePath, parentEnv, authVar, timeoutMs, scratchBase = tmpdir(), roots }) {
+export function judgeArgs({ model, withFiles = false }) {
+  const base = ['-p', '--output-format', 'json', '--model', model, '--strict-mcp-config']
+  return withFiles
+    ? [...base, '--tools', 'Read', '--permission-mode', 'dontAsk', '--max-turns', String(GROUP_MAX_TURNS)]
+    : [...base, '--max-turns', '1']
+}
+
+/**
+ * One isolated judge call. Returns `{ stdout, stderr, exitCode, timedOut, error }`; never rejects.
+ * The working directory is a new directory outside every protected root, holding only `files`
+ * (name to text, for a group call), and the config directory is new, so nothing the judge could
+ * read or write belongs to a run or to this repository.
+ */
+export async function callJudge({ prompt, files = null, model, claudePath, parentEnv, authVar, timeoutMs, scratchBase = tmpdir(), roots }) {
   let cfg = null
   let cwd = null
   try {
@@ -200,9 +231,14 @@ export async function callJudge({ prompt, model, claudePath, parentEnv, authVar,
     mkdirSync(scratchBase, { recursive: true })
     cwd = mkdtempSync(join(realish(scratchBase), 'chrono-judge-'))
     assertScratchRootOutside(cwd, roots)
+    const withFiles = Boolean(files && Object.keys(files).length)
+    for (const [name, text] of Object.entries(files ?? {})) {
+      if (name !== basename(name)) throw new Error(`a judge file name must be a bare name: ${name}`)
+      writeFileSync(join(cwd, name), text)
+    }
     cfg = createConfigDir({ base: scratchBase })
     const env = cleanChildEnv({ parentEnv, authVar, runEnv: { CLAUDE_CONFIG_DIR: cfg } })
-    const argv = loginShellArgv(claudePath, ['-p', '--output-format', 'json', '--model', model, '--strict-mcp-config', '--max-turns', '1'])
+    const argv = loginShellArgv(claudePath, judgeArgs({ model, withFiles }))
     return await new Promise(resolvePromise => {
       const state = { stdout: '', stderr: '', exitCode: null, timedOut: false, error: null }
       let settled = false
@@ -275,11 +311,17 @@ export function interpretCall(call, prompt, parse) {
 
 // --- one batch ------------------------------------------------------------------
 
-const orderCache = (existing, pair, dimension, order, judgeModel) => {
+/** A stored group call to reuse: the same judge model, order and runs in the same positions, answered. */
+const groupCache = (existing, prompt, judgeModel) => {
   if (existing?.judgeModel !== judgeModel) return null
-  const hit = existing?.pairs?.find(p => p.dimension === dimension && p.runs[0] === pair[0] && p.runs[1] === pair[1])
-  const entry = hit?.orders?.[order]
-  return entry && entry.status === 'ok' ? entry : null
+  const hit = existing?.groups?.find(g => g.order === prompt.order && g.status === 'ok' && JSON.stringify(g.runs) === JSON.stringify(prompt.runs))
+  return hit && prompt.dimensions.every(d => hit.scores?.[d]) ? hit : null
+}
+
+/** One order's winner of the pair (x, y) from a group call's scores: 'A' for x, 'B' for y. */
+function pairWinner(scores, labelOf, x, y) {
+  const [sx, sy] = [scores[labelOf.get(x)], scores[labelOf.get(y)]]
+  return sx > sy ? 'A' : sx < sy ? 'B' : 'tie'
 }
 
 /**
@@ -388,6 +430,7 @@ export async function judgeBatch({
         excluded: null,
         absolute: null,
         pairs: [],
+        groups: [],
         friction: null,
         cost: { absoluteUsd: null, frictionUsd: null, unobserved: [] },
         calls: []
@@ -415,6 +458,7 @@ export async function judgeBatch({
   for (const id of judged) fileFor(byId.get(id))
 
   // Pair records, created up front so a failed call still leaves its order recorded as unobserved.
+  // A group call fills the records of every pair and dimension of its group for its own order.
   const pairRecords = new Map()
   const pairKey = (runsPair, dimension) => JSON.stringify([runsPair, dimension])
   for (const pair of batch.pairs) {
@@ -430,20 +474,39 @@ export async function judgeBatch({
   for (const prompt of batch.prompts) {
     index += 1
     onProgress({ index, total: batch.prompts.length, kind: prompt.kind, task: prompt.task })
-    if (prompt.kind === 'pair') {
-      const record = pairRecords.get(pairKey(prompt.runs, prompt.dimension))
-      const cached = force ? null : orderCache(existing.get(prompt.runs[0]), prompt.runs, prompt.dimension, prompt.order, judgeModel)
-      if (cached) {
-        record.orders[prompt.order] = cached
-        totals.reused += 1
-        continue
+    if (prompt.kind === 'group') {
+      let entry = force ? null : groupCache(existing.get(prompt.runs[0]), prompt, judgeModel)
+      if (entry) totals.reused += 1
+      else {
+        const outcome = interpretCall(
+          await call({ prompt: prompt.prompt, files: prompt.files, nonce: prompt.nonce, kind: 'group' }),
+          prompt.prompt,
+          text => parseGroupJudgment(text, prompt.nonce, { dimensions: prompt.dimensions, labels: prompt.labels })
+        )
+        totals.calls += 1
+        const { judgment } = outcome
+        entry = {
+          order: prompt.order,
+          runs: prompt.runs,
+          labels: prompt.labels,
+          ...(judgment.status === 'ok'
+            ? { status: 'ok', scores: judgment.scores, verdicts: judgment.verdicts, ...(Object.keys(judgment.problems).length ? { problems: judgment.problems } : {}) }
+            : { status: 'unobserved', reason: judgment.reason, raw: judgment.raw }),
+          nonce: prompt.nonce,
+          costUsd: outcome.costUsd,
+          ...(outcome.costReason ? { costReason: outcome.costReason } : {})
+        }
       }
-      const outcome = interpretCall(await call({ prompt: prompt.prompt, nonce: prompt.nonce, kind: 'pair' }), prompt.prompt, text => parsePairJudgment(text, prompt.nonce))
-      totals.calls += 1
-      record.orders[prompt.order] =
-        outcome.judgment.status === 'ok'
-          ? { status: 'ok', winner: outcome.judgment.winner, nonce: prompt.nonce, costUsd: outcome.costUsd, ...(outcome.costReason ? { costReason: outcome.costReason } : {}) }
-          : { status: 'unobserved', reason: outcome.judgment.reason, raw: outcome.judgment.raw, nonce: prompt.nonce, costUsd: outcome.costUsd, ...(outcome.costReason ? { costReason: outcome.costReason } : {}) }
+      for (const id of prompt.runs) fileFor(byId.get(id)).groups.push(entry)
+      const shared = { nonce: entry.nonce, costUsd: entry.costUsd, ...(entry.costReason ? { costReason: entry.costReason } : {}) }
+      const labelOf = new Map(entry.runs.map((id, i) => [id, entry.labels[i]]))
+      for (const record of pairRecords.values()) {
+        if (!labelOf.has(record.runs[0]) || !labelOf.has(record.runs[1]) || !prompt.dimensions.includes(record.dimension)) continue
+        const scores = entry.status === 'ok' ? entry.scores[record.dimension] : null
+        record.orders[prompt.order] = scores
+          ? { status: 'ok', winner: pairWinner(scores, labelOf, ...record.runs), ...shared }
+          : { status: 'unobserved', reason: entry.status === 'ok' ? entry.problems?.[record.dimension] ?? `no scores for ${record.dimension}` : entry.reason, ...shared }
+      }
     } else if (prompt.kind === 'absolute') {
       const run = byId.get(prompt.runId)
       const file = fileFor(run)
@@ -482,6 +545,14 @@ export async function judgeBatch({
     }
   }
 
+  // A grouped run's scores and verdict come from its group calls, not from a call of its own.
+  for (const group of batch.groups) {
+    for (const id of group.runs) {
+      const file = fileFor(byId.get(id))
+      file.absolute = absoluteFromGroups(file.groups, { dimensions, runId: id })
+    }
+  }
+
   // A rerun without --friction keeps the friction read an earlier run stored; it is never sent again.
   if (!friction) {
     for (const [id, file] of files) {
@@ -493,15 +564,14 @@ export async function judgeBatch({
     }
   }
 
-  // Fold the two orders of each pair. Different winners in the two orders, or the same label
-  // winning twice, is a tie; an order with no parsed winner leaves the pair unobserved.
+  // Fold the two orders of each pair. Different winners in the two orders is a tie; an order with
+  // no parsed winner leaves the pair unobserved.
   for (const record of pairRecords.values()) {
-    const xy = record.orders.xy
-    const yx = record.orders.yx
-    const winner = xy?.status === 'ok' && yx?.status === 'ok' ? combineOrders(xy.winner, yx.winner) : null
+    const { forward, reverse } = record.orders
+    const winner = forward?.status === 'ok' && reverse?.status === 'ok' ? combineOrders(forward.winner, reverse.winner) : null
     record.winner = winner
     record.status = winner ? 'ok' : 'unobserved'
-    if (!winner) record.reason = [xy, yx].map((o, i) => (o?.status === 'ok' ? null : `${i === 0 ? 'xy' : 'yx'}: ${o?.reason ?? 'not judged'}`)).filter(Boolean).join('; ')
+    if (!winner) record.reason = [['forward', forward], ['reverse', reverse]].map(([name, o]) => (o?.status === 'ok' ? null : `${name}: ${o?.reason ?? 'not judged'}`)).filter(Boolean).join('; ')
     for (const id of record.runs) fileFor(byId.get(id)).pairs.push(record)
   }
   for (const file of files.values()) {
@@ -512,13 +582,15 @@ export async function judgeBatch({
 
 /**
  * The judge's total cost over a set of judge.json files: each run's absolute and friction calls,
- * plus each pair's order calls once (a pair is stored in both runs' files). Calls with no
- * envelope cost are counted, never priced.
+ * plus each pair order's call once. A pair is stored in both runs' files, and one group call
+ * answers every pair and dimension of its order, so an order's call is counted once per nonce.
+ * Calls with no envelope cost are counted, never priced.
  */
 export function judgeCostOf(files) {
   let usd = 0
   let unobservedCalls = 0
   const seen = new Set()
+  const seenNonces = new Set()
   const add = value => {
     if (typeof value === 'number') usd += value
     else unobservedCalls += 1
@@ -529,7 +601,13 @@ export function judgeCostOf(files) {
       const key = JSON.stringify([pair.runs, pair.dimension])
       if (seen.has(key)) continue
       seen.add(key)
-      for (const order of Object.values(pair.orders ?? {})) add(order.costUsd)
+      for (const order of Object.values(pair.orders ?? {})) {
+        if (typeof order?.nonce === 'string') {
+          if (seenNonces.has(order.nonce)) continue
+          seenNonces.add(order.nonce)
+        }
+        add(order?.costUsd)
+      }
     }
   }
   return { usd, unobservedCalls }
@@ -605,6 +683,7 @@ export async function main(argv, env = process.env) {
   const runsDir = resolve(options.runsDir ?? join(root, 'runs'))
   const ledger = resolve(options.ledger ?? join(root, 'results', 'runs.jsonl'))
   const timeoutMs = (options.timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES) * 60_000
+  const groupTimeoutMs = (options.timeoutMinutes ?? DEFAULT_GROUP_TIMEOUT_MINUTES) * 60_000
 
   const rows = readRows(ledger).filter(row => row.phase === phase.id)
   if (rows.length === 0) {
@@ -633,13 +712,21 @@ export async function main(argv, env = process.env) {
     const { runs: judged, notJudged } = splitByTarget(runs)
     const batch = prepareJudgeBatch({ runs: judged, briefs, judgeModel, friction: options.friction, seed: options.seed ?? null, extraTerms })
     const kinds = batch.prompts.reduce((acc, p) => ({ ...acc, [p.kind]: (acc[p.kind] ?? 0) + 1 }), {})
-    console.log(`dry run: ${batch.pairs.length} pairs, ${JSON.stringify(kinds)} calls, ${batch.excluded.length} runs set aside; nothing was sent${notJudgedText(notJudged)}`)
+    const superseded = batch.excluded.filter(e => e.reason === 'superseded')
+    const others = batch.excluded.filter(e => e.reason !== 'superseded')
+    const setAside = others.length ? ` (${others.map(e => `${e.id}: ${e.reason}${e.status ? ` ${e.status}` : ''}`).join(', ')})` : ''
+    const groupsText = batch.groups.map(g => `${g.task}: ${g.runs.join(', ')}`).join('; ')
+    console.log(
+      `dry run: ${batch.groups.length} groups, ${batch.pairs.length} pairs, ${JSON.stringify(kinds)} calls, ${others.length} runs set aside${setAside}, ${superseded.length} earlier runs superseded; nothing was sent${notJudgedText(notJudged)}` +
+        (groupsText ? `\njudged: ${groupsText}` : '')
+    )
     return 0
   }
   const claude = assertClaudeCli({ pathEnv: env.PATH, pin: phase.cli, env: { HOME: env.HOME ?? '' } })
   cleanChildEnv({ parentEnv: env, authVar, runEnv: {} })
   const roots = runProtectedRoots({ root, env })
-  const call = ({ prompt }) => callJudge({ prompt, model: judgeModel, claudePath: claude.path, parentEnv: env, authVar, timeoutMs, roots })
+  const call = ({ prompt, files, kind }) =>
+    callJudge({ prompt, files, model: judgeModel, claudePath: claude.path, parentEnv: env, authVar, timeoutMs: kind === 'group' ? groupTimeoutMs : timeoutMs, roots })
 
   const { files, totals, excluded, notJudged } = await judgeBatch({
     runs,
@@ -682,7 +769,10 @@ export async function main(argv, env = process.env) {
     `judged ${summary.judgedRuns} runs with ${judgeModel}: ${totals.calls} calls, ${totals.reused} reused, judge cost $${cost.usd.toFixed(4)}` +
       (cost.unobservedCalls ? ` (${cost.unobservedCalls} calls had no envelope cost)` : '') +
       notJudgedText(notJudged) +
-      (summary.excluded.length ? `; set aside: ${summary.excluded.map(e => `${e.id} (${e.reason})`).join(', ')}` : '')
+      (summary.excluded.some(e => e.reason !== 'superseded')
+        ? `; set aside: ${summary.excluded.filter(e => e.reason !== 'superseded').map(e => `${e.id} (${e.reason})`).join(', ')}`
+        : '') +
+      (summary.excluded.some(e => e.reason === 'superseded') ? `; ${summary.excluded.filter(e => e.reason === 'superseded').length} earlier runs superseded` : '')
   )
   return 0
 }
