@@ -28,7 +28,7 @@
 //                     pendingCells(cells, rows, phaseId),
 //                     assertRecipeFrozen({ rows, phase, arm, hash })
 //   lib/claude-p.mjs  checkPins({ init, phase }) -> { ok } | { ok:false, status, reason }
-//                     classifyStep, isUsageLimit(result),
+//                     classifyStep, classifyShellStep({ outcome, stepNumber }), isUsageLimit(result),
 //                     transcriptUsageLimit({ cfgDir, sinceMs }) -> { file, text } | null
 //   lib/catalog.mjs   recipeHash(armDir), validateArm(arm, { name }) -> string[],
 //                     substitute(template, vars),
@@ -714,6 +714,24 @@ test('classifyStep: a success result that carries is_error is a subtype harness 
     const failed = classifyStep({ outcome: { ...base, result: { subtype: 'success', is_error: true, api_error_status: apiStatus, result: 'API Error' } }, stepNumber: 5 })
     assert.deepEqual(failed, { status: 'harness_failure', reason: `subtype: success with is_error at step 5 (api_error_status ${apiStatus})` })
   }
+})
+
+test('classifyShellStep: each outcome of a finished shell step, in the order the driver judges them', async () => {
+  const { classifyShellStep } = await load('../lib/claude-p.mjs')
+  const { assertOutcome } = await load('../lib/ledger.mjs')
+  const clean = { overBudget: false, timedOut: false, spawnError: null, exitCode: 0, signal: null }
+  const classify = (outcome, stepNumber = 3) => classifyShellStep({ outcome: { ...clean, ...outcome }, stepNumber })
+  assert.deepEqual(classify({}), { status: 'ok', reason: null })
+  assert.deepEqual(classify({ overBudget: true, exitCode: null, signal: 'SIGKILL' }), { status: 'capped', reason: 'cap: shell budget at step 3' })
+  assert.deepEqual(classify({ timedOut: true, exitCode: null, signal: 'SIGKILL' }, 2), { status: 'capped', reason: 'cap: wall-clock at step 2' })
+  assert.deepEqual(classify({ spawnError: 'ENOENT' }), { status: 'harness_failure', reason: 'spawn: the shell step could not start: ENOENT' })
+  assert.deepEqual(classify({ exitCode: 2 }), { status: 'stalled', reason: 'shell: exit 2 at step 3' })
+  assert.deepEqual(classify({ exitCode: null, signal: 'SIGTERM' }), { status: 'stalled', reason: 'shell: exit SIGTERM at step 3' })
+  // over budget wins over a timeout, a timeout over a spawn error, a spawn error over an exit code
+  assert.equal(classify({ overBudget: true, timedOut: true, exitCode: 1 }).reason, 'cap: shell budget at step 3')
+  assert.equal(classify({ timedOut: true, spawnError: 'x', exitCode: 1 }).reason, 'cap: wall-clock at step 3')
+  assert.equal(classify({ spawnError: 'x', exitCode: 1 }).status, 'harness_failure')
+  for (const outcome of [classify({}), classify({ overBudget: true }), classify({ spawnError: 'x' }), classify({ exitCode: 1 })]) assertOutcome(outcome)
 })
 
 test('classifyStep: a context-window or output-length error is the arm\'s own cap, "cap: context", and counts as capped', async () => {

@@ -1,0 +1,7 @@
+hub/src/services/officer/**
+hub/src/app/api/officer/payments/**
+hub/src/app/officer/payments/**
+hub/src/contract/officer.ts
+hub/src/ui/payments.ts
+hub/test/**
+hub/src/**/*.test.ts

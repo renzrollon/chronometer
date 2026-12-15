@@ -10,16 +10,19 @@
   "discover": { "change": { "glob": "openspec/changes/*", "lastSegment": true } },
   "evidence": ["openspec/changes/**/tasks.md"],
   "taskList": "openspec/changes/**/tasks.md",
+  "commits": false,
   "steps": [
-    { "kind": "claude", "prompt": "/openspec-explore {brief}", "flags": [], "resume": "none" },
+    { "kind": "claude", "stage": "explore", "prompt": "/openspec-explore {brief}", "flags": [], "resume": "none" },
     {
       "kind": "claude",
+      "stage": "propose",
       "prompt": "/openspec-propose the change explored above: everything the task brief and its contract ask for.",
       "flags": [],
       "resume": "last"
     },
     {
       "kind": "claude",
+      "stage": "apply",
       "prompt": "/openspec-apply-change {change}",
       "flags": [],
       "resume": "none",

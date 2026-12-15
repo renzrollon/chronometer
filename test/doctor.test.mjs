@@ -1519,7 +1519,66 @@ describe('main with several targets', () => {
     assert.equal(result.code, 1)
   })
 
-  test('over the shipped phases target.griddle and deps.griddle are n/a, and there is no deps.kettle row', async () => {
+  // Spec "Every failing declared probe is named", "The doctor names the same probes": one pass of the
+  // doctor over a phase of the four arms says everything the operator still has to do.
+  test('four arms on a kettle task and a task of a target with an install: one pass names the four probes, the tool and the install command', async () => {
+    const root = makeRoot('four', {
+      phases: { 'e2e-four': { arms: ['vibe', 'plan-mode', 'openspec', 'interlock'], tasks: ['T1', 'X1'] } },
+      tasks: { X1: { target: 'installed', base: griddle.base } },
+      targets: { installed: { ...GRIDDLE, name: 'installed', repo: { env: 'INSTALLED_REPO', default: join(world.base, 'no-installed') }, node: '22.13.0' } }
+    })
+    const bin = join(world.base, 'four-bin')
+    const logFile = join(world.base, 'four-argv.jsonl')
+    mkdirSync(bin)
+    writeFileSync(
+      join(bin, 'claude'),
+      [
+        '#!/usr/bin/env node',
+        "import { appendFileSync } from 'node:fs'",
+        `appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(process.argv.slice(2)) + '\\n')`,
+        `if (process.argv.includes('--version')) console.log(${JSON.stringify(`${CLI} (Claude Code)`)})`,
+        'else process.exit(64)',
+        ''
+      ].join('\n')
+    )
+    writeFileSync(join(bin, 'openspec'), '#!/bin/sh\necho 2.0.0\n')
+    for (const name of ['claude', 'openspec']) chmodSync(join(bin, name), 0o755)
+
+    const result = await runMain(['e2e-four'], { env: envFor(root, { INSTALLED_REPO: griddle.repo }, [bin, STUB_BIN]), exists: noLoginShell })
+    assert.equal(result.code, 1)
+    const probes = result.byId['phase.probes']
+    assert.equal(probes.status, 'fail')
+    const armOf = { 'project-skill': 'openspec', 'openspec-chain': 'openspec', 'plugin-slash': 'interlock', 'interlock-chain': 'interlock' }
+    for (const [id, arm] of Object.entries(armOf)) {
+      assert.ok(probes.detail.includes(`arm ${arm} declares the probe ${id}, and probes/${id}/ holds no verdict; run \`node bin/probe.mjs ${id} --phase e2e-four\``), probes.detail)
+    }
+    const tool = result.byId['tool.openspec']
+    assert.equal(tool.status, 'fail')
+    assert.match(tool.detail, /2\.0\.0/)
+    const pin = readJson('arms', 'openspec', 'arm.json').pins.openspec
+    assert.ok(tool.fix.includes(`@fission-ai/openspec@${pin}`), tool.fix)
+    const deps = result.byId['deps.installed']
+    assert.equal(deps.status, 'fail')
+    assert.equal(deps.fix, 'node bin/targets.mjs install installed --task X1')
+    const calls = readFileSync(logFile, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    assert.ok(calls.length >= 1, 'the doctor did call claude')
+    for (const argv of calls) assert.deepEqual(argv, ['--version'])
+  })
+
+  test('phase-0 with its caps unset: the probe row gives the command for interlock-chain and the caps to set first', async () => {
+    const root = makeRoot('phase-0', {})
+    cpSync(join(REPO, 'phases', 'phase-0.json'), join(root, 'phases', 'phase-0.json'))
+    const entry = (await runMain(['phase-0'], { env: envFor(root), exists: noLoginShell })).byId['phase.probes']
+    assert.equal(entry.status, 'fail')
+    const line = entry.detail.split('\n').find(text => text.includes('declares the probe interlock-chain'))
+    assert.ok(line.includes('node bin/probe.mjs interlock-chain --phase phase-0'), line)
+    for (const cap of ['stepBudgetUsd', 'stepMaxTurns', 'stepWallClockMinutes']) assert.ok(line.includes(cap), `${cap}: ${line}`)
+    assert.ok(entry.detail.includes('node bin/probe.mjs exit-plan-mode`'), 'the other probes are named in the same pass')
+  })
+
+  // design D25: the shipped three-way phases list griddle tasks, so those rows are checked there; this
+  // test uses the throwaway root, whose phase files list kettle tasks only.
+  test('over phases that list kettle tasks only target.griddle and deps.griddle are n/a, and there is no deps.kettle row', async () => {
     for (const argv of [['e2e-pv'], []]) {
       const result = await runMain(argv, { exists: noLoginShell })
       assert.deepEqual([...new Set(result.rows.map(entry => entry.id))], ROW_IDS, `argv ${argv}`)

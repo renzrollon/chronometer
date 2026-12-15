@@ -5,6 +5,7 @@
 //   node bin/tasks.mjs validate
 //   node bin/tasks.mjs materialize <task|all>
 //   node bin/tasks.mjs oracle <task|all>
+//   node bin/tasks.mjs precheck <task|all>
 //
 // A task argument is a directory name under `tasks/` (`listTaskIds`), and `all` means every one of
 // them; the task names its target, and the target's declaration decides everything else.
@@ -18,12 +19,17 @@
 // reading the outcomes through the runner adapter. A pass is cached per target in
 // `<cacheDir>/oracle-cache.json` under a key hashed from the manifest and the snapshot hash, so an
 // unchanged task is not rerun; a failure, and a missing dependency entry, is never cached.
+// `precheck` shows what `oracle` cannot (design D28). It runs the hidden tests alone on the snapshot
+// with no oracle file and fails unless one of them fails or cannot load; then it reads the relative
+// imports of the hidden tests (lib/hidden-imports.mjs) and fails unless `contract.md` names every
+// module they import that the snapshot does not hold and every name the snapshot does not export.
+// It writes nothing to the oracle cache and prints counts and paths, never test text.
 //
 // The harness root is CHRONOMETER_ROOT when set, else this repository. Importing this module runs
 // nothing.
 
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -31,6 +37,8 @@ import { pathToFileURL } from 'node:url'
 import { listTaskIds, loadRules, validateCatalog } from '../lib/catalog.mjs'
 import { placeDeps } from '../lib/deps.mjs'
 import { gradingEnv } from '../lib/env.mjs'
+import { matchesAny } from '../lib/globs.mjs'
+import { checkContract, readImports } from '../lib/hidden-imports.mjs'
 import { materializeTask } from '../lib/materialize.mjs'
 import { adapterOf } from '../lib/runners/index.mjs'
 import { assertScratchRootOutside, protectedRoots, realish } from '../lib/scratch.mjs'
@@ -206,6 +214,86 @@ export function runOracleSuite({ manifest, target, snapshotDir, materializedDir,
   }
 }
 
+/**
+ * Run the hidden tests alone on a copy of the snapshot: no oracle file, the hidden files overlaid,
+ * the dependency copy placed. `failed` counts failing tests and hidden files that could not load.
+ * `error` is set when the run itself could not be made (a missing dependency entry, no outcome).
+ *
+ * @returns {{ failed: number, ran: number, error?: string }}
+ */
+export function runPrecheckSuite({ manifest, target, snapshotDir, materializedDir, parentEnv = process.env, scratchBase = tmpdir(), repoRoot = CODE_ROOT }) {
+  if (!target) throw new Error('runPrecheckSuite needs the task\'s target declaration')
+  const task = manifest.task ?? manifest.id
+  const roots = protectedRoots({ repoRoot, env: parentEnv })
+  assertScratchRootOutside(scratchBase, roots)
+  mkdirSync(scratchBase, { recursive: true })
+  const dir = mkdtempSync(join(realish(scratchBase), 'chrono-precheck-'))
+  const reportDir = mkdtempSync(join(realish(scratchBase), 'chrono-precheck-report-'))
+  try {
+    assertScratchRootOutside(dir, roots)
+    cpSync(snapshotDir, dir, { recursive: true, verbatimSymlinks: true })
+    const hidden = (manifest.hidden ?? []).map(assertRelativeInside)
+    for (const file of hidden) {
+      const from = join(materializedDir, file)
+      if (!existsSync(from)) return { failed: 0, ran: 0, error: `${file} is not materialized under ${materializedDir}; run: node bin/tasks.mjs materialize ${task}` }
+      mkdirSync(dirname(join(dir, file)), { recursive: true })
+      cpSync(from, join(dir, file))
+    }
+    let projectDir
+    try {
+      projectDir = projectDirIn(dir, target)
+      placeDeps({ root: repoRoot, target, snapshotDir, treeDir: dir, command: `node bin/targets.mjs install ${target.name} --task ${task}`, env: parentEnv })
+    } catch (error) {
+      return { failed: 0, ran: 0, error: error.message }
+    }
+    const files = hidden.map(file => relativeToProject(target, file))
+    const adapter = adapterOf(target)
+    const reportFile = join(reportDir, 'report.json')
+    const depsDir = target.install ? join(dir, target.install.dir) : null
+    const run = shell(argvCommand(adapter.argv({ files, depsDir, reportFile })), { cwd: projectDir, env: gradingEnv({ parentEnv }) })
+    if (run.error) return { failed: 0, ran: 0, error: `the hidden tests could not be run (${run.error})` }
+    const { tests } = adapter.parse({ stdout: run.stdout, reportFile, files, projectDir })
+    if (tests.length === 0) return { failed: 0, ran: 0, error: 'no hidden test outcome was reported' }
+    return { failed: tests.filter(t => !t.passed).length, ran: tests.length }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(reportDir, { recursive: true, force: true })
+  }
+}
+
+const CODE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']
+const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/
+
+/**
+ * What the contract leaves out of the hidden tests' imports (task-catalog "The precheck compares
+ * the contract with the imports"). Messages begin `<task>: `; an empty list means nothing is missing.
+ */
+export function contractProblems({ task, manifest, target, snapshotDir, materializedDir, contract }) {
+  const hidden = manifest.hidden ?? []
+  const imports = []
+  for (const file of hidden) {
+    const text = readFileSync(join(materializedDir, assertRelativeInside(file)), 'utf8')
+    for (const entry of readImports(text)) imports.push({ ...entry, file })
+  }
+  const asFile = path => join(snapshotDir, assertRelativeInside(path))
+  const inGlobs = (globs, path) => matchesAny(globs, path) || CODE_EXTENSIONS.some(extension => matchesAny(globs, path + extension))
+  return checkContract({
+    task,
+    contract,
+    imports,
+    held: path => existsSync(asFile(path)) && statSync(asFile(path)).isFile(),
+    readHeld: path => {
+      try {
+        return readFileSync(asFile(path), 'utf8')
+      } catch {
+        return null
+      }
+    },
+    inSource: path => inGlobs(target.sourcePaths ?? [], path),
+    inTests: path => hidden.includes(path) || TEST_FILE.test(path) || matchesAny(target.testPaths ?? [], path)
+  })
+}
+
 function readManifest(task, root) {
   const manifest = JSON.parse(readFileSync(join(root, 'tasks', task, 'task.json'), 'utf8'))
   return { ...manifest, task: manifest.task ?? task }
@@ -274,6 +362,45 @@ async function commandOracle({ arg, root, env, log, error }) {
   return failed === 0 ? 0 : 1
 }
 
+async function commandPrecheck({ arg, root, env, log, error }) {
+  const targets = loadTargets(root)
+  let failed = 0
+  for (const task of resolveTasks(arg, root)) {
+    try {
+      const manifest = readManifest(task, root)
+      const target = targetOf(manifest, targets)
+      const snapshot = await ensureSnapshot({ root, target, manifest, env })
+      const { dir } = await materializeTask({ manifest, repo: repoPath(target, env), target, cacheDir: cacheDir(root, target) })
+      const suite = runPrecheckSuite({ manifest, target, snapshotDir: snapshot.dir, materializedDir: dir, parentEnv: env, repoRoot: root })
+      let ok = true
+      if (suite.error) {
+        ok = false
+        error(`${task}: precheck FAILED: ${suite.error}`)
+      } else if (suite.failed === 0) {
+        ok = false
+        error(`${task}: precheck FAILED: the snapshot already solves the task; all ${suite.ran} hidden tests pass without the oracle files`)
+      } else {
+        log(`${task}: precheck: ${suite.failed} of ${suite.ran} hidden tests fail without the oracle files`)
+      }
+      let contract = ''
+      try {
+        contract = readFileSync(join(root, 'tasks', task, 'contract.md'), 'utf8')
+      } catch {
+        // a missing contract names nothing, so every import is reported below
+      }
+      const missing = contractProblems({ task, manifest, target, snapshotDir: snapshot.dir, materializedDir: dir, contract })
+      for (const problem of missing) error(problem)
+      if (missing.length > 0) ok = false
+      else log(`${task}: contract.md names every module and export the hidden tests import that the snapshot lacks`)
+      if (!ok) failed += 1
+    } catch (problem) {
+      failed += 1
+      error(`${task}: ${problem.message}`)
+    }
+  }
+  return failed === 0 ? 0 : 1
+}
+
 /** Run the command line. Returns the exit code. `root` defaults to the harness root `env` names. */
 export async function main(argv, { env = process.env, root = rootOf(env), log = console.log, error = console.error } = {}) {
   const [command, arg] = argv
@@ -284,8 +411,10 @@ export async function main(argv, { env = process.env, root = rootOf(env), log = 
       return commandMaterialize({ arg, root, env, log })
     case 'oracle':
       return commandOracle({ arg, root, env, log, error })
+    case 'precheck':
+      return commandPrecheck({ arg, root, env, log, error })
     default:
-      error('usage: node bin/tasks.mjs validate | materialize <task|all> | oracle <task|all>')
+      error('usage: node bin/tasks.mjs validate | materialize <task|all> | oracle <task|all> | precheck <task|all>')
       return 2
   }
 }

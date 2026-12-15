@@ -687,6 +687,13 @@ function makeSource(files) {
   return { dir, commit: git(dir, 'rev-parse', 'HEAD') }
 }
 
+// kettle's three target variables, which the driver and the probes export to every setup (design D16).
+const KETTLE_TARGET_ENV = {
+  CHRONOMETER_TARGET: 'kettle',
+  CHRONOMETER_TARGET_RUNNER: 'node-test',
+  CHRONOMETER_TARGET_PROJECT_DIR: '.'
+}
+
 const INTERLOCK_FILES = { 'cli/interlock-run': { body: '#!/bin/sh\nexit 0\n', mode: 0o755 } }
 
 /**
@@ -694,7 +701,7 @@ const INTERLOCK_FILES = { 'cli/interlock-run': { body: '#!/bin/sh\nexit 0\n', mo
  * `nodeVersion` (an empty string prints nothing) and runs the real node for anything else. `stubs` adds
  * files to the stub directory, which comes first on PATH. `editArm` changes the arm copy before the run.
  */
-function runInterlockSetup({ source, nodeVersion = INTERLOCK_NODE_FLOOR, stubs = {}, editArm = () => {} }) {
+function runInterlockSetup({ source, nodeVersion = INTERLOCK_NODE_FLOOR, stubs = {}, editArm = () => {}, target = KETTLE_TARGET_ENV }) {
   const holder = tmp('arm')
   const work = tmp('work')
   const stubDir = tmp('stub')
@@ -727,10 +734,13 @@ function runInterlockSetup({ source, nodeVersion = INTERLOCK_NODE_FLOOR, stubs =
         GIT_CONFIG_SYSTEM: '/dev/null',
         GIT_CONFIG_NOSYSTEM: '1',
         CHRONOMETER_ARM_DIR: join(cloneParent, 'clone'),
-        CHRONOMETER_TASK: 'T1'
+        CHRONOMETER_TASK: 'T1',
+        ...target
       }
     })
-    return { status: run.status, output: `${run.stdout}${run.stderr}` }
+    const profilePath = join(work, '.claude', 'testing', 'profile.json')
+    const profile = existsSync(profilePath) ? readJson(profilePath) : null
+    return { status: run.status, output: `${run.stdout}${run.stderr}`, profile, cloned: existsSync(join(cloneParent, 'clone')) }
   } finally {
     cleanup(holder, work, stubDir, cloneParent, source.dir)
   }
@@ -799,6 +809,63 @@ test('interlock setup refuses a Node that prints no version, naming that', () =>
   assert.match(run.output, /\(no version printed\)/)
 })
 
+test('interlock setup writes kettle\'s profile for node-test in the project root', () => {
+  const run = runInterlockSetup({ source: makeSource(INTERLOCK_FILES) })
+  assert.equal(run.status, 0, run.output)
+  assert.equal(run.profile.unit.command, 'npm test')
+  assert.equal(run.profile.unit.cwd, '.')
+  assert.equal(run.profile.unit.single_file, 'node --test <path>')
+  assert.equal(run.profile.unit.filter_syntax, "node --test --test-name-pattern '<regex>' <path>")
+  assert.equal(run.profile.e2e, null)
+})
+
+test('interlock setup writes a vitest profile in hub', () => {
+  const target = { ...KETTLE_TARGET_ENV, CHRONOMETER_TARGET_RUNNER: 'vitest', CHRONOMETER_TARGET_PROJECT_DIR: 'hub' }
+  const run = runInterlockSetup({ source: makeSource(INTERLOCK_FILES), target })
+  assert.equal(run.status, 0, run.output)
+  assert.equal(run.profile.unit.command, 'npm test')
+  assert.equal(run.profile.unit.cwd, 'hub')
+  assert.equal(run.profile.unit.single_file, 'npx vitest run <path>')
+  assert.equal(run.profile.unit.filter_syntax, "npx vitest run -t '<pattern>' <path>")
+  assert.equal(run.profile.e2e, null)
+})
+
+test('interlock setup refuses the runner jest, naming it and the known runners, and writes no profile', () => {
+  const target = { ...KETTLE_TARGET_ENV, CHRONOMETER_TARGET_RUNNER: 'jest' }
+  const run = runInterlockSetup({ source: makeSource(INTERLOCK_FILES), target })
+  assert.notEqual(run.status, 0)
+  assert.match(run.output, /jest/)
+  assert.match(run.output, /node-test/)
+  assert.match(run.output, /vitest/)
+  assert.equal(run.profile, null)
+  assert.equal(run.cloned, false, 'refused before the clone')
+})
+
+test('interlock setup refuses an unset target variable, naming it, and writes no profile', () => {
+  for (const name of ['CHRONOMETER_TARGET_RUNNER', 'CHRONOMETER_TARGET_PROJECT_DIR']) {
+    const target = { ...KETTLE_TARGET_ENV }
+    delete target[name]
+    const run = runInterlockSetup({ source: makeSource(INTERLOCK_FILES), target })
+    assert.notEqual(run.status, 0, name)
+    assert.match(run.output, new RegExp(name))
+    assert.equal(run.profile, null)
+  }
+})
+
+test('the four arms declare their stages, commits and, for interlock, probes and workflow globs', () => {
+  const stages = name => readArm(name).steps.map(step => step.stage)
+  assert.deepEqual(stages('vibe'), ['implement'])
+  assert.deepEqual(stages('plan-mode'), ['plan', 'implement'])
+  assert.deepEqual(stages('openspec'), ['explore', 'propose', 'apply'])
+  assert.deepEqual(stages('interlock'), ['spec', 'resolve', 'ship'])
+  for (const name of ['vibe', 'plan-mode', 'openspec']) assert.equal(readArm(name).commits, false, name)
+  const interlock = readArm('interlock')
+  assert.equal(interlock.commits, true)
+  assert.deepEqual(interlock.probes, ['plugin-slash', 'interlock-chain'])
+  assert.deepEqual(interlock.evidence, ['openspec/changes/**/tasks.md'])
+  assert.equal(interlock.taskList, 'openspec/changes/**/tasks.md')
+})
+
 // --- catalog half: the openspec arm and the catalog rules it opens ----------
 
 test('validateArm accepts a readiness probe and rejects any other entry or a non-list', async () => {
@@ -807,14 +874,44 @@ test('validateArm accepts a readiness probe and rejects any other entry or a non
   const withProbes = probes => ({ ...base(), probes })
   assert.deepEqual(validateArm(withProbes(['project-skill']), { name: 'openspec' }), [])
   assert.deepEqual(validateArm(withProbes(['project-skill', 'openspec-chain']), { name: 'openspec' }), [])
-  for (const bad of [['no-such-probe'], ['plugin-slash'], ['builtin-skills'], 'project-skill', { 'project-skill': true }]) {
+  for (const bad of [['no-such-probe'], ['exit-plan-mode'], ['builtin-skills'], 'project-skill', { 'project-skill': true }]) {
     const errors = validateArm(withProbes(bad), { name: 'openspec' })
     assert.equal(errors.length > 0, true, `${JSON.stringify(bad)} is refused`)
     assert.ok(errors.every(e => e.startsWith('openspec: ')), 'each error names the arm')
   }
   const named = validateArm(withProbes(['no-such-probe']), { name: 'openspec' })
   assert.match(named.join('\n'), /no-such-probe/, 'the entry is named')
-  assert.match(validateArm(withProbes(['plugin-slash']), { name: 'openspec' }).join('\n'), /plugin-slash/)
+  assert.match(validateArm(withProbes(['exit-plan-mode']), { name: 'openspec' }).join('\n'), /exit-plan-mode/)
+})
+
+test('validateArm accepts the two readiness probes the five also hold', async () => {
+  const { validateArm } = await load('../lib/catalog.mjs')
+  const { PROBE_IDS, READINESS_PROBE_IDS } = await load('../lib/probe-ids.mjs')
+  const arm = { ...structuredClone(readArm('openspec')), probes: ['plugin-slash', 'interlock-chain'] }
+  assert.deepEqual(validateArm(arm, { name: 'openspec' }), [])
+  assert.equal(PROBE_IDS.length, 5)
+  assert.ok(READINESS_PROBE_IDS.includes('plugin-slash') && READINESS_PROBE_IDS.includes('interlock-chain'))
+})
+
+test('validateArm checks step stages and the commits declaration', async () => {
+  const { validateArm } = await load('../lib/catalog.mjs')
+  const base = () => structuredClone(readArm('openspec'))
+  const staged = names => {
+    const arm = base()
+    arm.steps = names.map((stage, i) => {
+      const { stage: _declared, ...step } = arm.steps[Math.min(i, arm.steps.length - 1)]
+      return stage === null ? step : { ...step, stage }
+    })
+    return arm
+  }
+  assert.deepEqual(validateArm(staged(['a', 'b']), { name: 'openspec' }), [])
+  assert.deepEqual(validateArm(staged([null, null]), { name: 'openspec' }), [])
+  assert.match(validateArm(staged(['a', null]), { name: 'openspec' }).join('\n'), /openspec: .*stage/, 'half-named arm')
+  assert.match(validateArm(staged(['a', 'a']), { name: 'openspec' }).join('\n'), /openspec step 2: .*repeats/, 'repeated stage')
+  for (const ok of [true, false]) assert.deepEqual(validateArm({ ...base(), commits: ok }, { name: 'openspec' }), [])
+  for (const bad of ['true', 1, null]) {
+    assert.match(validateArm({ ...base(), commits: bad }, { name: 'openspec' }).join('\n'), /openspec: commits must be a boolean/)
+  }
 })
 
 test('validateArm accepts a taskList beside evidence and refuses one without, an empty one and an undeclared token', async () => {
@@ -1225,8 +1322,9 @@ const allowedGlobs = id =>
 
 test('every task dir holds its four files, the shared test line, and a hash per hidden and oracle path', async () => {
   const { validateTaskDir } = await load('../lib/catalog.mjs')
+  // Kettle's ten, plus whatever griddle-<n> directories exist (three-way-comparison section 5); the loop below is kettle's.
   assert.deepEqual(
-    readdirSync(join(ROOT, 'tasks'), { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name).sort(),
+    readdirSync(join(ROOT, 'tasks'), { withFileTypes: true }).filter(e => e.isDirectory() && !/^griddle-\d+$/.test(e.name)).map(e => e.name).sort(),
     [...TASK_IDS].sort()
   )
   for (const id of TASK_IDS) {
@@ -1321,6 +1419,16 @@ test('allowed.txt holds the oracle globs, test/**, README and CHANGELOG, and src
       assert.ok(globs.some(g => globMatch(g, path)), `${id}: ${path} is not covered by allowed.txt`)
     }
   }
+})
+
+test('T5 and T8 allow src/server.mjs, and a copy of T8 without the line fails validation naming it', async () => {
+  const { validateTask } = await load('../targets/kettle/rules.mjs')
+  for (const id of ['T5', 'T8']) assert.ok(allowedGlobs(id).includes('src/server.mjs'), `${id}: src/server.mjs`)
+  const manifest = readManifest('T8')
+  const allowed = readFileSync(join(taskDir('T8'), 'allowed.txt'), 'utf8')
+  assert.deepEqual(validateTask({ id: 'T8', manifest, text: { allowed } }), [])
+  const without = allowed.split('\n').filter(l => l.trim() !== 'src/server.mjs').join('\n')
+  assert.deepEqual(validateTask({ id: 'T8', manifest, text: { allowed: without } }), ['T8: allowed.txt is missing src/server.mjs'])
 })
 
 // --- catalog half: phases ---------------------------------------------------

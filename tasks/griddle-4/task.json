@@ -1,0 +1,36 @@
+{
+  "task": "griddle-4",
+  "target": "griddle",
+  "base": "c32b177531dcbbd4d4f8f2b0ce06a6d424095fae",
+  "commit": "29d930a93ce3c6e4afaf92bb17134411d94f83e6",
+  "hidden": [
+    "hub/src/services/officer/approveMany.test.ts",
+    "hub/src/services/officer/queues.test.ts",
+    "hub/src/ui/join.test.ts"
+  ],
+  "oracle": [
+    "hub/db/migrations/0008_returning_member.sql",
+    "hub/src/app/api/officer/applications/approve-many/route.ts",
+    "hub/src/contract/officer.ts",
+    "hub/src/db/repos/applications.ts",
+    "hub/src/services/applications.ts",
+    "hub/src/services/officer/applications.ts",
+    "hub/src/services/officer/approveMany.ts",
+    "hub/src/ui/applications.ts",
+    "hub/src/ui/join.ts"
+  ],
+  "sha256": {
+    "hub/db/migrations/0008_returning_member.sql": "f8fa7122a8b5d042f4f84bde9a7f7a346226b87ab462b94226b9752383541966",
+    "hub/src/app/api/officer/applications/approve-many/route.ts": "41b70f9c691b74303c5fc7d5edaded63e93a9830f32a9d0772ec4c0397ed7bed",
+    "hub/src/contract/officer.ts": "9eebfe2aa53b04ec0407a2413238ad57791e177f7cba30a53daa22f3b256b2e3",
+    "hub/src/db/repos/applications.ts": "2a0f5a03d4ecbe4f739d5c054824abe3d048d9bb6374c3e29e6759eae8ade343",
+    "hub/src/services/applications.ts": "2a99aaeb5cfe28fd90dee558fb10e2e0b6d390a99de17836b064e403899ea32f",
+    "hub/src/services/officer/applications.ts": "3d291ea31fda822d71b6a691dee308cd9f39a2b0c00efc7d9176c9876370541f",
+    "hub/src/services/officer/approveMany.test.ts": "9d3884ebcd8bc7691c5c47f1bc733440b95ddf70b00123127b120ef6acc4d586",
+    "hub/src/services/officer/approveMany.ts": "627c8dcbec3bcd33ab5081cbfc88cc172ca5911ac4b2f8e573ddf684c3dd9904",
+    "hub/src/services/officer/queues.test.ts": "a983c85f56d35401f99c39ac2bf18f7936b3ee22193bf732bc71658b833a3f54",
+    "hub/src/ui/applications.ts": "e257426cc7fec198d2f234edac5a33a3839bbbd4bd6a5bca32f54565b69ab4a2",
+    "hub/src/ui/join.test.ts": "87c193a44157b75c415f6a3f853cf4be3f99079a00d225fb0c1e5b73a2cc58ba",
+    "hub/src/ui/join.ts": "f996379b283bdd3c0038202eea7f8988d65b768b2ebd2489f6c83d1b0dabedb6"
+  }
+}

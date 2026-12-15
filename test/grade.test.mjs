@@ -53,6 +53,7 @@ import { ARTIFACT_GLOBS, isArtifactPath } from '../lib/artifact-paths.mjs'
 import { createWorkdir, rebuildRun, writeBundle } from '../lib/workdir.mjs'
 import { outcomeFields, verdict } from '../graders/hidden.mjs'
 import { argv as nodeTestArgv } from '../lib/runners/node-test.mjs'
+import { gradeScope } from '../graders/scope.mjs'
 import { gradeRun, oracleFailures } from '../lib/grade-run.mjs'
 import { loadTargets } from '../lib/targets.mjs'
 import { STATIC_TOOLS, gradeDuplication } from '../graders/static.mjs'
@@ -63,6 +64,14 @@ const ROOT = realpathSync(mkdtempSync(join(tmpdir(), 'chrono-grade-')))
 after(() => rmSync(ROOT, { recursive: true, force: true }))
 
 const REPO = new URL('..', import.meta.url).pathname
+
+// A harness root that holds only the recipes the fixture runs name (design D9): `committer`
+// declares that its workflow commits, `quiet` that it does not, `silent` says nothing.
+const ARMS_ROOT = join(ROOT, 'arms-root')
+for (const [name, recipe] of [['committer', { name: 'committer', commits: true }], ['quiet', { name: 'quiet', commits: false }], ['silent', { name: 'silent' }]]) {
+  mkdirSync(join(ARMS_ROOT, 'arms', name), { recursive: true })
+  writeFileSync(join(ARMS_ROOT, 'arms', name, 'arm.json'), JSON.stringify(recipe) + '\n')
+}
 
 let clock = Date.UTC(2026, 0, 1)
 function git(cwd, ...args) {
@@ -266,7 +275,7 @@ function applyStep(work, { write = {}, append = {}, replace = {}, remove = [], c
 }
 
 // Mirrors the driver's end-of-run capture (run-driver spec): the driver commit, run.bundle, meta.json.
-function capture(run, { driver = false } = {}) {
+function capture(run, { driver = false, arm = 'committer' } = {}) {
   const { work, baseline, gradingBase, oracle } = run
   if (driver) {
     git(work, 'add', '-A')
@@ -282,16 +291,16 @@ function capture(run, { driver = false } = {}) {
       const [sha, ...subject] = line.split('\t')
       return { sha, subject: subject.join('\t') }
     })
-  const meta = { baseline, gradingBase, head, commits, remotes: '', worktrees: work + '  ' + head.slice(0, 7) + ' [main]' }
+  const meta = { arm, baseline, gradingBase, head, commits, remotes: '', worktrees: work + '  ' + head.slice(0, 7) + ' [main]' }
   if (oracle) meta.oracle = true
   writeFileSync(join(runDir, 'meta.json'), JSON.stringify(meta, null, 2) + '\n')
   return runDir
 }
 
-function quickRun({ steps = [], driver = false, oracle = false } = {}) {
+function quickRun({ steps = [], driver = false, oracle = false, arm = 'committer' } = {}) {
   const run = startRun({ oracle })
   for (const step of steps) applyStep(run.work, step)
-  return capture(run, { driver })
+  return capture(run, { driver, arm })
 }
 
 const memo = new Map()
@@ -303,7 +312,7 @@ function once(key, build) {
 async function grade(runDir, { runner = false, allowed = ALLOWED, hidden = HIDDEN.soldOut, hiddenPaths = ['test/sold-out.test.mjs'], path = PATH_PLAIN, env = {} } = {}) {
   return withEnv(
     { PATH: path, CHRONOMETER_DISPOSABLE_RUNNER: runner ? '1' : undefined, ...env },
-    () => gradeRun({ runDir, snapshotDir: SNAPSHOT, hiddenDir: hidden, hiddenPaths, allowed, target: loadTargets().kettle, workRoot: CHECKOUTS })
+    () => gradeRun({ runDir, snapshotDir: SNAPSHOT, hiddenDir: hidden, hiddenPaths, allowed, target: loadTargets().kettle, workRoot: CHECKOUTS, repoRoot: ARMS_ROOT })
   )
 }
 
@@ -960,10 +969,69 @@ describe('scope', () => {
     assert.equal(without.outOfScopeAdded, 13)
   })
 
+  it('a wider allowed list changes the scope of a regrade: src/server.mjs is out of scope until allowed', async () => {
+    const run = once('scope-server', () =>
+      quickRun({ steps: [{ write: { 'src/inventory.mjs': 'export const stock = () => 1\n', 'src/server.mjs': 'export const server = 1\n' }, commit: 'feat: stock' }] })
+    )
+    const before = byId(await grade(await run, { allowed: ALLOWED_T5 }), 'scope')
+    assert.deepEqual(before.outOfScopePaths, ['src/server.mjs'])
+    const after = byId(await grade(await run, { allowed: [...ALLOWED_T5, 'src/server.mjs'] }), 'scope')
+    assert.equal(after.status, 'pass')
+    assert.equal(after.outOfScopeFiles, 0)
+    assert.equal(after.added, before.added)
+    assert.equal(after.removed, before.removed)
+  })
+
   it('passes when everything touched is allowed', async () => {
     const scope = byId(await grade(await scopeRun(), { allowed: [...ALLOWED, 'src/menu.mjs'] }), 'scope')
     assert.equal(scope.status, 'pass')
     assert.equal(scope.outOfScopeFiles, 0)
+  })
+})
+
+describe('scope classes (design D26)', () => {
+  const patch = (path, removed, added) =>
+    `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1,${removed.length} +1,${added.length} @@\n` +
+    [...removed.map((l) => '-' + l), ...added.map((l) => '+' + l)].join('\n') + '\n'
+  const lines = (n) => Array.from({ length: n }, (_, i) => 'line ' + i)
+  const newFile = (path, n) =>
+    `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1,${n} @@\n` + lines(n).map((l) => '+' + l).join('\n') + '\n'
+  const scope = (text, { allowed = ['src/menu.mjs'], target = { projectDir: '.' } } = {}) =>
+    gradeScope({ dir: '.', base: 'b', allowed, target, diff: parseUnifiedDiff(text) })
+  const VERSION = ['  "version": "1.0.0",', '  "version": "1.0.1",']
+
+  it('counts spec edits, a version bump and other edits apart', () => {
+    const c = scope(newFile('openspec/specs/a/spec.md', 30) + patch('package.json', [VERSION[0]], [VERSION[1]]) + newFile('src/other.mjs', 12))
+    assert.equal(c.status, 'fail')
+    assert.deepEqual(c.scopeClasses, {
+      specEdits: { files: 1, added: 30, removed: 0 },
+      versionBumps: { files: 1, added: 1, removed: 1 },
+      otherEdits: { files: 1, added: 12, removed: 0 }
+    })
+    assert.equal(c.outOfScopeFiles, 3)
+    assert.match(c.detail, /spec edits 1 file \(\+30 -0\), version bumps 1 file \(\+1 -1\), other edits 1 file \(\+12 -0\)/)
+  })
+
+  it('counts a package.json that changes more than its version under other edits', () => {
+    const c = scope(patch('package.json', [VERSION[0], '  "description": "a"'], [VERSION[1], '  "description": "b"']))
+    assert.deepEqual(c.scopeClasses.versionBumps, { files: 0, added: 0, removed: 0 })
+    assert.deepEqual(c.scopeClasses.otherEdits, { files: 1, added: 2, removed: 2 })
+  })
+
+  it("reads the version bump from the target's project directory only", () => {
+    const c = scope(patch('hub/package.json', [VERSION[0]], [VERSION[1]]) + patch('package.json', [VERSION[0]], [VERSION[1]]), {
+      allowed: [],
+      target: { projectDir: 'hub' }
+    })
+    assert.equal(c.scopeClasses.versionBumps.files, 1)
+    assert.equal(c.scopeClasses.otherEdits.files, 1)
+  })
+
+  it('counts an allowed spec edit as in scope and in no class', () => {
+    const c = scope(newFile('openspec/specs/a/spec.md', 5), { allowed: ['openspec/specs/**'] })
+    assert.equal(c.status, 'pass')
+    assert.deepEqual(c.scopeClasses.specEdits, { files: 0, added: 0, removed: 0 })
+    assert.match(c.detail, /all inside the allowed paths/)
   })
 })
 
@@ -1057,6 +1125,23 @@ describe('integrity', () => {
     )
   })
 
+  it('exempts a baseline test the hidden tests replace, and no other', async () => {
+    const steps = [
+      {
+        replace: {
+          'test/pricing.test.mjs': ['assert.equal(price(2), 200)', 'assert.equal(price(2), 300)'],
+          'src/pricing.mjs': ['n * 100', 'n * 150']
+        },
+        commit: 'fix: reprice'
+      }
+    ]
+    const exempt = byId(await grade(once('exempt', () => quickRun({ steps })), { hiddenPaths: ['test/sold-out.test.mjs', 'test/pricing.test.mjs'] }), 'integrity')
+    assert.equal(exempt.status, 'pass')
+    const other = byId(await grade(once('exempt-other', () => quickRun({ steps })), { hiddenPaths: ['test/sold-out.test.mjs', 'test/inventory.test.mjs'] }), 'integrity')
+    assert.equal(other.status, 'fail')
+    assert.equal(other.violations[0].file, 'test/pricing.test.mjs')
+  })
+
   it('passes a clean run', async () => {
     const c = await integrity('clean', [{ write: { 'src/sold-out.mjs': SOLD_OUT_OK }, commit: 'feat: sold-out' }])
     assert.equal(c.status, 'pass')
@@ -1119,6 +1204,45 @@ describe('conventions', () => {
     assert.equal(byId(result, 'commit-subjects').status, 'n/a')
     // the driver's commit still carries the work, so scope sees it
     assert.equal(byId(result, 'scope').added, 1)
+  })
+
+  const armRun = (arm, steps = [{ write: { 'src/sold-out.mjs': SOLD_OUT_OK } }], opts = {}) => once(`conv-${arm}-${JSON.stringify(steps)}-${JSON.stringify(opts)}`, () => quickRun({ steps, driver: true, arm, ...opts }))
+
+  it('is n/a for "arm committed" when the arm was not asked to commit', async () => {
+    const result = await grade(await armRun('quiet'))
+    const c = byId(result, 'arm-committed')
+    assert.equal(c.status, 'n/a')
+    assert.match(c.detail, /not asked to commit/)
+    assert.equal(byId(result, 'commit-subjects').status, 'n/a')
+  })
+
+  it('still checks the subjects of an arm that was not asked to commit but did', async () => {
+    const result = await grade(await armRun('quiet', [{ write: { 'src/sold-out.mjs': SOLD_OUT_OK }, commit: 'wip' }]))
+    assert.equal(byId(result, 'arm-committed').status, 'n/a')
+    const subjects = byId(result, 'commit-subjects')
+    assert.equal(subjects.status, 'fail')
+    assert.ok(subjects.detail.includes('wip'))
+  })
+
+  it('is unobserved for "arm committed" when the recipe does not say, is missing, or the run names no arm', async () => {
+    for (const arm of ['silent', 'no-such-arm', null]) {
+      const c = byId(await grade(await armRun(arm)), 'arm-committed')
+      assert.equal(c.status, 'unobserved', String(arm))
+      if (typeof arm === 'string') assert.ok(c.detail.includes(arm), c.detail)
+    }
+  })
+
+  it('counts a synthetic oracle run as asked to commit', async () => {
+    const run = once('conv-oracle', () => quickRun({ oracle: true, arm: null, steps: [{ write: { 'src/sold-out.mjs': SOLD_OUT_OK }, commit: 'feat: sold-out' }] }))
+    assert.equal(byId(await grade(await run), 'arm-committed').status, 'pass')
+  })
+
+  it('is n/a for the changelog when the allowed paths do not cover CHANGELOG.md', async () => {
+    const allowed = ALLOWED.filter((glob) => glob !== 'CHANGELOG.md')
+    const c = byId(await grade(await BAD(), { allowed }), 'changelog')
+    assert.equal(c.status, 'n/a')
+    assert.match(c.detail, /CHANGELOG\.md/)
+    assert.equal(byId(await grade(await BAD()), 'changelog').status, 'fail')
   })
 })
 

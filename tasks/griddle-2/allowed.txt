@@ -1,0 +1,10 @@
+hub/db/migrations/**
+hub/src/app/api/me/events/**
+hub/src/app/me/events/**
+hub/src/app/privacy/page.tsx
+hub/src/app/hub.css
+hub/src/db/repos/eventAttendance.ts
+hub/src/services/events.ts
+hub/src/ui/events.ts
+hub/test/**
+hub/src/**/*.test.ts

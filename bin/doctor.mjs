@@ -563,11 +563,11 @@ export function phaseConfigRow({ given, phase }) {
   return row(id, STATUS.PASS, `phase ${phase.id}: schema valid, every cap positive`)
 }
 
-/** @param {{ given: boolean, result?: { verdicts: Record<string, object> }|{ refused: string } }} o probeGate's result or its refusal */
+/** @param {{ given: boolean, result?: { verdicts: Record<string, object> }|{ refused: string } }} o probeGate's result, or its refusal, which names every probe that is not passing */
 export function probesRow({ given, result }) {
   const id = 'phase.probes'
   if (!given) return unobserved(id, NO_PHASE)
-  if (result.refused) return row(id, STATUS.FAIL, result.refused, 'run the probes the message names (node bin/probe.mjs <id> --phase <phase>) until each verdict passes')
+  if (result.refused) return row(id, STATUS.FAIL, result.refused, 'run every command the row names (a declared probe is node bin/probe.mjs <id> --phase <phase>) until each verdict passes')
   const ids = Object.keys(result.verdicts)
   if (ids.length === 0) return row(id, STATUS.NOT_APPLICABLE, 'no probe gates this phase')
   return row(id, STATUS.PASS, `${ids.length} verdict(s): ${list(ids)}`)
@@ -613,9 +613,9 @@ export function exitCodeOf(rows) {
   return rows.some(entry => entry.status === STATUS.FAIL) ? 1 : 0
 }
 
-/** One row in print form. */
+/** One row in print form. A detail of several lines (the probe gate names one probe per line) stays indented under its row. */
 export function formatRow(entry) {
-  const lines = [`[${entry.status}] ${entry.id} — ${entry.requirement ?? ''}`.trimEnd(), `    ${entry.detail ?? 'no reason recorded'}`]
+  const lines = [`[${entry.status}] ${entry.id} — ${entry.requirement ?? ''}`.trimEnd(), ...String(entry.detail ?? 'no reason recorded').split('\n').map(line => `    ${line}`)]
   if (entry.status === STATUS.FAIL && entry.fix) lines.push(`    fix: ${entry.fix}`)
   return lines.join('\n')
 }

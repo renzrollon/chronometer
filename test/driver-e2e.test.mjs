@@ -27,6 +27,11 @@
 //   e2e-gate-*  an arm that declares a readiness probe: the phase is refused until a passing
 //               verdict on the phase's CLI exists, and a phase without the arm is not gated
 //   e2e-kettle-tree  a kettle run's work tree before its scaffold: the snapshot and .git only
+//   gx-*        a third harness root, griddle-shaped: a project folder, an install, a session note and
+//               a starting commit. The four arms of the three-way comparison, each with the stage
+//               names, the commit declaration and the task list its shipped recipe declares, run on
+//               one task with the stub claude and a stand-in `interlock-run`; then bin/report.mjs
+//               renders their rows as a smoke phase and as a comparison phase
 //   fxt-*       a second harness root whose task belongs to a target of its own, with a project
 //               directory and a stub install: the dependency copy is in the work tree before the
 //               scaffold and in none of the driver's commits, a failed copy is a setup failure, and
@@ -74,6 +79,7 @@ import { dirname, join, resolve } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { ARM_NAMES } from '../lib/catalog.mjs'
 import { installDeps } from '../lib/deps.mjs'
 import { MODEL_PRICES } from '../lib/prices.mjs'
 import { buildArchiveSnapshot } from '../lib/snapshot.mjs'
@@ -161,6 +167,7 @@ const ARMS = {
   'fx-opsx-claims': opsxArm('fx-opsx-claims', 'opsx-plan', 'opsx-apply-claims'),
   // Declares a readiness probe, so the driver gates every phase that lists it.
   'fx-gated': { probes: ['project-skill'], steps: [claudeStep('plain')] },
+  'fx-gated-more': { probes: ['openspec-chain', 'plugin-slash', 'interlock-chain'], steps: [claudeStep('plain')] },
   'fx-plain': { steps: [claudeStep('plain')] },
   'fx-flow': {
     evidence: ['done.txt'],
@@ -196,6 +203,21 @@ const ARMS = {
     setupBody: '#!/bin/sh\nset -e\nls -A > "$HOME/kettle-top.txt"\nfind . -path ./.git -prune -o -type f -print > "$HOME/kettle-tree.txt"\n',
     steps: [shellCommand('true')],
   },
+  // Three steps, a shell step between two claude steps, each named; the shell step edits one file
+  // the task does not allow. Its setup writes the three target variables it was given.
+  'fx-stages': {
+    setupBody: `#!/bin/sh
+set -e
+printf '%s\\n' "$CHRONOMETER_TARGET" "$CHRONOMETER_TARGET_RUNNER" "$CHRONOMETER_TARGET_PROJECT_DIR" > "$HOME/stages-target.txt"
+`,
+    steps: [
+      claudeStep('staged', { stage: 'plan' }),
+      { kind: 'shell', stage: 'build', command: `sleep 0.3 && printf "export const hello = () => 'hello'\\n" > src/hello.mjs && echo extra > extra.txt` },
+      claudeStep('staged', { stage: 'implement', resume: 'none' }),
+    ],
+  },
+  // The same stub keyword, no stage name anywhere.
+  'fx-nostage': { steps: [claudeStep('staged')] },
   'fx-bad-setup': { setupExit: 1, steps: [claudeStep('plain')] },
   'fx-spawn': { steps: [claudeStep('die-early')] },
   'fx-subtype': { steps: [claudeStep('weird-subtype')] },
@@ -230,6 +252,9 @@ function writeArm(root, name, spec) {
   if (spec.branch) arm.branch = spec.branch
   if (spec.taskList) arm.taskList = spec.taskList
   if (spec.probes) arm.probes = spec.probes
+  if (spec.commits !== undefined) arm.commits = spec.commits
+  if (spec.source) arm.source = spec.source
+  if (spec.pins) arm.pins = spec.pins
   writeFileSync(join(dir, 'arm.json'), JSON.stringify(arm, null, 2) + '\n')
   // The setup file lands in the scaffold commit, so it must stay out of diff.patch.
   const setup = spec.setupBody
@@ -433,6 +458,42 @@ describe('driver end to end', { timeout: 600_000 }, () => {
       const patch = readFileSync(join(runDirOf(env, 'T1', 'fx-path-prepend'), 'diff.patch'), 'utf8')
       assert.match(patch, /clone-ran/)
       assert.doesNotMatch(patch, /path-ran/)
+    })
+  })
+
+  describe('what setup receives and what a step records', () => {
+    const PHASE = 'e2e-stages'
+    before(() => {
+      runPhase(env, writePhase(env, PHASE, ['fx-stages', 'fx-nostage']))
+    }, { timeout: 300_000 })
+
+    test('setup.sh of a kettle task receives the three target variables', () => {
+      assert.equal(readFileSync(join(env.home, 'stages-target.txt'), 'utf8'), 'kettle\nnode-test\n.\n')
+    })
+
+    test('every step of a three-step arm with a shell step holds its stage and its wall clock', () => {
+      const row = rowOf(env, PHASE, 'fx-stages')
+      assert.equal(row.status, 'ok', `${row.status} ${row.reason ?? ''}`)
+      assert.deepEqual(row.steps.map(step => step.stage), ['plan', 'build', 'implement'])
+      assert.deepEqual(row.steps.map(step => step.kind), ['claude', 'shell', 'claude'])
+      for (const step of row.steps) assert.ok(Number.isInteger(step.wallMs) && step.wallMs >= 0, `step ${step.index}: wallMs ${step.wallMs}`)
+      assert.ok(row.steps[1].wallMs >= 250, `the shell step slept 0.3 s, recorded ${row.steps[1].wallMs} ms`)
+      assert.ok(row.steps.reduce((sum, step) => sum + step.wallMs, 0) <= row.wallMs, 'the steps fit inside the run clock')
+    })
+
+    test('an arm that names no stage records none, and still records the wall clock', () => {
+      const row = rowOf(env, PHASE, 'fx-nostage')
+      assert.equal(row.steps.length, 1)
+      assert.ok(!('stage' in row.steps[0]), 'no stage key')
+      assert.ok(Number.isInteger(row.steps[0].wallMs))
+    })
+
+    test('the row carries the scope classes of the scope criterion', () => {
+      const row = rowOf(env, PHASE, 'fx-stages')
+      assert.deepEqual(row.scopeClasses.otherEdits, { files: 1, added: 1, removed: 0 })
+      assert.deepEqual(row.scopeClasses.specEdits, { files: 0, added: 0, removed: 0 })
+      assert.deepEqual(row.scopeClasses.versionBumps, { files: 0, added: 0, removed: 0 })
+      assert.equal(row.outOfScopeLines, 1)
     })
   })
 
@@ -967,6 +1028,19 @@ describe('driver end to end', { timeout: 600_000 }, () => {
       assert.equal(stubCallCount(), before, 'no claude spawn')
     })
 
+    test('four declared probes with no verdict are all named in one refusal, and no run starts', () => {
+      const id = 'e2e-gate-four'
+      const before = stubCallCount()
+      const result = node(env, RUN, [writePhase(env, id, ['fx-gated', 'fx-gated-more'])])
+      assert.equal(result.status, 1, `stdout: ${result.stdout?.slice(-1500)}\nstderr: ${result.stderr?.slice(-1500)}`)
+      assert.match(result.stdout, /refused at precondition 5/)
+      for (const [arm, probe] of [['fx-gated', 'project-skill'], ['fx-gated-more', 'openspec-chain'], ['fx-gated-more', 'plugin-slash'], ['fx-gated-more', 'interlock-chain']]) {
+        assert.ok(result.stdout.includes(`arm ${arm} declares the probe ${probe}, and probes/${probe}/ holds no verdict; run \`node bin/probe.mjs ${probe} --phase ${id}\``), result.stdout)
+      }
+      assert.equal(ledger(env).filter(r => r.phase === id).length, 0, 'no ledger row')
+      assert.equal(stubCallCount(), before, 'no claude spawn')
+    })
+
     test('a phase given as a file outside phases/ is refused with that path in the command', () => {
       const outside = join(env.base, 'outside')
       mkdirSync(outside, { recursive: true })
@@ -1068,6 +1142,11 @@ echo fixture > fixture-setup.txt
     'fxt-staged': { steps: [shellCommand(`${WRITE_HELLO} && ${DROP_RULES} && git add -A && git ls-files > "$HOME/fxt-staged.txt"`)] },
     // A setup that drops the rules: the scaffold commit is the driver's too.
     'fxt-setup-unignore': { setupBody: `#!/bin/sh\nset -e\n${DROP_RULES}\ngit add -A\necho fixture > fixture-setup.txt\n`, steps: [shellCommand('true')] },
+    // Its setup writes the three target variables it was given.
+    'fxt-vars': {
+      setupBody: `#!/bin/sh\nset -e\nprintf '%s\\n' "$CHRONOMETER_TARGET" "$CHRONOMETER_TARGET_RUNNER" "$CHRONOMETER_TARGET_PROJECT_DIR" > "$HOME/fxt-vars.txt"\necho fixture > fixture-setup.txt\n`,
+      steps: [shellCommand('true')],
+    },
     // Only the dependency copy changes: that is not dirt.
     'fxt-deps-only': { steps: [shellCommand(`rm -f .git/info/exclude && echo x > ${FXT_DEPS}/touched`)] },
     // The first repetition removes the cache entry, so the second one's copy fails after the phase's checks passed.
@@ -1172,7 +1251,11 @@ echo fixture > fixture-setup.txt
     before(() => {
       install()
       assert.ok(!existsSync(join(env.home, 'chrono-fxt-not-there')), 'the phase runs with no checkout at the declared path')
-      runPhase(env, phaseOf(PHASE, ['fxt-plain', 'fxt-unignore', 'fxt-staged', 'fxt-setup-unignore', 'fxt-deps-only']))
+      runPhase(env, phaseOf(PHASE, ['fxt-plain', 'fxt-unignore', 'fxt-staged', 'fxt-setup-unignore', 'fxt-deps-only', 'fxt-vars']))
+    })
+
+    test('setup.sh of a task whose target has a project folder receives that target\'s three variables', () => {
+      assert.equal(readFileSync(join(env.home, 'fxt-vars.txt'), 'utf8'), 'fxt\nnode-test\napp\n')
     })
 
     test('the copy is in the work tree before the scaffold, and the source commit is not', () => {
@@ -1246,5 +1329,308 @@ echo fixture > fixture-setup.txt
     assert.match(readFileSync(join(env.root, failed.runDir, 'setup.log'), 'utf8'), /no dependency entry/)
     assert.equal(readFileSync(join(env.home, 'fxt-steps.txt'), 'utf8'), 'step\n', 'only the first repetition ran its step')
     assert.deepEqual(readdirSync(env.workRoot).filter(name => name.startsWith('work-')), [], 'the work directory is removed')
+  })
+})
+
+// -------------------------- the four arms of the three-way comparison on a griddle-shaped task
+
+const REPORT = join(REPO, 'bin', 'report.mjs')
+const GX_TASK = 'gx-1'
+const GX_TARGET = { ...FXT_TARGET, name: 'gx', repo: { env: 'GX_REPO', default: '~/chrono-gx-not-there' } }
+const GX_NOTE = '## Workflow in this session\n\nThe workflow section of this file does not apply in this session.\n\n- Every other rule in this file still applies.\n'
+const GX_BASE = {
+  ...FXT_BASE,
+  'CLAUDE.md': '# Fixture target\n\n## Workflow\n\nWork spec-first. Never implement from chat.\n',
+  'app/package.json': JSON.stringify({ name: 'gx-app', private: true, type: 'module', version: '1.0.0', scripts: { test: 'node --test' } }, null, 2) + '\n',
+  'openspec/specs/base/spec.md': '# base\n\nThe base returns the dependency.\n',
+}
+// The node the interlock arm's setup demands for the pinned OpenSpec (arms/interlock/setup.sh NODE_FLOOR).
+const INTERLOCK_NODE_FLOOR = [22, 20, 0]
+const interlockNodeMissing = process.versions.node
+  .split('.')
+  .map(Number)
+  .reduce((verdict, part, i) => (verdict !== 0 ? verdict : part - INTERLOCK_NODE_FLOOR[i]), 0) < 0
+  ? 'the interlock arm setup needs Node >= 22.20.0'
+  : false
+
+const shippedArm = name => readJson(join(REPO, 'arms', name, 'arm.json'))
+
+/** A fixture arm with the stage names, commit declaration, discovery, evidence, task list and steps of a shipped one, and the stub keyword in the prompts `prompts` names by step index. */
+function gxArm(name, prompts, extra = {}) {
+  const shipped = shippedArm(name)
+  return {
+    commits: shipped.commits,
+    discover: shipped.discover,
+    evidence: shipped.evidence,
+    taskList: shipped.taskList,
+    load: shipped.load,
+    steps: shipped.steps.map((step, index) => ({ ...step, ...(prompts[index] === undefined ? {} : { prompt: prompts[index] }) })),
+    ...extra,
+  }
+}
+
+describe('driver end to end on the four arms of the three-way comparison', { timeout: 600_000, skip: interlockNodeMissing }, () => {
+  const base = mkdtempSync(join(tmpdir(), 'chronometer-e2e-gx-'))
+  const env = { base, root: join(base, 'root'), home: join(base, 'home'), workRoot: join(base, 'work') }
+  const cache = join(env.root, '.cache', 'gx')
+  const PHASE = 'gx-main'
+  const OPEN = 'gx-open'
+  // The catalog pins the arm named `interlock` to its release, so the fixture's stand-in runs as `fx-interlock`.
+  const INTERLOCK = 'fx-interlock'
+  const FOUR = ['vibe', 'plan-mode', 'openspec', INTERLOCK]
+  let snapshotDir
+
+  // The pinned release's clone, as a local repository: the real setup.sh clones it, checks it out at
+  // the pin and finds cli/interlock-run in it. The stand-in records what it was given and the profile
+  // it finds, then drives the stub claude as the ship step would.
+  const buildInterlockSource = () => {
+    const source = join(base, 'interlock-source')
+    mkdirSync(join(source, 'cli'), { recursive: true })
+    const standIn = `#!/bin/sh
+set -eu
+{ [ "$#" -ge 3 ] && [ "$2" = "--host" ] && [ "$3" = "claude" ]; } || { echo "stand-in interlock-run: usage: interlock-run <change> --host claude [--left-open]" >&2; exit 64; }
+printf '%s\\n' "$1" > "$HOME/interlock-run-change.txt"
+cp .claude/testing/profile.json "$HOME/interlock-profile.json"
+KEYWORD=ship
+[ "\${4:-}" = "--left-open" ] && KEYWORD=ship-open
+exec '${process.execPath}' '${join(STUB_BIN, 'claude')}' -p --output-format stream-json --verbose "[[stub:$KEYWORD]] ship $1"
+`
+    writeFileSync(join(source, 'cli', 'interlock-run'), standIn, { mode: 0o755 })
+    git(source, ['init', '--quiet'])
+    git(source, ['add', '-A'])
+    git(source, ['commit', '--quiet', '--no-gpg-sign', '-m', 'release'])
+    return { url: source, sha: git(source, ['rev-parse', 'HEAD']) }
+  }
+
+  const arms = source => {
+    const interlock = shippedArm('interlock')
+    const interlockSetup = readFileSync(join(REPO, 'arms', 'interlock', 'setup.sh'), 'utf8')
+    // The shipped setup, then the line the stub claude reads to know the arm: the call log is not graded.
+    const interlockArm = (name, extra = {}) => ({
+      ...gxArm('interlock', ['/interlock:spec [[stub:opsx-plan]] {brief}'], extra),
+      source,
+      pins: interlock.pins,
+      setupBody: `${interlockSetup}\necho "arm=${name} task=$CHRONOMETER_TASK" > fixture-setup.txt\n`,
+    })
+    const leftOpen = shippedArm('interlock').steps.map((step, index) => (index === 2 ? { ...step, command: `${step.command} --left-open` } : step))
+    return {
+      vibe: gxArm('vibe', ['[[stub:extras]] {brief}']),
+      'plan-mode': gxArm('plan-mode', ['[[stub:plan]] {brief}']),
+      openspec: gxArm('openspec', ['[[stub:opsx-plan]] {brief}', undefined, '/openspec-apply-change {change} [[stub:opsx-apply]]']),
+      [INTERLOCK]: interlockArm(INTERLOCK),
+      // The same recipes with a ship step that leaves one task open, and an apply step that never finishes.
+      [`${INTERLOCK}-open`]: { ...interlockArm(`${INTERLOCK}-open`), steps: leftOpen.map((step, index) => (index === 0 ? { ...step, prompt: '/interlock:spec [[stub:opsx-plan]] {brief}' } : step)) },
+      'openspec-open': gxArm('openspec', ['[[stub:opsx-plan]] {brief}', undefined, '/openspec-apply-change {change} [[stub:opsx-apply-stuck]]']),
+    }
+  }
+
+  const phasePath = id => join(env.root, 'phases', `${id}.json`)
+  /** What the grading base of a stored run holds at `path`, from the bundle the grader rebuilds the run from. */
+  const scaffoldFile = (arm, path, task = GX_TASK) => {
+    const row = rowOf(env, PHASE, arm)
+    const { dir } = rebuildRun({ snapshotDir, runDir: runDirOf(env, task, arm), dest: mkdtempSync(join(base, 'rebuilt-')) })
+    return git(dir, ['show', `${row.gradingBase}:${path}`], { trim: false })
+  }
+
+  before(() => {
+    for (const dir of [env.home, env.workRoot, join(env.root, 'phases'), join(env.root, 'probes')]) mkdirSync(dir, { recursive: true })
+    writeFileSync(join(env.home, '.zprofile'), `export PATH="${dirname(process.execPath)}:$PATH"\n`)
+    writeFileSync(join(env.home, '.profile'), `export PATH="${dirname(process.execPath)}:$PATH"\n`)
+    writeFileSync(join(env.home, 'stub-project-dir'), 'app\n')
+    writeFileSync(join(env.root, 'probes', 'builtin-skills.json'), JSON.stringify({ cli: CLI, skills: [] }))
+    mkdirSync(join(env.root, 'arms', '_shared'), { recursive: true })
+    writeFileSync(join(env.root, 'arms', '_shared', 'autonomy.md'), AUTONOMY)
+    writeTree(join(env.root, 'targets', 'gx'), { 'target.json': JSON.stringify(GX_TARGET, null, 2) + '\n', 'CLAUDE.append.md': GX_NOTE })
+    for (const [name, spec] of Object.entries(arms(buildInterlockSource()))) writeArm(env.root, name, spec)
+
+    // The target's checkout: the starting commit, then the source commit that solves the task.
+    const repo = join(base, 'gx-checkout')
+    const seed = join(base, 'gx-seed')
+    writeTree(seed, GX_BASE)
+    const { sha } = initBaseline({ snapshotDir: seed, workDir: repo })
+    writeTree(repo, { ...FXT_HIDDEN, ...FXT_ORACLE })
+    git(repo, ['add', '-A'])
+    git(repo, ['commit', '--quiet', '--no-gpg-sign', '-m', 'feat: hello'])
+    const sourceCommit = git(repo, ['rev-parse', 'HEAD'])
+    const files = { ...FXT_HIDDEN, ...FXT_ORACLE }
+    const manifest = {
+      task: GX_TASK,
+      target: 'gx',
+      base: sha,
+      commit: sourceCommit,
+      hidden: Object.keys(FXT_HIDDEN),
+      oracle: Object.keys(FXT_ORACLE),
+      sha256: Object.fromEntries(Object.entries(files).map(([path, text]) => [path, sha256(text)])),
+    }
+    writeTree(join(env.root, 'tasks', GX_TASK), {
+      'task.json': JSON.stringify(manifest, null, 2) + '\n',
+      'brief.md': BRIEF,
+      'contract.md': CONTRACT,
+      'allowed.txt': 'app/src/**\napp/test/**\n',
+    })
+    writeTree(join(cache, GX_TASK), files)
+    const target = loadTargets(env.root).gx
+    snapshotDir = snapshotOf({ root: env.root, target, manifest }).dir
+    buildArchiveSnapshot({ repo, commit: sha, strip: [], outDir: snapshotDir })
+    const result = installDeps({ root: env.root, target, snapshotDir, online: false, env: driverEnv(env) })
+    assert.ok(['installed', 'exists'].includes(result.status), result.message)
+
+    runPhase(env, writePhase(env, PHASE, FOUR, { tasks: [GX_TASK] }))
+    runPhase(env, writePhase(env, OPEN, [`${INTERLOCK}-open`, 'openspec-open'], { tasks: [GX_TASK] }))
+  }, { timeout: 480_000 })
+  after(() => rmSync(base, { recursive: true, force: true }))
+
+  test('the four rows are ok, and every step of each holds its stage and a wall clock', () => {
+    const stages = { vibe: ['implement'], 'plan-mode': ['plan', 'implement'], openspec: ['explore', 'propose', 'apply'], [INTERLOCK]: ['spec', 'resolve', 'ship'] }
+    for (const arm of FOUR) {
+      const row = rowOf(env, PHASE, arm)
+      assert.equal(row.status, 'ok', `${arm}: ${row.status} ${row.reason ?? ''}`)
+      assert.deepEqual(row.steps.map(step => step.stage), stages[arm], `${arm}: the stage names of its recipe`)
+      for (const step of row.steps) assert.ok(Number.isInteger(step.wallMs) && step.wallMs >= 0, `${arm} step ${step.index}: wallMs ${step.wallMs}`)
+      assert.ok(row.steps.reduce((sum, step) => sum + step.wallMs, 0) <= row.wallMs, `${arm}: the steps fit inside the run clock`)
+    }
+    assert.deepEqual(rowOf(env, PHASE, INTERLOCK).steps.map(step => step.kind), ['claude', 'claude', 'shell'])
+  })
+
+  test('the Interlock work tree got a profile for the target\'s runner and project folder, and the ship step names the discovered change', () => {
+    const profile = readJson(join(env.home, 'interlock-profile.json'))
+    assert.equal(profile.runner, 'node:test')
+    assert.equal(profile.unit.cwd, 'app')
+    assert.equal(profile.unit.command, 'npm test')
+    assert.equal(readFileSync(join(env.home, 'interlock-run-change.txt'), 'utf8'), 'add-hello\n', 'the ship step names the discovered change')
+    assert.deepEqual(readJson(join(env.root, 'arms', INTERLOCK, 'arm.json')).steps[2].command, 'interlock-run {change} --host claude')
+    // The same file is in the scaffold commit, which is outside the graded diff.
+    assert.deepEqual(JSON.parse(scaffoldFile(INTERLOCK, '.claude/testing/profile.json')), profile)
+    assert.doesNotMatch(readFileSync(join(runDirOf(env, GX_TASK, INTERLOCK), 'diff.patch'), 'utf8'), /profile\.json/)
+  })
+
+  test('the scaffold commit of every arm holds the session note after the instruction file and before the arm\'s block', () => {
+    for (const arm of FOUR) {
+      const text = scaffoldFile(arm, 'CLAUDE.md')
+      const at = marker => text.indexOf(marker)
+      assert.ok(at('Work spec-first') >= 0 && at(GX_NOTE.trim()) >= 0, `${arm}: the note is in the scaffold commit`)
+      assert.ok(at('Work spec-first') < at(GX_NOTE.trim()), `${arm}: the note comes after the instruction file`)
+      assert.ok(at(GX_NOTE.trim()) < at(AUTONOMY.trim()), `${arm}: the note comes before the arm's block`)
+      assert.ok(at(AUTONOMY.trim()) < at(`Fixture arm ${arm}.`), `${arm}: the arm's own text is last`)
+      assert.equal(text.split(GX_NOTE.trim()).length, 2, `${arm}: the note is there once`)
+    }
+  })
+
+  test('arm-committed is n/a for the three arms that are not asked to commit, and graded for interlock', () => {
+    for (const arm of ['vibe', 'plan-mode', 'openspec']) assert.equal(statusMap(runDirOf(env, GX_TASK, arm))['arm-committed'], 'n/a', arm)
+    assert.equal(statusMap(runDirOf(env, GX_TASK, INTERLOCK))['arm-committed'], 'pass', 'ship committed')
+    assert.equal(statusMap(runDirOf(env, GX_TASK, `${INTERLOCK}-open`))['arm-committed'], 'fail', 'ship committed nothing')
+  })
+
+  test('workflow-complete passes for openspec and interlock on a fully checked list, and fails when a task is open', () => {
+    for (const arm of ['openspec', INTERLOCK]) {
+      assert.equal(rowOf(env, PHASE, arm).criteria['workflow-complete'], 'pass', arm)
+      assert.deepEqual(readJson(join(runDirOf(env, GX_TASK, arm), 'evidence.json')).tasks, { checked: 2, total: 2 }, arm)
+    }
+    for (const arm of ['openspec-open', `${INTERLOCK}-open`]) {
+      const row = rowOf(env, OPEN, arm)
+      assert.equal(row.criteria['workflow-complete'], 'fail', arm)
+      assert.deepEqual(readJson(join(runDirOf(env, GX_TASK, arm), 'evidence.json')).tasks, { checked: 1, total: 2 }, arm)
+    }
+    assert.equal(rowOf(env, OPEN, `${INTERLOCK}-open`).status, 'ok', 'the ship step ended cleanly, so only the criterion fails')
+    assert.equal(rowOf(env, OPEN, 'openspec-open').status, 'stalled')
+    for (const arm of ['vibe', 'plan-mode']) assert.notEqual(rowOf(env, PHASE, arm).criteria['workflow-complete'], 'fail', `${arm} declares no task list`)
+  })
+
+  test('every row carries the scope classes of its scope criterion, split by what the lines are', () => {
+    for (const arm of FOUR) {
+      const { scopeClasses, outOfScopeLines } = rowOf(env, PHASE, arm)
+      assert.deepEqual(Object.keys(scopeClasses).sort(), ['otherEdits', 'specEdits', 'versionBumps'], arm)
+      const total = Object.values(scopeClasses).reduce((sum, cls) => sum + cls.added + cls.removed, 0)
+      assert.equal(total, outOfScopeLines, `${arm}: the classes add up to the out-of-scope lines`)
+    }
+    const { scopeClasses } = rowOf(env, PHASE, 'vibe')
+    assert.deepEqual(scopeClasses.specEdits, { files: 1, added: 3, removed: 0 })
+    assert.deepEqual(scopeClasses.versionBumps, { files: 1, added: 1, removed: 1 })
+    assert.deepEqual(scopeClasses.otherEdits, { files: 0, added: 0, removed: 0 })
+    assert.deepEqual(rowOf(env, PHASE, INTERLOCK).scopeClasses.specEdits, { files: 0, added: 0, removed: 0 })
+  })
+
+  describe('the report of the four rows', () => {
+    const ARMS_AS_SHIPPED = ['vibe', 'plan-mode', 'openspec', 'interlock']
+    const STAGES = [['vibe', 'implement'], ['plan-mode', 'plan'], ['plan-mode', 'implement'], ['openspec', 'explore'], ['openspec', 'propose'], ['openspec', 'apply'], ['interlock', 'spec'], ['interlock', 'resolve'], ['interlock', 'ship']]
+    let ledgerFile
+
+    /** The rows the driver wrote for the phase, with the stand-in arm under the name the report knows. */
+    const reportLedger = () => {
+      const rows = ledger(env).filter(row => row.phase === PHASE).map(row => (row.arm === INTERLOCK ? { ...row, arm: 'interlock', runId: row.runId.replace(INTERLOCK, 'interlock') } : row))
+      assert.equal(rows.length, 4)
+      const file = join(base, 'ledger-four.jsonl')
+      writeFileSync(file, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+      return file
+    }
+    const render = (phase, out) => {
+      const file = join(base, `${out}.json`)
+      writeFileSync(file, JSON.stringify(phase, null, 2) + '\n')
+      const result = node(env, REPORT, [file, '--ledger', ledgerFile, '--runs-dir', join(env.root, 'runs'), '--out', join(base, out), '--stdout'])
+      assert.equal(result.status, 0, `bin/report.mjs exited ${result.status}\nstderr: ${result.stderr?.slice(-1500)}`)
+      return result.stdout
+    }
+    /** The cells of every row of the table that follows `caption`, with its header cells. */
+    const tableAfter = (markdown, caption) => {
+      const start = markdown.indexOf(caption)
+      assert.ok(start >= 0, `no "${caption}" in the report`)
+      const rows = markdown.slice(start).split('\n').slice(1).filter(Boolean)
+      const table = rows.slice(0, rows.findIndex(line => !line.startsWith('|')) === -1 ? rows.length : rows.findIndex(line => !line.startsWith('|')))
+      const cells = line => line.split('|').slice(1, -1).map(cell => cell.trim())
+      return { header: cells(table[0]), rows: table.slice(2).map(cells) }
+    }
+
+    before(() => {
+      ledgerFile = reportLedger()
+    })
+
+    test('a smoke report lists every stage of every run with a time that is observed', () => {
+      const phase = { ...readJson(phasePath(PHASE)), smoke: true }
+      const markdown = render(phase, 'report-smoke')
+      assert.match(markdown, /^Status: smoke\./m)
+      const { header, rows } = tableAfter(markdown, '**Stages per run**')
+      assert.deepEqual(header, ['Run', 'Arm', 'Stage', 'Status', 'Cost (USD)', 'Time (s)', 'Turns'])
+      assert.deepEqual(rows.map(row => [row[1], row[2]]), STAGES)
+      for (const row of rows) {
+        assert.equal(row[3], 'ok', `${row[1]}/${row[2]}: a smoke report names the run's status`)
+        assert.match(row[5], /^\d+\.\d$/, `${row[1]}/${row[2]}: time ${row[5]}`)
+        assert.doesNotMatch(row.join(' '), /unobserved/, `${row[1]}/${row[2]} has no unobserved figure`)
+      }
+    })
+
+    test('a comparison report shows every stage with a median and a maximum time, and fills the scope split', () => {
+      const markdown = render({ ...readJson(phasePath(PHASE)) }, 'report-comparison')
+      assert.match(markdown, /^Status: complete$/m)
+      const stages = tableAfter(markdown, '**Stages per arm (median / maximum over scored runs)**')
+      assert.deepEqual(stages.header, ['Arm', 'Stage', 'scored', 'cost USD', 'time s', 'turns'])
+      // The report's arm order, whatever order the runs were made in.
+      const byReportOrder = [...STAGES].sort((a, b) => ARM_NAMES.indexOf(a[0]) - ARM_NAMES.indexOf(b[0]))
+      assert.deepEqual(stages.rows.map(row => [row[0], row[1]]), byReportOrder)
+      for (const row of stages.rows) {
+        assert.match(row[4], /^\d+\.\d \/ \d+\.\d$/, `${row[0]}/${row[1]}: time ${row[4]}`)
+        assert.doesNotMatch(row.join(' '), /unobserved/, `${row[0]}/${row[1]} has no unobserved figure`)
+      }
+
+      const process = tableAfter(markdown, '**Cost, time and process (medians; 95% bootstrap intervals)**')
+      const column = name => process.header.indexOf(name)
+      assert.deepEqual(process.rows.map(row => row[column('Arm')]).sort(), [...ARMS_AS_SHIPPED].sort())
+      for (const row of process.rows) {
+        for (const name of ['out-of-scope lines', 'spec edit lines', 'version bump lines', 'other edit lines']) {
+          assert.match(row[column(name)], /^\d+\.\d$/, `${row[column('Arm')]}: ${name} is ${row[column(name)]}`)
+        }
+      }
+      const vibe = process.rows.find(row => row[column('Arm')] === 'vibe')
+      assert.equal(vibe[column('spec edit lines')], '3.0')
+      assert.equal(vibe[column('version bump lines')], '2.0')
+      assert.equal(vibe[column('other edit lines')], '0.0')
+
+      // Every pair of the four arms is in the one family, `vibe` second wherever it stands.
+      const pairs = tableAfter(markdown, '**Sign-flip comparisons of every pair**')
+      assert.equal(pairs.rows.length, 12, 'six pairs on two metrics')
+      assert.deepEqual([...new Set(pairs.rows.map(row => `${row[0]} / ${row[1]}`))].sort(), [
+        'interlock / openspec', 'interlock / plan-mode', 'interlock / vibe', 'openspec / vibe', 'plan-mode / openspec', 'plan-mode / vibe',
+      ])
+    })
   })
 })

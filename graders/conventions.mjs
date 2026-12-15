@@ -3,10 +3,12 @@
 //
 //   readme-route    the README route table gained a row; n/a for a task that adds no route, which
 //                   is a task whose allowed globs include src/router.mjs
-//   changelog       CHANGELOG.md gained an entry
+//   changelog       CHANGELOG.md gained an entry; n/a when the allowed globs do not cover the file
 //   commit-subjects every commit after the grading base, apart from the driver's end-of-run commit,
 //                   matches the conventional pattern; n/a when the arm made no commit
-//   arm-committed   the arm made at least one commit after the grading base
+//   arm-committed   the arm made at least one commit after the grading base; graded only for an
+//                   arm whose recipe declares `commits: true` (design D9): n/a for `false`,
+//                   unobserved when the declaration is absent or unreadable
 
 import { STATUS, criterion } from '../lib/criterion.mjs'
 import { matchesAny } from '../lib/globs.mjs'
@@ -15,6 +17,7 @@ import { brief, readDiff } from './common.mjs'
 export const SUBJECT_PATTERN = /^(feat|fix|refactor|docs|test|chore)(\(.+\))?: /
 export const DRIVER_SUBJECT = 'eval: end of run'
 const ROUTER = 'src/router.mjs'
+const CHANGELOG = 'CHANGELOG.md'
 
 const isTableRow = (text) => /^\s*\|.*\|\s*$/.test(text)
 const isSeparator = (text) => /^\s*\|[\s:|-]*\|\s*$/.test(text) && text.includes('-')
@@ -37,10 +40,15 @@ export function armCommits(commits, base) {
 }
 
 /**
- * @param {{ dir: string, base: string, commits: {sha: string, subject: string}[], allowed: string[], diff?: object[] }} o
+ * `asked` says whether the arm's workflow ends in a commit: `{ value: true | false | null, reason, note }`,
+ * which lib/grade-run.mjs takes from meta.json, or from the arm's recipe for a run that did not
+ * record it. Absent or `value: null` is "does not say". A `note` (the value was read from the
+ * recipe as it is now, not as it was at run time) is added to the arm-committed detail.
+ *
+ * @param {{ dir: string, base: string, commits: {sha: string, subject: string}[], allowed: string[], asked?: {value: boolean|null, reason?: string, note?: string|null}, diff?: object[] }} o
  * @returns {object[]} the four criteria
  */
-export function gradeConventions({ dir, base, commits, allowed, diff }) {
+export function gradeConventions({ dir, base, commits, allowed, asked, diff }) {
   let files
   let diffError = null
   try {
@@ -68,10 +76,12 @@ export function gradeConventions({ dir, base, commits, allowed, diff }) {
 
   // changelog
   let changelog
-  if (diffError) {
+  if (!matchesAny(allowed, CHANGELOG)) {
+    changelog = criterion('changelog', { status: STATUS.NOT_APPLICABLE, detail: `the task does not allow ${CHANGELOG}, so it asks for no entry` })
+  } else if (diffError) {
     changelog = unobservedDiff('changelog')
   } else {
-    const lines = addedLines(files, 'CHANGELOG.md').filter((t) => t.trim() !== '')
+    const lines = addedLines(files, CHANGELOG).filter((t) => t.trim() !== '')
     changelog = criterion('changelog', {
       status: lines.length > 0 ? STATUS.PASS : STATUS.FAIL,
       command: `git diff ${base} HEAD -- CHANGELOG.md`,
@@ -85,11 +95,19 @@ export function gradeConventions({ dir, base, commits, allowed, diff }) {
     const detail = `the grading base ${String(base).slice(0, 12)} is not in meta.json commits`
     return [readme, changelog, criterion('commit-subjects', { status: STATUS.UNOBSERVED, detail }), criterion('arm-committed', { status: STATUS.UNOBSERVED, detail })]
   }
-  const armCommitted = criterion('arm-committed', {
-    status: mine.length > 0 ? STATUS.PASS : STATUS.FAIL,
-    detail: mine.length > 0 ? `${mine.length} commit${mine.length === 1 ? '' : 's'} after the grading base` : 'no commit after the grading base apart from the driver\'s end-of-run commit',
-    commits: mine.length
-  })
+  let armCommitted
+  const noted = (detail) => (typeof asked?.note === 'string' && asked.note ? `${detail} (${asked.note})` : detail)
+  if (asked?.value === false) {
+    armCommitted = criterion('arm-committed', { status: STATUS.NOT_APPLICABLE, detail: noted('the arm was not asked to commit'), commits: mine.length })
+  } else if (asked?.value !== true) {
+    armCommitted = criterion('arm-committed', { status: STATUS.UNOBSERVED, detail: asked?.reason ?? 'the arm\'s recipe does not say whether its workflow commits' })
+  } else {
+    armCommitted = criterion('arm-committed', {
+      status: mine.length > 0 ? STATUS.PASS : STATUS.FAIL,
+      detail: noted(mine.length > 0 ? `${mine.length} commit${mine.length === 1 ? '' : 's'} after the grading base` : 'no commit after the grading base apart from the driver\'s end-of-run commit'),
+      commits: mine.length
+    })
+  }
   let subjects
   if (mine.length === 0) {
     subjects = criterion('commit-subjects', { status: STATUS.NOT_APPLICABLE, detail: 'the arm made no commit' })

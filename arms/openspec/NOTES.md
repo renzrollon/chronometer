@@ -34,3 +34,7 @@ The workflow is complete when the change was implemented, not when it was planne
 ## Known limit
 
 Run-time `openspec` calls still read the runner's global configuration. Only the install is isolated, because the skills call the CLI from the model's shell, which the arm does not wrap.
+
+## Stages and commits
+
+Stages: `explore`, `propose`, `apply`, one per step. The arm declares `commits: false`: no step asks for a commit, and the autonomy block stops apply before archive, so a run with none is not asked.

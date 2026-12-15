@@ -9,10 +9,12 @@
     "planFile": { "glob": "{cfg}/plans/*.md" }
   },
   "evidence": ["{cfg}/plans/*.md"],
+  "commits": false,
   "steps": [
-    { "kind": "claude", "prompt": "{brief}", "flags": [], "resume": "none", "permissionMode": "plan" },
+    { "kind": "claude", "stage": "plan", "prompt": "{brief}", "flags": [], "resume": "none", "permissionMode": "plan" },
     {
       "kind": "claude",
+      "stage": "implement",
       "prompt": "The plan at {planFile} is approved. Implement it now.",
       "flags": [],
       "resume": "last"

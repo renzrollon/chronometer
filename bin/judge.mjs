@@ -2,8 +2,16 @@
 // The model judge (spec: judged-grading; design "Judge", D6, D22).
 //
 //   node bin/judge.mjs <phase-id | phases/<id>.json> [--judge-model M] [--friction] [--seed N]
-//                      [--force] [--dry-run] [--ledger FILE] [--runs-dir DIR] [--snapshot DIR]
+//                      [--force] [--dry-run] [--ledger FILE] [--runs-dir DIR]
 //                      [--timeout-minutes N] [--auth-var NAME]
+//
+// The harness root is `CHRONOMETER_ROOT` when set, as for the driver (lib/grade-run.mjs
+// harnessRoot): phases, tasks, targets, snapshots, runs and the ledger are read under it, and the
+// roots `runProtectedRoots` lists stay out of the judge's reach. Each run is judged against the
+// conventions its own target names (the target's rules module, `JUDGE_FACTS`), read from the
+// snapshot of the run's own task. A run of a target that names none is listed, not judged. Before
+// any call, a dry run included, the judge refuses to start when the snapshot of a listed task is
+// not built or a section the target names is missing or empty in it.
 //
 // For every scored (`ok`) run of the phase it builds blind, stripped prompts with
 // lib/judge-prep.mjs: each pair of runs in one task and repetition, per dimension, in both
@@ -43,7 +51,9 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { loadRules } from '../lib/catalog.mjs'
 import { cleanChildEnv, loginShellArgv } from '../lib/env.mjs'
+import { harnessRoot } from '../lib/grade-run.mjs'
 import {
   armScrubTerms,
   combineOrders,
@@ -55,10 +65,10 @@ import {
 } from '../lib/judge-prep.mjs'
 import { readRows } from '../lib/ledger.mjs'
 import { assertClaudeCli } from '../lib/phase.mjs'
-import { assertScratchRootOutside, protectedRoots, realish } from '../lib/scratch.mjs'
+import { assertScratchRootOutside, realish, runProtectedRoots } from '../lib/scratch.mjs'
 import { createConfigDir } from '../lib/workdir.mjs'
 import { DIMENSIONS, loadBriefs, loadConventions } from '../judge/rubric.mjs'
-import { cacheDir, loadTargets } from '../lib/targets.mjs'
+import { loadTargets, snapshotOf } from '../lib/targets.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -73,23 +83,27 @@ export const FRICTION_MAX_CHARS = 400_000
 
 // --- reading a stored run -------------------------------------------------------
 
+const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+
+/** The manifest of a task under the harness root, or null when it is unreadable. */
+export function readTaskManifest(task, root = ROOT) {
+  return typeof task === 'string' && TASK_ID.test(task) ? tryJson(join(root, 'tasks', task, 'task.json')) : null
+}
+
 /** The target a run's task names, read from the task manifest; null when the manifest is unreadable or names none. */
 export function targetNameOfTask(task, root = ROOT) {
-  const manifest = typeof task === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(task) ? tryJson(join(root, 'tasks', task, 'task.json')) : null
+  const manifest = readTaskManifest(task, root)
   return typeof manifest?.target === 'string' && manifest.target !== '' ? manifest.target : null
 }
 
-/** The only target the judge's prompts and rubric are written for. */
-export const JUDGED_TARGET = 'kettle'
-
-/** Why a run of another target is listed and not judged. */
-export const notJudgedReason = target => `target ${target ?? '(unknown)'} is not supported by the judge yet`
+/** Why a run is listed and not judged: its target names no conventions for the judge. */
+export const notJudgedReason = target => `target ${target ?? '(unknown)'} gives the judge no conventions`
 
 export const runIdOf = row => row.runId ?? `${row.task}-${row.arm}-${row.rep}`
 
 /** `runs/<stamp>/<task>/<arm>/<rep>`: the row's own `runDir`, else built from its stamp. */
-export function runDirOf(row, runsDir = join(ROOT, 'runs')) {
-  if (typeof row.runDir === 'string' && row.runDir) return isAbsolute(row.runDir) ? row.runDir : join(ROOT, row.runDir)
+export function runDirOf(row, runsDir = join(ROOT, 'runs'), root = ROOT) {
+  if (typeof row.runDir === 'string' && row.runDir) return isAbsolute(row.runDir) ? row.runDir : join(root, row.runDir)
   if (typeof row.stamp === 'string' && row.stamp) return join(runsDir, row.stamp, row.task, row.arm, String(row.rep))
   return null
 }
@@ -155,8 +169,8 @@ function transcriptText(dir, max = FRICTION_MAX_CHARS) {
  * transcript }`, plus the run's directory. A missing modelUsage or diff stays null, which the
  * batch turns into an excluded reason; nothing is guessed. The transcript is read only when asked.
  */
-export function loadRun(row, { runsDir, friction = false } = {}) {
-  const dir = runDirOf(row, runsDir)
+export function loadRun(row, { runsDir, root = ROOT, friction = false } = {}) {
+  const dir = runDirOf(row, runsDir, root)
   const run = { id: runIdOf(row), task: row.task, rep: row.rep, arm: row.arm, status: row.status, dir, modelUsage: null, diff: null, transcript: null }
   if (!dir || !existsSync(dir)) return run
   run.modelUsage = row.modelUsage && typeof row.modelUsage === 'object' ? row.modelUsage : modelUsageFromSteps(dir)
@@ -269,15 +283,68 @@ const orderCache = (existing, pair, dimension, order, judgeModel) => {
 }
 
 /**
- * The runs the judge takes, and the rest with the reason. The rubric and briefs are kettle's, so a
- * run whose target is another one is listed, not judged; a dry run leaves out the same runs.
+ * The runs the judge takes, and the rest with the reason. A run is judged against the conventions
+ * and the description of its own target, which it carries as `conventions` and `description`; a
+ * run without conventions belongs to a target that names none, so it is listed, never judged
+ * against another target's. A dry run leaves out the same runs.
  */
 export function splitByTarget(allRuns) {
-  const runs = allRuns.filter(run => run.target === undefined || run.target === JUDGED_TARGET)
-  const notJudged = allRuns
-    .filter(run => !runs.includes(run))
-    .map(run => ({ id: run.id, target: run.target, reason: notJudgedReason(run.target) }))
+  const takes = run => typeof run.conventions === 'string' && run.conventions.trim() !== ''
+  const runs = allRuns.filter(takes)
+  const notJudged = allRuns.filter(run => !takes(run)).map(run => ({ id: run.id, target: run.target ?? null, reason: notJudgedReason(run.target) }))
   return { runs, notJudged }
+}
+
+const isFacts = facts =>
+  typeof facts?.description === 'string' &&
+  facts.description.trim() !== '' &&
+  Array.isArray(facts.sections) &&
+  facts.sections.length > 0 &&
+  facts.sections.every(section => typeof section?.name === 'string' && section.heading instanceof RegExp)
+
+/**
+ * What the judge needs of every listed task, read under the harness root: the target the task
+ * names, and for a target whose rules module exports `JUDGE_FACTS`, its description and the named
+ * sections of the task's own snapshot. A target with no such export, or a task whose manifest names
+ * no declared target, gets no facts and its runs are left unjudged. Throws, naming every problem,
+ * when a listed task of a target with facts has a snapshot that is not built or a named section
+ * that is missing or empty in it: judging one task against fewer rules than another would not show
+ * in any table.
+ *
+ * @returns {Promise<Map<string, { target: string | null, facts: { description: string, conventions: string } | null }>>}
+ */
+export async function resolveJudgeFacts({ root, tasks, rulesOf = loadRules }) {
+  const targets = loadTargets(root)
+  const byTask = new Map()
+  const problems = []
+  for (const task of [...new Set(tasks)].sort()) {
+    const manifest = readTaskManifest(task, root)
+    const name = typeof manifest?.target === 'string' && manifest.target !== '' ? manifest.target : null
+    const entry = { target: name, facts: null }
+    byTask.set(task, entry)
+    if (name === null || !Object.hasOwn(targets, name)) continue
+    const rules = await rulesOf(name)
+    if (!isFacts(rules?.JUDGE_FACTS)) continue
+    const { description, sections } = rules.JUDGE_FACTS
+    let dir
+    try {
+      dir = snapshotOf({ root, target: targets[name], manifest }).dir
+    } catch (error) {
+      problems.push(`task ${task}: ${error.message}`)
+      continue
+    }
+    if (!existsSync(dir)) {
+      problems.push(`the snapshot of ${task} is not built (${dir}); build it with: node bin/tasks.mjs oracle ${task}`)
+      continue
+    }
+    const read = loadConventions(dir, sections)
+    for (const problem of read.problems) {
+      problems.push(`task ${task}: the section "${problem.section}" is ${problem.reason === 'missing' ? 'missing from' : 'empty in'} the CLAUDE.md of its snapshot (${dir})`)
+    }
+    if (read.problems.length === 0) entry.facts = { description, conventions: read.text }
+  }
+  if (problems.length) throw new Error(`the judge refuses to start, before any call:\n  ${problems.join('\n  ')}`)
+  return byTask
 }
 
 const notJudgedText = notJudged => (notJudged.length ? `; not judged: ${notJudged.map(e => `${e.id} (${e.reason})`).join(', ')}` : '')
@@ -293,7 +360,6 @@ export async function judgeBatch({
   runs: allRuns,
   phaseId = null,
   judgeModel,
-  conventions,
   briefs,
   dimensions = DIMENSIONS,
   friction = false,
@@ -306,7 +372,7 @@ export async function judgeBatch({
   onProgress = () => {}
 }) {
   const { runs, notJudged } = splitByTarget(allRuns)
-  const batch = prepareJudgeBatch({ runs, dimensions, conventions, briefs, judgeModel, friction, seed, extraTerms, ...(newNonce ? { newNonce } : {}) })
+  const batch = prepareJudgeBatch({ runs, dimensions, briefs, judgeModel, friction, seed, extraTerms, ...(newNonce ? { newNonce } : {}) })
   const byId = new Map(runs.map(run => [run.id, run]))
   const files = new Map()
   const fileFor = run => {
@@ -488,7 +554,6 @@ function parseArgs(argv) {
     else if (arg === '--seed') options.seed = value()
     else if (arg === '--ledger') options.ledger = value()
     else if (arg === '--runs-dir') options.runsDir = value()
-    else if (arg === '--snapshot') options.snapshot = value()
     else if (arg === '--auth-var') options.authVar = value()
     else if (arg === '--timeout-minutes') options.timeoutMinutes = Number(value())
     else if (arg.startsWith('--')) throw new Error(`unknown option ${arg}`)
@@ -497,23 +562,25 @@ function parseArgs(argv) {
   return { options, positional }
 }
 
-function loadPhase(arg) {
-  const file = arg.endsWith('.json') ? resolve(arg) : join(ROOT, 'phases', `${arg}.json`)
+function loadPhase(arg, root = ROOT) {
+  const file = arg.endsWith('.json') ? resolve(arg) : join(root, 'phases', `${arg}.json`)
   if (!existsSync(file)) throw new Error(`no phase file at ${file}`)
   const phase = JSON.parse(readFileSync(file, 'utf8'))
   if (typeof phase.id !== 'string') throw new Error(`${file} has no phase id`)
   return phase
 }
 
-/** Armscrub terms for every catalog arm, so an arm absent from this phase's runs is scrubbed too. */
+/** Armscrub terms for every catalog arm of the harness root and of this repository, so an arm absent from this phase's runs is scrubbed too. */
 function catalogScrubTerms(root = ROOT) {
   const terms = new Set()
-  const armsDir = join(root, 'arms')
-  if (!existsSync(armsDir)) return []
-  for (const entry of readdirSync(armsDir, { withFileTypes: true })) {
-    if (!entry.isDirectory() || entry.name === '_shared') continue
-    const arm = tryJson(join(armsDir, entry.name, 'arm.json'))
-    if (arm) for (const term of armScrubTerms(arm)) terms.add(term)
+  for (const base of new Set([resolve(root), ROOT])) {
+    const armsDir = join(base, 'arms')
+    if (!existsSync(armsDir)) continue
+    for (const entry of readdirSync(armsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name === '_shared') continue
+      const arm = tryJson(join(armsDir, entry.name, 'arm.json'))
+      if (arm) for (const term of armScrubTerms(arm)) terms.add(term)
+    }
   }
   return [...terms]
 }
@@ -531,13 +598,12 @@ export async function main(argv, env = process.env) {
     console.error('usage: node bin/judge.mjs <phase-id|phase.json> [--judge-model M] [--friction] [--seed N] [--force] [--dry-run]')
     return 2
   }
-  const phase = loadPhase(positional[0])
+  const root = harnessRoot(env)
+  const phase = loadPhase(positional[0], root)
   const judgeModel = options.judgeModel ?? DEFAULT_JUDGE_MODEL
   const authVar = options.authVar ?? phase.authVar ?? DEFAULT_AUTH_VAR
-  const runsDir = resolve(options.runsDir ?? join(ROOT, 'runs'))
-  const ledger = resolve(options.ledger ?? join(ROOT, 'results', 'runs.jsonl'))
-  const kettle = loadTargets(ROOT)[JUDGED_TARGET]
-  const snapshot = resolve(options.snapshot ?? join(cacheDir(ROOT, kettle), 'snapshots', 'baseline'))
+  const runsDir = resolve(options.runsDir ?? join(root, 'runs'))
+  const ledger = resolve(options.ledger ?? join(root, 'results', 'runs.jsonl'))
   const timeoutMs = (options.timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES) * 60_000
 
   const rows = readRows(ledger).filter(row => row.phase === phase.id)
@@ -545,10 +611,18 @@ export async function main(argv, env = process.env) {
     console.error(`${ledger} holds no rows for ${phase.id}; nothing to judge`)
     return 1
   }
-  const runs = rows.map(row => ({ ...loadRun(row, { runsDir, friction: options.friction }), target: targetNameOfTask(row.task) }))
-  const conventions = loadConventions(snapshot)
+  // Refuses, before any call and in a dry run too, on a snapshot that is not built or a section the target names that is not in it.
+  const facts = await resolveJudgeFacts({ root, tasks: rows.map(row => row.task) })
+  const runs = rows.map(row => {
+    const entry = facts.get(row.task)
+    return {
+      ...loadRun(row, { runsDir, root, friction: options.friction }),
+      target: entry?.target ?? null,
+      ...(entry?.facts ? { conventions: entry.facts.conventions, description: entry.facts.description } : {})
+    }
+  })
   const briefs = loadBriefs()
-  const extraTerms = catalogScrubTerms()
+  const extraTerms = catalogScrubTerms(root)
   const existing = new Map()
   for (const run of runs) {
     const stored = readJudgeFile(run.dir)
@@ -557,21 +631,20 @@ export async function main(argv, env = process.env) {
 
   if (options.dryRun) {
     const { runs: judged, notJudged } = splitByTarget(runs)
-    const batch = prepareJudgeBatch({ runs: judged, conventions, briefs, judgeModel, friction: options.friction, seed: options.seed ?? null, extraTerms })
+    const batch = prepareJudgeBatch({ runs: judged, briefs, judgeModel, friction: options.friction, seed: options.seed ?? null, extraTerms })
     const kinds = batch.prompts.reduce((acc, p) => ({ ...acc, [p.kind]: (acc[p.kind] ?? 0) + 1 }), {})
     console.log(`dry run: ${batch.pairs.length} pairs, ${JSON.stringify(kinds)} calls, ${batch.excluded.length} runs set aside; nothing was sent${notJudgedText(notJudged)}`)
     return 0
   }
   const claude = assertClaudeCli({ pathEnv: env.PATH, pin: phase.cli, env: { HOME: env.HOME ?? '' } })
   cleanChildEnv({ parentEnv: env, authVar, runEnv: {} })
-  const roots = protectedRoots({ repoRoot: ROOT, env })
+  const roots = runProtectedRoots({ root, env })
   const call = ({ prompt }) => callJudge({ prompt, model: judgeModel, claudePath: claude.path, parentEnv: env, authVar, timeoutMs, roots })
 
   const { files, totals, excluded, notJudged } = await judgeBatch({
     runs,
     phaseId: phase.id,
     judgeModel,
-    conventions,
     briefs,
     friction: options.friction,
     seed: options.seed ?? null,

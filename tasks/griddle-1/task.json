@@ -1,0 +1,22 @@
+{
+  "task": "griddle-1",
+  "target": "griddle",
+  "base": "6b26065a381bab5cd992b66032c348a8c4177341",
+  "commit": "c9cc5c78631ba43486972056fa499f7110ccd657",
+  "hidden": [
+    "hub/src/services/officer/confirmMany.test.ts"
+  ],
+  "oracle": [
+    "hub/src/app/api/officer/payments/confirm-many/route.ts",
+    "hub/src/contract/officer.ts",
+    "hub/src/services/officer/confirmMany.ts",
+    "hub/src/ui/payments.ts"
+  ],
+  "sha256": {
+    "hub/src/app/api/officer/payments/confirm-many/route.ts": "9133ad6a89391bfc345bb17c3171efca8b03a77f0d0ed66319911eb593ff4142",
+    "hub/src/contract/officer.ts": "013931f2cabbd6b3e6732abcb20ba1be99ee27e1f35a84bd5ae48514e1d575bf",
+    "hub/src/services/officer/confirmMany.test.ts": "7872c0b6b236d7a62b4784e5e4afb39af25f2f37d36d348894405388802fb573",
+    "hub/src/services/officer/confirmMany.ts": "c531e03b9352ac2b33c83c725dece819567c2cf70708573792bcca3b9d023ea8",
+    "hub/src/ui/payments.ts": "f9bd1261f3c6020612018474d214281869b8c937a38273f95486a89c9a27d9f1"
+  }
+}

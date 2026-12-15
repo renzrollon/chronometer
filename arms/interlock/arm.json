@@ -9,18 +9,22 @@
   "expectedPlugins": ["interlock"],
   "expectedSkills": ["interlock:*"],
   "bootstrapMarker": null,
+  "probes": ["plugin-slash", "interlock-chain"],
+  "commits": true,
   "discover": {
     "change": { "glob": "openspec/changes/*", "lastSegment": true }
   },
-  "evidence": ["openspec/changes/*/tasks.md"],
+  "evidence": ["openspec/changes/**/tasks.md"],
+  "taskList": "openspec/changes/**/tasks.md",
   "steps": [
-    { "kind": "claude", "prompt": "/interlock:spec {brief}", "flags": [], "resume": "none" },
+    { "kind": "claude", "stage": "spec", "prompt": "/interlock:spec {brief}", "flags": [], "resume": "none" },
     {
       "kind": "claude",
+      "stage": "resolve",
       "prompt": "Resolve every needs_human row in decisions.md with your recommended answer and record it. Do not implement.",
       "flags": [],
       "resume": "last"
     },
-    { "kind": "shell", "command": "interlock-run {change} --host claude" }
+    { "kind": "shell", "stage": "ship", "command": "interlock-run {change} --host claude" }
   ]
 }

@@ -150,6 +150,12 @@ export function collectPins() {
   const floor = readJson('package.json').engines?.node
   const floorVersion = typeof floor === 'string' ? floor.match(/\d+(?:\.\d+)*/)?.[0] : null
   if (floorVersion) pins.push({ what: 'Node floor (engines.node of package.json)', value: floorVersion, near: 'node' })
+  // The Node floor of every declared target that a shipped task uses (spec "Names every pin the code enforces").
+  const used = new Set(readdirJson('tasks').map(dir => readJson('tasks', dir, 'task.json').target))
+  for (const name of readdirJson('targets').filter(name => used.has(name))) {
+    const target = readJson('targets', name, 'target.json')
+    if (typeof target.node === 'string') pins.push({ what: `Node floor of ${name} (node of targets/${name}/target.json)`, value: target.node, near: name })
+  }
   return pins
 }
 
@@ -243,7 +249,7 @@ describe('docs/operator-guide.md: one path, in order', () => {
   test('has the preamble before section 1 and the closing sections after section 6', () => {
     const all = headingsOf(GUIDE_LINES).map(entry => entry.text)
     assert.equal(all[0], '## What you need')
-    assert.deepEqual(all.slice(-2), ['## When a step fails', '## Other target repositories'])
+    assert.deepEqual(all.slice(-2), ['## When a step fails', '## The three-way comparison'])
   })
 
   test('README.md links to the guide and carries no npm install -g line', () => {
@@ -551,5 +557,190 @@ describe('docs/operator-guide.md: cleanup says what kettle needs', () => {
     assert.ok(section.includes('node bin/clean.mjs'))
     assert.ok(section.includes('--yes'))
     assert.ok(section.includes('--state'))
+  })
+})
+
+
+// --- the three-way comparison section (change three-way-comparison; spec: operator-guide) --------
+
+describe('docs/operator-guide.md: griddle as a bundle, and its Node pin', () => {
+  const section = sectionOf(GUIDE_LINES, HEADINGS[0])
+  const griddleDir = join(REPO, 'targets', 'griddle')
+
+  test('a bundle is made with --all on the owner machine and cloned from the file into the GRIDDLE_REPO default', () => {
+    const blocks = fencedBlocks(section.split('\n'))
+    const text = blocks.map(block => block.text).join('\n')
+    assert.match(text, /owner\$ .*git .*bundle create \S+ --all/)
+    const target = readJson('targets', 'griddle', 'target.json')
+    const defaultPath = target.repo.default
+    assert.match(text, new RegExp(`runner\\$ git -c credential\\.helper= clone \\S+\\.bundle ${defaultPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+    assert.ok(existsSync(griddleDir))
+  })
+
+  test('no command in the guide gives the runner a URL of a git host for griddle', () => {
+    for (const block of BLOCKS) {
+      for (const line of block.text.split('\n').filter(text => /griddle/i.test(text))) {
+        assert.ok(!/(https?:\/\/|git@|ssh:\/\/)/.test(line), `line ${block.line}: ${line}`)
+      }
+    }
+  })
+
+  test('the doctor target.griddle row is named as the check that the checkout is complete', () => {
+    assert.ok(section.includes('target.griddle'))
+    assert.match(section, /every commit a griddle task starts from/)
+  })
+
+  test('the guide names Node 26 for griddle among the pins, and the pin scan fails when it does not', () => {
+    const pins = collectPins().filter(pin => pin.near === 'griddle')
+    assert.equal(pins.length, 1)
+    assert.equal(pins[0].value, readJson('targets', 'griddle', 'target.json').node)
+    assert.deepEqual(missingPins(GUIDE, pins), [])
+    assert.equal(missingPins(GUIDE.replaceAll('26.0.0', '25.0.0'), pins).length, 1)
+    assert.match(sectionOf(GUIDE_LINES, HEADINGS[1]), /Node\.js for griddle \| 26\.0\.0 \(Node 26\)/)
+  })
+})
+
+describe('docs/operator-guide.md: The three-way comparison', () => {
+  const HEADING = '## The three-way comparison'
+  const section = sectionOf(GUIDE_LINES, HEADING)
+  const blocks = fencedBlocks(section.split('\n'))
+  const commands = blocks.flatMap(block => block.text.split('\n')).map(line => line.replace(/^runner\$ |^operator\$ /, '').trim())
+  const at = (pattern, from = 0) => {
+    const index = commands.findIndex((line, position) => position >= from && pattern.test(line))
+    assert.notEqual(index, -1, `no command matches ${pattern} after position ${from}`)
+    return index
+  }
+
+  test('is the last section of the guide, so the old closing section is gone', () => {
+    assert.equal(headingsOf(GUIDE_LINES).at(-1).text, HEADING)
+    assert.ok(!GUIDE.includes('## Other target repositories'))
+  })
+
+  test('the command blocks run from the archive to the report, in order', () => {
+    const order = [
+      /^tar .*\bruns\b.*\bresults\b.*\bprobes\b/,
+      /^git fetch\b/,
+      /^git reset --hard\b/,
+      /^node bin\/targets\.mjs install griddle --online$/,
+      /^node bin\/targets\.mjs install griddle --task griddle-5 --online$/,
+      /^node bin\/targets\.mjs selftest griddle$/,
+      /^node bin\/tasks\.mjs oracle all$/,
+      /^node bin\/grade\.mjs oracle all$/,
+      /^node bin\/probe\.mjs builtin-skills\b/,
+      /^node bin\/doctor\.mjs three-way-smoke$/,
+      /^node bin\/probe\.mjs project-skill --phase three-way-smoke$/,
+      /^node bin\/probe\.mjs openspec-chain --phase three-way-smoke$/,
+      /^node bin\/probe\.mjs plugin-slash --phase three-way-smoke$/,
+      /^node bin\/probe\.mjs interlock-chain --phase three-way-smoke$/,
+      /node bin\/run\.mjs three-way-smoke$/,
+      /node bin\/run\.mjs three-way$/,
+      /node bin\/judge\.mjs three-way$/,
+      /^node bin\/report\.mjs three-way$/,
+    ]
+    let from = 0
+    for (const pattern of order) from = at(pattern, from) + 1
+  })
+
+  test('the first step archives runs, results and probes, and says clean --state deletes them and is not to be run first', () => {
+    assert.ok(at(/^tar /) < at(/^git fetch/))
+    const text = section.slice(0, section.indexOf('**2.'))
+    assert.ok(text.includes('node bin/clean.mjs --state'))
+    assert.match(text, /deletes `runs\/`, `results\/` and `probes\/`/)
+    assert.match(text, /not to be run first/)
+  })
+
+  test('the checkout is updated by fetch and hard reset after the backup, not pull, and the reset drops local commits', () => {
+    const text = section.slice(section.indexOf('**2.'), section.indexOf('**3.'))
+    assert.match(text, /Do not pull/)
+    assert.match(text, /rewritten history/)
+    assert.match(text, /drops local commits, such as caps/)
+    assert.ok(section.indexOf('**1.') < section.indexOf('**2.'))
+    assert.ok(!commands.some(line => /^git pull\b/.test(line)))
+  })
+
+  test('the tasks are proved on the new Node, and a cached oracle check is said not to record it', () => {
+    assert.match(section, /v26\.0\.0/)
+    assert.ok(at(/^node bin\/grade\.mjs oracle all$/) > at(/^node bin\/targets\.mjs install griddle --online$/))
+    assert.match(section, /cached oracle check does not record the Node it passed on/)
+  })
+
+  test('both installs pass --online, and griddle-5 and griddle-6 share the second entry', () => {
+    const installs = commands.filter(line => /^node bin\/targets\.mjs install\b/.test(line))
+    assert.equal(installs.length, 2)
+    for (const line of installs) assert.ok(line.endsWith('--online'), line)
+    assert.match(section, /`griddle-5` and `griddle-6`, which share it/)
+  })
+
+  test('the self-test is to be run in a plain terminal, outside a sandboxed session, and says why', () => {
+    assert.match(section, /plain terminal, not inside a sandboxed session/)
+    assert.match(section, /vitest writes temporary files/)
+  })
+
+  test('the caps step sits between the two phases: read the per-stage rows, set the four caps, commit, and the driver refuses until then', () => {
+    const smoke = at(/node bin\/run\.mjs three-way-smoke$/)
+    const full = at(/node bin\/run\.mjs three-way$/)
+    assert.ok(smoke < full)
+    const between = section.slice(section.indexOf('**10.'), section.indexOf('**12.'))
+    assert.match(between, /per-stage rows of the report/)
+    for (const cap of ['ceilingUsd', 'stepBudgetUsd', 'stepMaxTurns', 'stepWallClockMinutes']) assert.ok(between.includes(cap), cap)
+    assert.match(between, /commit the file/)
+    assert.match(between, /driver refuses it, naming each/)
+  })
+
+  test('lower caps need new verdicts: the four probes are rerun with --phase three-way', () => {
+    const text = section.slice(section.indexOf('**11.'), section.indexOf('**12.'))
+    for (const probe of ['project-skill', 'openspec-chain', 'plugin-slash', 'interlock-chain']) assert.ok(text.includes(probe), probe)
+    assert.match(text, /--phase three-way`/)
+    assert.match(text, /recorded under higher limits is refused/)
+  })
+
+  test('a smoke cap that stops a chain probe is raised in three-way-smoke and committed, before the phase has a row', () => {
+    assert.match(section, /`interlock-chain` or `openspec-chain` stops at a cap of `three-way-smoke`/)
+    assert.match(section, /raise that cap in `phases\/three-way-smoke\.json`, commit the file and rerun the probe, before the phase has a row/)
+  })
+
+  test('the vibe and plan-mode runs of griddle-1 are checked before three-way starts', () => {
+    const text = section.slice(section.indexOf('**10.'), section.indexOf('**11.'))
+    assert.match(text, /`vibe` and `plan-mode` runs of `griddle-1`/)
+    assert.match(text, /changed source files and made no spec edits/)
+    assert.match(text, /do not start `three-way`/)
+  })
+
+  test('a limit does not end the phase: the 75 loop, the ceiling and the capped rows', () => {
+    const text = section.slice(section.indexOf('**When the phase stops at a limit.**'))
+    assert.ok(text.includes(String(USAGE_LIMIT_EXIT)))
+    assert.match(text, /while true; do .*node bin\/run\.mjs three-way; code=\$\?; \[ "\$code" -eq 75 \] \|\| break/)
+    assert.match(text, /Raise `ceilingUsd`.*run the same command/)
+    assert.match(text, /recorded as `capped` and is never retried/)
+    assert.match(text, /per-step caps, the tasks and the targets stay as they are/)
+  })
+
+  test('T5 and T8 against the pilot: hidden results and cost compare with a caveat; scope, integrity and arm committed do not', () => {
+    assert.match(section, /Hidden results and cost are comparable with the finished plan-mode pilot, with one caveat: the pilot ran on an older Node/)
+    assert.match(section, /`scope`, `integrity` and `arm committed` are not comparable, because their rules changed/)
+  })
+
+  test('the judge cost is a range scaled from a guess, and a rerun asks only for what is missing', () => {
+    assert.match(section, /Expect roughly \$\d+ to \$\d+/)
+    assert.match(section, /scaled from .* not from a measurement/)
+    assert.match(section, /asks only for what is missing/)
+  })
+
+  test('the reading section explains the table of pairs and the per-stage table', () => {
+    const reading = sectionOf(GUIDE_LINES, HEADINGS[4])
+    assert.match(reading, /#### The table of pairs/)
+    assert.match(reading, /#### The per-stage table/)
+    assert.match(reading, /\*Mean diff\* is \*Arm\* minus \*Against\*/)
+    assert.match(reading, /median \/ maximum/)
+  })
+
+  test('the guide no longer says that griddle is unused, not ready, or judged not at all', () => {
+    assert.ok(!/no task or (?:shipped )?phase uses griddle/i.test(GUIDE.replace(/\n/g, ' ')))
+    assert.ok(!/scores kettle runs only/.test(GUIDE))
+    assert.ok(!/not ready for a phase/.test(GUIDE))
+  })
+
+  test('README.md points to the section', () => {
+    assert.ok(read('README.md').includes('docs/operator-guide.md#the-three-way-comparison'))
   })
 })

@@ -25,7 +25,8 @@
 //   - when the task's target declares an install, a dependency copy in the work directory
 //     (lib/deps.mjs), placed after the `baseline` commit. No commit the driver makes holds it;
 //   - the arm's work branch, then its setup.sh (any clone goes to <work directory>.arm, passed as
-//     CHRONOMETER_ARM_DIR; the task id is passed as CHRONOMETER_TASK), then CLAUDE.append.md
+//     CHRONOMETER_ARM_DIR; the task id is passed as CHRONOMETER_TASK; the target's name, runner and
+//     project directory as CHRONOMETER_TARGET, _RUNNER and _PROJECT_DIR), then CLAUDE.append.md
 //     appended to CLAUDE.md and committed as
 //     `scaffold: <arm>`: that commit is the grading base;
 //   - the steps. A `claude` step spawns through lib/claude-p.mjs with the step's permission mode
@@ -59,7 +60,7 @@ import { delimiter, dirname, join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { BUILT_IN_TOKENS, discoverToken, recipeHash, substitute, templateTokens, validateArm } from '../lib/catalog.mjs'
-import { classifyStep, isUsageLimit, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode, transcriptUsageLimit } from '../lib/claude-p.mjs'
+import { classifyShellStep, classifyStep, isUsageLimit, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode, transcriptUsageLimit } from '../lib/claude-p.mjs'
 import { placeDeps } from '../lib/deps.mjs'
 import { cleanChildEnv, gradingEnv } from '../lib/env.mjs'
 import { decideContinuation, evaluatePredicate } from '../lib/gate.mjs'
@@ -74,7 +75,7 @@ import { writeScaffold } from '../lib/scaffold.mjs'
 import { snapshotHash } from '../lib/snapshot.mjs'
 import { envelopeFigure, parseStream, tallyStream } from '../lib/stream.mjs'
 import { targetReadiness } from '../lib/target-readiness.mjs'
-import { loadTargets, targetOf } from '../lib/targets.mjs'
+import { loadTargets, targetOf, targetVariables } from '../lib/targets.mjs'
 import { reconcileCost, recomputeTranscripts } from '../lib/transcript.mjs'
 import { allocateRunDir, checkoutWorkBranch, createConfigDir, createWorkDir, commitTree, git, initBaseline, treeState, withoutDeps, writeBundle } from '../lib/workdir.mjs'
 import { checkBuiltinSkills, probeGate } from './probe.mjs'
@@ -610,7 +611,13 @@ async function prepareRun({ ctx, run }) {
     env: gradingEnv({
       parentEnv: ctx.env,
       authVars: [phase.authVar],
-      runEnv: { CLAUDE_CONFIG_DIR: run.cfgDir, CHRONOMETER_ARM_DIR: run.cloneDir, CHRONOMETER_TASK: run.cell.task, ...RUN_VARIABLES }
+      runEnv: {
+        CLAUDE_CONFIG_DIR: run.cfgDir,
+        CHRONOMETER_ARM_DIR: run.cloneDir,
+        CHRONOMETER_TASK: run.cell.task,
+        ...targetVariables(target),
+        ...RUN_VARIABLES
+      }
     }),
     logFile,
     wallClockMs: phase.stepWallClockMinutes * 60_000
@@ -822,11 +829,7 @@ async function runShellStepCapped({ ctx, run, n, stepDir, command }) {
     }
   })
   spentUsd = ceilingCost(run.cfgDir) - spentBefore
-  let classified = { status: 'ok', reason: null }
-  if (outcome.overBudget) classified = { status: 'capped', reason: `cap: shell budget at step ${n}` }
-  else if (outcome.timedOut) classified = { status: 'capped', reason: `cap: wall-clock at step ${n}` }
-  else if (outcome.spawnError) classified = { status: 'harness_failure', reason: `spawn: the shell step could not start: ${outcome.spawnError}` }
-  else if (outcome.exitCode !== 0) classified = { status: 'stalled', reason: `shell: exit ${outcome.exitCode ?? outcome.signal} at step ${n}` }
+  const classified = classifyShellStep({ outcome, stepNumber: n })
   const usageLimit = classified.status === 'stalled' ? transcriptUsageLimit({ cfgDir: run.cfgDir, sinceMs: startedMs }) : null
   writeFileSync(join(stepDir, 'stderr.log'), outcome.stderrTail ?? '')
   writeFileSync(
@@ -863,6 +866,22 @@ async function runShellStepCapped({ ctx, run, n, stepDir, command }) {
   return classified.status === 'ok' ? [] : [classified]
 }
 
+/**
+ * Run one step and stamp its record (design D26): `wallMs` from the step's first spawn to its last
+ * exit, by the driver's own clock, and `stage` when the arm names one. A step that threw leaves no
+ * record, so nothing is stamped.
+ */
+async function timedStep({ run, step, n, call }) {
+  const startedMs = Date.now()
+  const outcomes = await call()
+  const record = run.steps.find(entry => entry.index === n)
+  if (record) {
+    if (typeof step.stage === 'string') record.stage = step.stage
+    record.wallMs = Date.now() - startedMs
+  }
+  return outcomes
+}
+
 /** Every step in order, stopping at the first that ends the run. Returns nothing; outcomes go on `run`. */
 async function runSteps({ ctx, run }) {
   run.childEnv = runChildEnv({ ctx, run })
@@ -885,9 +904,10 @@ async function runSteps({ ctx, run }) {
           if (!Object.hasOwn(run.vars, key)) throw new Error(`template token {${key}} has no value`)
           return shellWord(run.vars[key])
         })
-        outcomes = await runShellStepCapped({ ctx, run, n, stepDir, command })
+        outcomes = await timedStep({ run, step, n, call: () => runShellStepCapped({ ctx, run, n, stepDir, command }) })
       } else {
-        outcomes = await runClaudeStepWithRules({ ctx, run, step, n, stepDir, prompt: substitute(step.prompt, run.vars) })
+        const prompt = substitute(step.prompt, run.vars)
+        outcomes = await timedStep({ run, step, n, call: () => runClaudeStepWithRules({ ctx, run, step, n, stepDir, prompt }) })
       }
     } catch (error) {
       if (error instanceof UsageLimitStop) throw error
@@ -1017,7 +1037,10 @@ function captureRun({ ctx, run }) {
         remotes: nonEmptyLines(git(dir, ['remote'])),
         worktrees: worktreePaths(dir),
         endOfRunCommit: capture.endOfRunCommit,
-        armCommits: capture.armCommits
+        armCommits: capture.armCommits,
+        // The arm's `commits` declaration as it was when this run was made (design D9), so a later
+        // recipe edit never changes how the run grades. `null`: the recipe did not say.
+        askedToCommit: typeof run.arm.commits === 'boolean' ? run.arm.commits : null
       }
       writeFileSync(join(run.runDir, 'meta.json'), JSON.stringify(meta, null, 2) + '\n')
       capture.meta = meta
@@ -1127,7 +1150,8 @@ function gradeFields(criteria) {
     .map(id => byId[id])
     .filter(c => c && c.status === 'pass' && typeof c.delta === 'number')
     .map(c => ({ id: c.id, tool: c.tool, version: c.version, base: c.base, head: c.head, delta: c.delta }))
-  return { hidden, outOfScopeLines, artifactBytes, static: statics }
+  const scopeClasses = scope?.scopeClasses ?? null
+  return { hidden, outOfScopeLines, ...(scopeClasses ? { scopeClasses } : {}), artifactBytes, static: statics }
 }
 
 /**
