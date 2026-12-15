@@ -3,8 +3,7 @@
   "arms": [
     "vibe",
     "plan-mode",
-    "openspec",
-    "interlock"
+    "openspec"
   ],
   "tasks": [
     "T1",

@@ -2,7 +2,7 @@
 
 This guide takes you from an empty macOS account or Linux user to a finished plan-mode comparison and back to an empty machine. Follow sections 1 to 6 in order. Nothing in it asks you to choose.
 
-The worked example is `phases/plan-mode-smoke.json` (one run), then `phases/plan-mode-vs-vibe.json` (30 runs). Both have their caps set. So does `phases/openspec-smoke.json`, whose steps are in `docs/workflow-test-plan.md` §5.8; `phases/three-way-smoke.json` (8 runs) has its caps set too. The driver refuses the other shipped phases until you set theirs, and `phases/three-way.json` is the one you set from the smoke runs: see "The three-way comparison" at the end. `README.md` is the reference for the driver, the outcomes, the caps and pre-registration. `docs/workflow-test-plan.md` holds the plan-mode checks and the per-arm reference.
+The worked example is `phases/plan-mode-smoke.json` (one run), then `phases/plan-mode-vs-vibe.json` (30 runs). Both have their caps set. So does `phases/openspec-smoke.json`, whose steps are in `docs/workflow-test-plan.md` §5.8; `phases/three-way-smoke.json` (6 runs) has its caps set too. The driver refuses the other shipped phases until you set theirs, and `phases/three-way.json` is the one you set from the smoke runs: see "The three-way comparison" at the end. `README.md` is the reference for the driver, the outcomes, the caps and pre-registration. `docs/workflow-test-plan.md` holds the plan-mode checks and the per-arm reference.
 
 Blocks marked `operator$` run on your own machine. Blocks marked `runner$` run as the runner account. Every home path is written `~`, `$HOME` or `<placeholder>`.
 
@@ -27,7 +27,7 @@ Every cost and `$` figure in this guide and in the report is a list-price estima
 | Probes (section 4) | under $3 | a few minutes |
 | `plan-mode-smoke` | one run, under $1 expected, stops at $30 | a few minutes |
 | `plan-mode-vs-vibe` | 30 runs, $16.27 when run on 2026-12-14, stops at $310 | about 1 hour, plus any wait for a limit to reset |
-| `three-way-smoke` | 8 runs, four arms on T1 and `griddle-1`, stops at $240 | not measured yet |
+| `three-way-smoke` | 6 runs, three arms (interlock sits out) on T1 and `griddle-1`, stops at $240 | not measured yet |
 | `three-way` | 108 runs; the ceiling is yours to set from the smoke runs | not measured yet |
 | Judge | roughly $10 to $40 for 30 runs, not measured yet | 15 to 60 minutes, not measured yet |
 
@@ -564,7 +564,7 @@ The table is keyed by doctor row id, then by the driver's own outcomes. Whenever
 
 ## The three-way comparison
 
-For an operator whose runner has already run a phase, such as the plan-mode pair. The comparison runs `vibe`, `plan-mode`, `openspec` and `interlock` on kettle's T5, T8 and T9 and on `griddle-1` to `griddle-6`. Run `three-way-smoke` first (8 runs: the four arms on T1 and `griddle-1`), then `three-way` (108 runs, three repetitions). Follow the steps in order. Blocks run as the runner account in `~/IdeaProjects/chronometer`, with the token exported as in section 2.
+For an operator whose runner has already run a phase, such as the plan-mode pair. The comparison runs `vibe`, `plan-mode`, `openspec` and `interlock` on kettle's T5, T8 and T9 and on `griddle-1` to `griddle-6`. Run `three-way-smoke` first (6 runs: `vibe`, `plan-mode` and `openspec` on T1 and `griddle-1`), then `three-way` (108 runs, three repetitions). Follow the steps in order. Blocks run as the runner account in `~/IdeaProjects/chronometer`, with the token exported as in section 2.
 
 **1. Back up the old results, before anything else.** `node bin/clean.mjs --state` deletes `runs/`, `results/` and `probes/`. It is not to be run first, and nothing in this section needs it.
 
@@ -629,6 +629,8 @@ runner$ node bin/probe.mjs openspec-chain --phase three-way-smoke
 runner$ node bin/probe.mjs plugin-slash --phase three-way-smoke
 runner$ node bin/probe.mjs interlock-chain --phase three-way-smoke
 ```
+
+`interlock` sits out of `three-way-smoke` for now, so the doctor does not ask for `interlock-chain` on that phase: skip that probe until the arm is re-pinned. On CLI 2.1.337 its verdict is `no`. `interlock-run` did the work of T1 and its tests passed, but the worker agent declares a `tools:` allowlist, and with `--json-schema` that leaves `claude -p` returning `success` with no `structured_output` (anthropics/claude-code#82258, closed upstream as not planned). The ship loop then had no result for the lane or for verification, and halted before its commit. `three-way` still lists `interlock`, and its doctor still refuses the phase until the probe passes.
 
 If `interlock-chain` or `openspec-chain` stops at a cap of `three-way-smoke`, the chain needs more than the smoke phase allows: raise that cap in `phases/three-way-smoke.json`, commit the file and rerun the probe, before the phase has a row.
 

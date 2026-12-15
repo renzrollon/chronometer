@@ -12,18 +12,20 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const readPhase = id => JSON.parse(readFileSync(join(ROOT, 'phases', `${id}.json`), 'utf8'))
 const CAPS = ['ceilingUsd', 'stepBudgetUsd', 'stepMaxTurns', 'stepWallClockMinutes']
 const ARMS = ['vibe', 'plan-mode', 'openspec', 'interlock']
+// interlock sits out of the smoke: its interlock-chain verdict on CLI 2.1.337 is "no" (anthropics/claude-code#82258).
+const SMOKE_ARMS = ['vibe', 'plan-mode', 'openspec']
 
 const cellsOf = phase => interleave({ tasks: phase.tasks, arms: phase.arms, repetitions: phase.repetitions })
 
-test('three-way-smoke validates and holds 8 cells: four arms on T1 and griddle-1, one repetition', () => {
+test('three-way-smoke validates and holds 6 cells: three arms on T1 and griddle-1, one repetition', () => {
   const phase = readPhase('three-way-smoke')
   assert.deepEqual(validatePhase(phase).errors, [])
-  assert.deepEqual(phase.arms, ARMS)
+  assert.deepEqual(phase.arms, SMOKE_ARMS)
   assert.deepEqual(phase.tasks, ['T1', 'griddle-1'])
   assert.equal(phase.repetitions, 1)
   assert.equal(phase.smoke, true)
   assert.equal(phase.ceilingUsd, 240)
-  assert.equal(cellsOf(phase).length, 8)
+  assert.equal(cellsOf(phase).length, 6)
 })
 
 test('three-way-smoke takes the per-step caps and the pins of openspec-smoke', () => {
