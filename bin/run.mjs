@@ -1254,6 +1254,7 @@ async function finishRun({ ctx, run, log }) {
     reason,
     recipeHash: run.recipeHash,
     model: phase.model,
+    effort: phase.effort ?? null,
     cli: phase.cli,
     permissionMode: phase.permissionMode,
     baseline: run.baseline ?? null,

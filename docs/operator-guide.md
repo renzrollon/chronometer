@@ -665,4 +665,4 @@ runner$ node bin/report.mjs three-way
 
 **The judge's cost is not measured.** Expect roughly $35 to $145 for the 108 runs. That range is scaled from the $10 to $40 guessed for 30 runs, not from a measurement. If the judge prints `usage limit` errors or `unobserved` answers, rerun the same command: it asks only for what is missing.
 
-**Comparing T5 and T8 with the pilot.** Hidden results and cost are comparable with the finished plan-mode pilot, with one caveat: the pilot ran on an older Node. `scope`, `integrity` and `arm committed` are not comparable, because their rules changed.
+**Comparing T5 and T8 with the pilot.** Hidden results and cost are comparable with the finished plan-mode pilot, with two caveats: the pilot ran on an older Node, and at Claude Code's default effort (medium on Opus 5.5), while both three-way phases pin `"effort": "high"` for every `claude` step the driver starts. The interlock arm's `ship` stage starts `claude` itself and keeps its own effort. `scope`, `integrity` and `arm committed` are not comparable, because their rules changed.

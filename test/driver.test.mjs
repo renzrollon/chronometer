@@ -546,6 +546,25 @@ test('a phase with every cap set validates clean', async () => {
   assert.deepEqual(validatePhase(VALID_PHASE).errors, [])
 })
 
+test('effort is optional, and when set must be a level claude --effort accepts', async () => {
+  const { validatePhase, EFFORT_LEVELS } = await load('../lib/phase.mjs')
+  for (const effort of EFFORT_LEVELS) assert.deepEqual(validatePhase({ ...VALID_PHASE, effort }).errors, [], effort)
+  for (const bad of ['HIGH', 'ultra', '', null, 3]) {
+    const { errors } = validatePhase({ ...VALID_PHASE, effort: bad })
+    assert.equal(errors.filter(e => e.startsWith('effort')).length, 1, `effort=${JSON.stringify(bad)} must be refused`)
+  }
+})
+
+test('the claude argv carries --effort right after the model only when the phase pins one', async () => {
+  const { buildClaudeArgv } = await load('../lib/claude-p.mjs')
+  const without = buildClaudeArgv({ phase: VALID_PHASE, prompt: 'go' })
+  assert.ok(!without.includes('--effort'))
+  const withEffort = buildClaudeArgv({ phase: { ...VALID_PHASE, effort: 'high' }, prompt: 'go' })
+  const at = withEffort.indexOf('--model')
+  assert.deepEqual(withEffort.slice(at, at + 4), ['--model', VALID_PHASE.model, '--effort', 'high'])
+  assert.deepEqual(withEffort.filter(a => a !== '--effort' && a !== 'high'), without)
+})
+
 test('validation lists every null cap, including the wall-clock limit', async () => {
   const { validatePhase } = await load('../lib/phase.mjs')
   const phase = {

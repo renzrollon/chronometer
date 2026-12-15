@@ -715,8 +715,9 @@ describe('docs/operator-guide.md: The three-way comparison', () => {
     assert.match(text, /per-step caps, the tasks and the targets stay as they are/)
   })
 
-  test('T5 and T8 against the pilot: hidden results and cost compare with a caveat; scope, integrity and arm committed do not', () => {
-    assert.match(section, /Hidden results and cost are comparable with the finished plan-mode pilot, with one caveat: the pilot ran on an older Node/)
+  test('T5 and T8 against the pilot: hidden results and cost compare with two caveats; scope, integrity and arm committed do not', () => {
+    assert.match(section, /Hidden results and cost are comparable with the finished plan-mode pilot, with two caveats: the pilot ran on an older Node, and at Claude Code's default effort/)
+    assert.match(section, /pin `"effort": "high"`/)
     assert.match(section, /`scope`, `integrity` and `arm committed` are not comparable, because their rules changed/)
   })
 

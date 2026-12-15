@@ -12,6 +12,7 @@
   ],
   "repetitions": 1,
   "model": "claude-opus-5-5",
+  "effort": "high",
   "cli": "2.1.337",
   "permissionMode": "bypassPermissions",
   "authVar": "CLAUDE_CODE_OAUTH_TOKEN",

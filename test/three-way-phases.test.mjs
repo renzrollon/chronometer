@@ -48,6 +48,10 @@ test('three-way holds 108 cells and ships its four caps null, on the pins of the
   for (const task of phase.tasks) assert.ok(existsSync(join(ROOT, 'tasks', task, 'task.json')), task)
 })
 
+test('both three-way phases pin effort high, which the docs say is one above the Opus 5.5 default of medium', () => {
+  for (const id of ['three-way', 'three-way-smoke']) assert.equal(readPhase(id).effort, 'high', id)
+})
+
 test('the driver refuses three-way naming each null cap, and writes no ledger row', () => {
   const ledger = join(ROOT, 'results', 'runs.jsonl')
   const before = existsSync(ledger) ? readFileSync(ledger, 'utf8') : null
