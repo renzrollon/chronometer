@@ -4,6 +4,7 @@ src/pricing.mjs
 src/receipt.mjs
 src/routes/cards.mjs
 src/router.mjs
+src/server.mjs
 test/**
 README.md
 CHANGELOG.md

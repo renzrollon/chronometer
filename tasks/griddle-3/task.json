@@ -1,0 +1,42 @@
+{
+  "task": "griddle-3",
+  "target": "griddle",
+  "base": "6b26065a381bab5cd992b66032c348a8c4177341",
+  "commit": "626d18f18fa9e3aa10a84a0ccdd9b731ccb5378e",
+  "hidden": [
+    "hub/src/services/exports.test.ts",
+    "hub/src/services/me.test.ts",
+    "hub/src/services/member.test.ts",
+    "hub/src/services/officer/payments.test.ts",
+    "hub/src/services/officer/queues.test.ts",
+    "hub/test/flow.test.ts"
+  ],
+  "oracle": [
+    "hub/src/app/api/export/voter-emails.csv/route.ts",
+    "hub/src/auth/permissions.ts",
+    "hub/src/contract/member.ts",
+    "hub/src/contract/officer.ts",
+    "hub/src/db/repos/payments.ts",
+    "hub/src/services/exports.ts",
+    "hub/src/services/me.ts",
+    "hub/src/services/officer/decisions.ts",
+    "hub/src/services/officer/payments.ts"
+  ],
+  "sha256": {
+    "hub/src/app/api/export/voter-emails.csv/route.ts": "c99d1fb968035c6478b285ec98e69626cccb3c879904e84e59318696262f4c17",
+    "hub/src/auth/permissions.ts": "d88c9293755ca8ec26302756a918548cfe50ea3a313067fe6f5e01f5413b9d48",
+    "hub/src/contract/member.ts": "6b9627dbd80d7c71a4af4440dd823a6d160235428d2d576cacbff5d463e99746",
+    "hub/src/contract/officer.ts": "36f7dd127afc0c5ebca6ab140eb35878bc2477ca5c5a6fa193d9552e2a90c20e",
+    "hub/src/db/repos/payments.ts": "0bfc1c805d73dc11647aababe4f7134ae0aace1558ec4637e627263772f29008",
+    "hub/src/services/exports.test.ts": "2ff490cc7b3785a42f7f587e07457eb6a5e24afd384e6f39e7185e77b026ef18",
+    "hub/src/services/exports.ts": "7740c4fbd70e9728c65a4b12165dcdbeeb508351465125865f62758c62fd9e67",
+    "hub/src/services/me.test.ts": "0fb7c2595d3478009e96ef31535c4792278eb949a2d28038b89d9ee05eedfe1a",
+    "hub/src/services/me.ts": "4bb4175cdb931a1cde1b58a32d9c707af7dbde9b93e7e6c6be0d5d4c3a963afe",
+    "hub/src/services/member.test.ts": "7361f3279126866abedb67e420f6f313b260da3e3d064406b93c90ccc5834ed6",
+    "hub/src/services/officer/decisions.ts": "37799d1d3c90f10c943df463989ec3521a3fd005612d667efc5a55789173cd1b",
+    "hub/src/services/officer/payments.test.ts": "ff191529f518b882815068f00bc7f9151f6e731e04e14d2501dd8b55da2655d6",
+    "hub/src/services/officer/payments.ts": "28325bab50886752e5383bf5358138a2218060828f8cef6f243024084e838d2c",
+    "hub/src/services/officer/queues.test.ts": "c0af27ee5e6612577345117b2a4f33d588b8fa024b5ed3d5b77e8b04be9d3471",
+    "hub/test/flow.test.ts": "0af5134ded755eeb9e6ee1e1b5883d4e32e342d12a28bc2ded2298f27a2e8a2d"
+  }
+}

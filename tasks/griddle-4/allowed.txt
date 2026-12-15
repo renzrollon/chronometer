@@ -1,0 +1,13 @@
+hub/db/migrations/**
+hub/src/app/api/officer/applications/**
+hub/src/app/join/**
+hub/src/app/officer/applications/**
+hub/src/contract/officer.ts
+hub/src/db/repos/applications.ts
+hub/src/services/applications.ts
+hub/src/services/officer/applications.ts
+hub/src/services/officer/approveMany.ts
+hub/src/ui/applications.ts
+hub/src/ui/join.ts
+hub/test/**
+hub/src/**/*.test.ts

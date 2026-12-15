@@ -172,7 +172,7 @@ function capture({ work, baseline, gradingBase }) {
       const [sha, ...subject] = line.split('\t')
       return { sha, subject: subject.join('\t') }
     })
-  const meta = { baseline, gradingBase, head, commits, remotes: '', worktrees: `${work}  ${head.slice(0, 7)} [main]` }
+  const meta = { arm: 'fixture-commits', baseline, gradingBase, head, commits, remotes: '', worktrees: `${work}  ${head.slice(0, 7)} [main]` }
   writeFileSync(join(runDir, 'meta.json'), JSON.stringify(meta, null, 2) + '\n')
   return runDir
 }
@@ -265,6 +265,9 @@ before(async () => {
     oracle: Object.keys(ORACLE_FILES),
     sha256: Object.fromEntries(Object.entries({ ...HIDDEN_FILES, ...ORACLE_FILES }).map(([path, text]) => [path, sha256(text)]))
   }
+  // the arm the fixture runs name: its recipe declares that the workflow commits (design D9)
+  mkdirSync(join(ROOT, 'arms', 'fixture-commits'), { recursive: true })
+  writeFileSync(join(ROOT, 'arms', 'fixture-commits', 'arm.json'), JSON.stringify({ name: 'fixture-commits', commits: true }) + '\n')
   mkdirSync(join(ROOT, 'tasks', 'T1'), { recursive: true })
   writeFileSync(join(ROOT, 'tasks', 'T1', 'task.json'), JSON.stringify(manifest, null, 2) + '\n')
   writeFileSync(join(ROOT, 'tasks', 'T1', 'allowed.txt'), ALLOWED.join('\n') + '\n')

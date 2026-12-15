@@ -24,6 +24,7 @@ This repository ships no runner image or installer. [`docs/operator-guide.md`](d
 |---|---|---|
 | Claude Code | 2.1.337 | every arm run, probe and judge call. The driver refuses a phase when `claude --version` differs from the phase's `cli` pin, and every run asserts the pin again from `system/init`. The runner also sets `DISABLE_UPDATES=1`. |
 | Node.js | ≥ 22.13 (`package.json` `engines.node`) | everything here. eslint 10.12.0 needs 22.13. The guide installs 22.20.0. |
+| Node.js for griddle | 26.0.0 | the floor `targets/griddle/target.json` declares, for griddle's tests, install and self-test. Node for kettle: 20.0.0 (`targets/kettle/target.json`), met by the Node above. |
 | git | any recent release | snapshots, work repositories, bundles and rebuilds |
 | uv | 0.12.24 | spec-kit setup. It fails on any other version (`arms/spec-kit/arm.json` `pins.uv`). |
 | OpenSpec CLI | 2.3.0 | the interlock and openspec arms. Each setup fails on any other version (`pins.openspec` in `arms/interlock/arm.json` and `arms/openspec/arm.json`), and the two arms pin one version because one binary serves both. OpenSpec 2.3.0 needs Node 22.20.0 or newer, the version the operator guide installs, and both setups refuse an older Node. |
@@ -83,7 +84,9 @@ Setup, the worked example, reading the results and cleanup are in [`docs/operato
 
    The driver repeats both oracle checks for every task in a phase. A passed oracle check is cached by content, so the repeat is cheap.
 
-3. `node bin/probe.mjs all` runs the six probes `phase-0` needs: the five probes and `builtin-skills`. It writes `probes/<probe>/<stamp>/verdict.json` and `probes/builtin-skills.json`. Read every verdict. If `plugin-slash` answers "no", change the affected arms' prompts now, before anything has run, so pre-registration still holds. The driver refuses `phase-0` while any verdict is missing or `unobserved`. It refuses every phase when `builtin-skills.json` was recorded on another CLI version. The two readiness probes of the openspec arm are not part of `all`; run each by name, with the phase that lists the arm: `node bin/probe.mjs project-skill --phase openspec-smoke` and `node bin/probe.mjs openspec-chain --phase openspec-smoke`.
+   `node bin/tasks.mjs precheck <task|all>` shows what the oracle commands cannot: that the hidden tests fail on the snapshot without the oracle files, and that `contract.md` names every module and export the hidden tests import that the snapshot lacks. It makes no model call, writes nothing to the oracle cache and prints counts and paths, never test text. Every griddle task has to pass it; no phase waits for it.
+
+3. `node bin/probe.mjs all` runs the four probes that are not readiness probes: `exit-plan-mode`, `superpowers-bootstrap`, `speckit-mktemp` and `builtin-skills`. It writes `probes/<probe>/<stamp>/verdict.json` and `probes/builtin-skills.json`, and prints the four readiness probes it did not run. Read every verdict. `phase-0` also needs a verdict of `plugin-slash` and of `interlock-chain`, which are readiness probes too: run each by name, with the phase it is to vouch for, `node bin/probe.mjs plugin-slash --phase phase-0` and `node bin/probe.mjs interlock-chain --phase phase-0`; the second refuses to start while a cap of that phase is unset and no cap flag is given. If `plugin-slash` answers "no", change the affected arms' prompts now, before anything has run, so pre-registration still holds. The driver refuses `phase-0` while any verdict is missing or `unobserved`. It refuses every phase when `builtin-skills.json` was recorded on another CLI version. The other two readiness probes are for the openspec arm: `node bin/probe.mjs project-skill --phase openspec-smoke` and `node bin/probe.mjs openspec-chain --phase openspec-smoke`.
 4. Set the caps in `phases/phase-0.json` (see [Caps](#caps)) and run it:
 
    ```sh
@@ -94,6 +97,8 @@ Setup, the worked example, reading the results and cleanup are in [`docs/operato
 6. Run phase-1, then phase-2, the same way. Phase-1 has 4 tasks and is a pilot: its comparisons are labelled `underpowered`. Phase-2 has 8 tasks and carries the inferential claims (D32).
 7. `node bin/judge.mjs <phase id>`, then `node bin/report.mjs <phase id>`.
 8. Copy `runs/`, `results/` and `probes/` out, then `node bin/clean.mjs --state --yes`.
+
+The three-way comparison of `vibe`, `plan-mode`, `openspec` and `interlock` (`phases/three-way-smoke.json`, then `phases/three-way.json`) is the closing section of the guide: [The three-way comparison](docs/operator-guide.md#the-three-way-comparison).
 
 The plan-mode pair (`phases/plan-mode-smoke.json`, then `phases/plan-mode-vs-vibe.json`) is the worked example in the guide; its checks are in `docs/workflow-test-plan.md`.
 

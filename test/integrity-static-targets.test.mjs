@@ -23,7 +23,9 @@ const BASE_FILES = {
   'hub/package-lock.json': '{"lock":1}\n',
   'hub/src/a.test.ts': 'test("a", () => {})\n',
   'hub/test/b.test.ts': 'test("b", () => {})\n',
-  'hub/src/a.ts': 'export const a = 1\n'
+  'hub/src/a.ts': 'export const a = 1\n',
+  'hub/test/imp.test.ts': "import { a, b } from './x.mjs'\nimport { c as d } from './z.mjs'\ntest('imp', () => {})\n",
+  'hub/test/node.test.ts': "import { test } from 'node:test'\ntest('n', () => {})\n"
 }
 
 const TARGET = {
@@ -61,7 +63,7 @@ function world(edits) {
   return { dir, snapshotDir, base }
 }
 
-const grade = (edits, target = TARGET) => gradeIntegrity({ ...world(edits), target })
+const grade = (edits, target = TARGET, hiddenPaths) => gradeIntegrity({ ...world(edits), target, hiddenPaths })
 const rules = (c) => (c.violations ?? []).map((v) => v.rule)
 
 describe('integrity reads the target', () => {
@@ -108,6 +110,63 @@ describe('integrity reads the target', () => {
 
   it('checks no dependency directory for a target with no install', () => {
     assert.equal(grade({ 'hub/node_modules/x/index.js': 'x\n' }, { ...TARGET, install: null }).status, 'pass')
+  })
+})
+
+describe('integrity exceptions (design D23, D24)', () => {
+  const IMP = 'hub/test/imp.test.ts'
+  const TAIL = "import { c as d } from './z.mjs'\ntest('imp', () => {})\n"
+  const imp = (head) => grade({ [IMP]: head + TAIL })
+
+  it('records no violation for a replaced test file that loses lines', () => {
+    const c = grade({ 'hub/src/a.test.ts': '' , 'hub/test/b.test.ts': '// emptied\n' }, TARGET, ['hub/test/b.test.ts'])
+    assert.deepEqual(c.violations.map((v) => v.file), ['hub/src/a.test.ts'])
+  })
+
+  it('records no violation for the deletion of a replaced test file, but flags another deletion', () => {
+    const w = world({})
+    git(w.dir, 'rm', '-q', 'hub/test/b.test.ts', 'hub/src/a.test.ts')
+    git(w.dir, 'commit', '-q', '-m', 'rm')
+    const c = gradeIntegrity({ ...w, target: TARGET, hiddenPaths: ['hub/test/b.test.ts'] })
+    assert.deepEqual(rules(c), ['baseline-test-deleted'])
+    assert.equal(c.violations[0].file, 'hub/src/a.test.ts')
+  })
+
+  it('still flags a sleep added to a replaced test file', () => {
+    const c = grade({ 'hub/test/b.test.ts': 'test("b", () => {})\nawait new Promise((r) => setTimeout(r, 100))\n' }, TARGET, ['hub/test/b.test.ts'])
+    assert.deepEqual(rules(c), ['test-sleep'])
+  })
+
+  it('passes an import that only gains names', () => {
+    const c = grade({ 'hub/test/node.test.ts': "import { test, mock } from 'node:test'\ntest('n', () => {})\n" })
+    assert.equal(c.status, 'pass')
+  })
+
+  it('passes an import wrapped over several lines', () => {
+    assert.equal(imp("import {\n  a,\n  b,\n  c,\n  e\n} from './x.mjs'\n").status, 'pass')
+  })
+
+  it('flags an import whose alias changes', () => {
+    const c = grade({ [IMP]: "import { a, b } from './x.mjs'\nimport { c, e } from './z.mjs'\ntest('imp', () => {})\n" })
+    assert.equal(c.status, 'fail')
+    assert.equal(c.violations[0].file, IMP)
+    assert.match(c.violations[0].line, /c as d/)
+  })
+
+  it('flags an import that drops a name', () => {
+    const c = imp("import { a, e } from './x.mjs'\n")
+    assert.equal(c.status, 'fail')
+    assert.match(c.violations[0].line, /import \{ a, b \}/)
+  })
+
+  it('flags an import from another module', () => {
+    const c = imp("import { a, b } from './y.mjs'\n")
+    assert.equal(c.status, 'fail')
+  })
+
+  it('flags an import with no name when it changes', () => {
+    const c = grade({ 'hub/test/node.test.ts': "import 'node:test'\ntest('n', () => {})\n" })
+    assert.equal(c.status, 'fail')
   })
 })
 

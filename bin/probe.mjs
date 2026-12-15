@@ -5,9 +5,9 @@
 //                      [--snapshot DIR] [--stamp STAMP] [--max-turns N] [--max-budget-usd N]
 //                      [--timeout-minutes N] [--keep]
 //
-// Probes: exit-plan-mode, plugin-slash, superpowers-bootstrap, speckit-mktemp, interlock-chain,
-// builtin-skills, and the readiness probes project-skill and openspec-chain (run by name, never by
-// `all`: see readinessNotice). Each one runs `claude -p` on the phase's pinned model and CLI, in the same
+// Probes: exit-plan-mode, superpowers-bootstrap, speckit-mktemp and builtin-skills, which `all` runs,
+// and the four readiness probes plugin-slash, interlock-chain, project-skill and openspec-chain (run
+// by name, never by `all`: see readinessNotice). Each one runs `claude -p` on the phase's pinned model and CLI, in the same
 // isolation as a matrix run (a fresh git work directory copied from the baseline snapshot, a fresh
 // CLAUDE_CONFIG_DIR, the clean child environment, --strict-mcp-config), and writes
 //
@@ -31,19 +31,21 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { judgeCall, runArmChain } from '../lib/arm-chain.mjs'
 import { recipeHash } from '../lib/catalog.mjs'
-import { runShellStep } from '../lib/claude-p.mjs'
+import { runShellStep, transcriptUsageLimit } from '../lib/claude-p.mjs'
 import { cleanChildEnv, loginShellArgv } from '../lib/env.mjs'
 import { loadBuiltinSkills } from '../lib/fired.mjs'
 import { harnessRoot } from '../lib/grade-run.mjs'
 import { assertBypassGuard, assertClaudeCli, normalizePhase, phasePathOf } from '../lib/phase.mjs'
 import { BUILTIN_SKILLS, PROBE_IDS, READINESS_PROBE_IDS } from '../lib/probe-ids.mjs'
+import { MODEL_PRICES } from '../lib/prices.mjs'
 import { assertScratchRootOutside, realish, runProtectedRoots } from '../lib/scratch.mjs'
-import { cacheDir, loadTargets, repoPath } from '../lib/targets.mjs'
+import { cacheDir, loadTargets, repoPath, targetVariables } from '../lib/targets.mjs'
+import { recomputeTranscripts } from '../lib/transcript.mjs'
 import { dedupeByMessageId, findInit, parseStream } from '../lib/stream.mjs'
 import { checkoutWorkBranch, createWorkDir, initBaseline } from '../lib/workdir.mjs'
 
@@ -51,16 +53,19 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const DEFAULT_PHASE = 'phase-0'
 const HANG_GUARD_MINUTES = 30
 const EXCERPT_CHARS = 400
+// The shell watchdog's tick, as the driver's (bin/run.mjs SHELL_WATCHDOG_MS, which a probe cannot import).
+const SHELL_WATCHDOG_MS = 5_000
 const LIMIT_KEYS = Object.freeze(['stepBudgetUsd', 'stepMaxTurns', 'stepWallClockMinutes', 'gateRepeatLimit'])
 
 // The ids live in lib/probe-ids.mjs (design D17), so the catalog can read them. PROBE_IDS stays the
-// five `phase-0` is gated on, and ALL_PROBES the six `all` runs. The readiness probes are run by name.
+// five `phase-0` is gated on, and ALL_PROBES the four `all` runs: what is not a readiness probe, because a
+// readiness verdict vouches for one phase and a rerun under other caps must not replace it (D14).
 export { BUILTIN_SKILLS, PROBE_IDS }
-export const ALL_PROBES = Object.freeze([...PROBE_IDS, BUILTIN_SKILLS])
+export const ALL_PROBES = Object.freeze([...PROBE_IDS, BUILTIN_SKILLS].filter(id => !READINESS_PROBE_IDS.includes(id)))
 const RUNNABLE = Object.freeze([...ALL_PROBES, ...READINESS_PROBE_IDS])
 export const UNOBSERVED = 'unobserved'
 
-/** The ids a command target runs: `all` is the six `phase-0` needs, a probe id is itself, anything else is refused. */
+/** The ids a command target runs: `all` is every probe that is not a readiness probe, a probe id is itself, anything else is refused. */
 export function probesFor(target) {
   if (target === 'all') return [...ALL_PROBES]
   if (RUNNABLE.includes(target)) return [target]
@@ -70,7 +75,7 @@ export function probesFor(target) {
 /** The lines `all` prints at the end: each readiness probe it did not run, and the command that runs one for a phase. */
 export function readinessNotice() {
   return [
-    `not run by "all" (run each by name, for the phase it is to vouch for):`,
+    `not run by "all" (${READINESS_PROBE_IDS.length} readiness probes: run each by name, for the phase it is to vouch for):`,
     ...READINESS_PROBE_IDS.map(id => `  ${id}: node bin/probe.mjs ${id} --phase <phase>`)
   ]
 }
@@ -157,7 +162,7 @@ function claudeArgs({ phase, mode, flags = [], prompt, resume, sessionId = null,
 }
 
 /** A probe's context: everything a probe body needs, and the means to run steps in it. */
-function makeContext({ phase, claudePath, env, repoRoot = ROOT, workDir, cfgDir, runBase, stepsDir, caps, runEnvExtra }) {
+function makeContext({ phase, claudePath, env, repoRoot = ROOT, workDir, cfgDir, runBase, stepsDir, caps, runEnvExtra, target = null, shellTickMs = SHELL_WATCHDOG_MS }) {
   const childEnv = cleanChildEnv({ parentEnv: env, authVar: phase.authVar, runEnv: { CLAUDE_CONFIG_DIR: cfgDir, ...runEnvExtra } })
   const wallClockMs = (caps.timeoutMinutes ?? HANG_GUARD_MINUTES) * 60_000
   const log = { events: [], steps: [], problems: [] }
@@ -168,6 +173,7 @@ function makeContext({ phase, claudePath, env, repoRoot = ROOT, workDir, cfgDir,
   return {
     phase,
     repoRoot,
+    target,
     workDir,
     cfgDir,
     runBase,
@@ -200,18 +206,51 @@ function makeContext({ phase, claudePath, env, repoRoot = ROOT, workDir, cfgDir,
       log.steps.push({ kind: 'shell', label, exitCode: run.exitCode, timedOut: run.timedOut })
       if (run.timedOut) log.problems.push(`shell step "${label}" hit the hang guard`)
       return { ...run, output, ok: run.exitCode === 0 && !run.timedOut && !run.spawnError }
+    },
+    /**
+     * A shell step of an arm under the driver's rules (bin/run.mjs runShellStepCapped): the step
+     * budget stops it once the transcripts written during it cost that much, the wall clock stops it,
+     * and a usage limit in those transcripts is read after a non-zero exit. Resolves to `{ run, usageLimit }`.
+     */
+    async shellCapped({ command, label }) {
+      const stepDir = nextDir('shell')
+      // Whole seconds, so a filesystem with coarse modification times still counts a transcript of the first second.
+      const startedMs = Math.floor(Date.now() / 1000) * 1000
+      const spentBefore = ceilingCost(cfgDir)
+      const run = await runShellStep({
+        command,
+        cwd: workDir,
+        env: childEnv,
+        wallClockMs,
+        tickMs: shellTickMs,
+        stepDir,
+        budgetExceeded: async () => caps.maxBudgetUsd > 0 && ceilingCost(cfgDir) - spentBefore >= caps.maxBudgetUsd
+      })
+      log.steps.push({ kind: 'shell', label, exitCode: run.exitCode, timedOut: run.timedOut, overBudget: run.overBudget === true })
+      if (run.timedOut) log.problems.push(`shell step "${label}" hit the ${wallClockMs / 60_000} minute wall clock`)
+      const failed = run.exitCode !== 0 && !run.timedOut && !run.overBudget && !run.spawnError
+      const found = failed ? transcriptUsageLimit({ cfgDir, sinceMs: startedMs }) : null
+      return { run, usageLimit: found ? found.text : null }
     }
   }
 }
 
-/** Run an arm's setup.sh (from `arms/` under the harness root) in the work directory, its clone beside the work directory. */
+/** A run's transcript cost with unpriced models at the table's highest rates, or 0 when none is recorded yet (as bin/run.mjs). */
+function ceilingCost(cfgDir) {
+  return recomputeTranscripts(cfgDir, { prices: MODEL_PRICES }).ceilingUsd ?? 0
+}
+
+/**
+ * Run an arm's setup.sh (from `arms/` under the harness root) in the work directory, its clone beside
+ * the work directory, with the task's target variables as the driver gives them (design D16).
+ */
 async function armSetup(ctx, arm, { task = 'probe' } = {}) {
   const clone = `${ctx.workDir}.arm`
   const script = join(ctx.repoRoot, 'arms', arm, 'setup.sh')
   const run = await ctx.shell({
     command: `sh ${shq(script)}`,
     label: `${arm} setup`,
-    env: { CHRONOMETER_ARM_DIR: clone, CHRONOMETER_TASK: task }
+    env: { CHRONOMETER_ARM_DIR: clone, CHRONOMETER_TASK: task, ...(ctx.target ? targetVariables(ctx.target) : {}) }
   })
   return { ...run, clone, armJson: JSON.parse(readFileSync(join(ctx.repoRoot, 'arms', arm, 'arm.json'), 'utf8')) }
 }
@@ -289,16 +328,19 @@ const PROBES = {
       join(pluginDir, 'skills', 'hello', 'SKILL.md'),
       `---\nname: hello\ndescription: Replies with a fixed marker so a probe can tell the skill expanded.\n---\n\nReply with exactly this token and nothing else: ${marker}\n`
     )
-    await ctx.claude({ flags: ['--plugin-dir', pluginDir], prompt: '/probe-plugin:hello' })
-    const events = ctx.log.events
-    const result = lastResult(events)
-    const seen = [result?.result ?? '', ...assistantTexts(events)].some(text => String(text).includes(marker))
+    // Judged as a skill call is judged (skillCall): the marker decides, and a call that ended in a cap, a
+    // usage limit, an API error or no result says nothing about the slash (spec "Plugin slash probe records a pass").
+    const call = await skillCall(ctx, { n: 1, prompt: '/probe-plugin:hello', marker, flags: ['--plugin-dir', pluginDir] })
+    const evidence = commonEvidence(ctx.log.events, ctx.log)
+    evidence.push({ type: 'marker', excerpt: `${marker}: ${call.state} (${excerpt(call.detail, 160)})` })
+    if (call.state === UNOBSERVED) {
+      return { answer: `${UNOBSERVED}: the call to /probe-plugin:hello was not observed (${excerpt(call.detail, 200)})`, evidence, marker, unobserved: true }
+    }
+    const seen = call.state === 'expanded'
     const answer = seen
       ? 'yes: /probe-plugin:hello expanded for a --plugin-dir plugin (the skill body ran and returned its marker)'
-      : `no: the marker did not come back, so the slash did not expand (reply: ${excerpt(result?.result ?? assistantTexts(events).join(' '), 160) || 'none'})`
-    const evidence = commonEvidence(events, ctx.log)
-    evidence.push({ type: 'marker', excerpt: `${marker} ${seen ? 'found' : 'not found'} in the reply` })
-    return { answer, evidence, marker }
+      : `no: the marker did not come back, so the slash did not expand (${excerpt(call.detail, 200)})`
+    return { answer, evidence, marker, pass: seen }
   },
 
   async 'superpowers-bootstrap'(ctx) {
@@ -351,44 +393,6 @@ const PROBES = {
     if (call) evidence.push({ type: 'tool_use/Bash', excerpt: excerpt(call.input.command) })
     if (outcome) evidence.push({ type: 'tool_result', excerpt: excerpt(outcome.text) })
     return { answer: call && !outcome ? `${answer}` : answer, evidence }
-  },
-
-  async 'interlock-chain'(ctx) {
-    const setup = await armSetup(ctx, 'interlock')
-    if (!setup.ok) return setupFailed('interlock', setup)
-    const prepend = setup.armJson.load?.pathPrepend
-    const binDir = prepend ? join(setup.clone, prepend) : null
-    const path = binDir ? `${binDir}:${ctx.childEnv.PATH ?? ''}` : ctx.childEnv.PATH
-    const brief = readFileSync(join(ctx.repoRoot, 'tasks', 'T1', 'brief.md'), 'utf8').trim()
-    const spec = await ctx.claude({ flags: ['--plugin-dir', pluginDirOf(setup)], prompt: `/interlock:spec ${brief}` })
-    const changesDir = join(ctx.workDir, 'openspec', 'changes')
-    const changes = existsSync(changesDir)
-      ? readdirSync(changesDir, { withFileTypes: true }).filter(e => e.isDirectory() && e.name !== 'archive').map(e => e.name).sort()
-      : []
-    const stages = [{ stage: '/interlock:spec', ok: Boolean(spec.events.length) && spec.exitCode === 0, detail: `${changes.length} change(s): ${changes.join(', ') || 'none'}` }]
-    let answer
-    if (!changes.length) {
-      answer = 'no: /interlock:spec left no change under openspec/changes'
-    } else {
-      const change = changes[changes.length - 1]
-      const changeDir = join(changesDir, change)
-      const findings = listFiles(changeDir).find(file => /findings.*\.json$/i.test(file))
-      const ready = await ctx.shell({
-        label: 'interlock ready',
-        env: { PATH: path },
-        command: `interlock ready ${shq(change)}${findings ? ` --findings ${shq(findings)}` : ''}`
-      })
-      stages.push({ stage: 'interlock ready', ok: ready.ok, detail: `${findings ? 'findings file found' : 'no findings file in the change'}; ${excerpt(ready.output, 240)}` })
-      if (ready.ok) {
-        const run = await ctx.shell({ label: 'interlock-run', env: { PATH: path }, command: `interlock-run ${shq(change)} --host claude` })
-        stages.push({ stage: 'interlock-run', ok: run.ok, detail: excerpt(run.output, 240) })
-      }
-      const failed = stages.find(stage => !stage.ok)
-      answer = failed ? `no: the chain stopped at ${failed.stage} (${failed.detail})` : `yes: /interlock:spec, interlock ready and interlock-run ${change} all completed`
-    }
-    const evidence = commonEvidence(ctx.log.events, ctx.log)
-    for (const stage of stages) evidence.push({ type: `stage/${stage.stage}`, excerpt: excerpt(`${stage.ok ? 'ok' : 'failed'}: ${stage.detail}`) })
-    return { answer, evidence, stages }
   },
 
   async [BUILTIN_SKILLS](ctx) {
@@ -455,55 +459,81 @@ const PROBES = {
     }
   },
 
-  async 'openspec-chain'(ctx, { phaseId, limits, target, builtinSkills }) {
-    const recipe = await recipeHash(join(ctx.repoRoot, 'arms', 'openspec'))
-    const record = { phase: phaseId, limits, recipe }
-    const setup = await armSetup(ctx, 'openspec', { task: 'T1' })
-    if (!setup.ok) return { ...setupFailed('openspec', setup), ...record }
+  async 'openspec-chain'(ctx, o) {
+    return armChain(ctx, { ...o, arm: 'openspec' })
+  },
 
-    const taskText = file => readFileSync(join(ctx.repoRoot, 'tasks', 'T1', file), 'utf8').trim()
-    const chain = await runArmChain({
-      callClaude: async ({ prompt, step, sessionId, continueSession }) => {
-        const call = await ctx.claude({
-          prompt,
-          mode: step.permissionMode === 'plan' ? 'plan' : ctx.phase.permissionMode,
-          flags: Array.isArray(step.flags) ? step.flags : [],
-          resume: continueSession,
-          sessionId
-        })
-        return { run: call, events: call.events }
-      },
-      arm: setup.armJson,
-      armDir: join(ctx.repoRoot, 'arms', 'openspec'),
-      armName: 'openspec',
-      workDir: ctx.workDir,
-      cfgDir: ctx.cfgDir,
-      target,
-      vars: { brief: `${taskText('brief.md')}\n\n${taskText('contract.md')}`, task: 'T1', cfg: ctx.cfgDir },
-      builtinSkills,
-      gateLimit: limits.gateRepeatLimit ?? undefined,
-      permissionMode: ctx.phase.permissionMode
-    })
-
-    const { answer, pass, unobserved, ...facts } = chain
-    const stopped = chain.stages.find(stage => stage.outcome !== 'done')
-    const evidence = commonEvidence(ctx.log.events, ctx.log)
-    for (const stage of chain.stages) evidence.push({ type: `stage/${stage.name}`, excerpt: excerpt(`${stage.outcome}${stage.reason ? `: ${stage.reason}` : ''}`) })
-    evidence.push({ type: 'on-disk', excerpt: excerpt(`change ${chain.change}; tasks ${chain.tasksChecked}/${chain.tasksTotal}; unreadable ${JSON.stringify(chain.unreadable)}`) })
-    return {
-      answer,
-      evidence,
-      ...facts,
-      stoppedAt: stopped ? stopped.name : null,
-      ...record,
-      ...(typeof unobserved === 'string' ? { unobserved: true } : typeof pass === 'boolean' ? { pass } : {})
-    }
+  async 'interlock-chain'(ctx, o) {
+    return armChain(ctx, { ...o, arm: 'interlock', declaredStages: true })
   }
 }
 
-/** One marker-skill call of `project-skill`: judged as the driver judges a step, then read for its marker. */
-async function skillCall(ctx, { n, prompt, marker, sessionId = null }) {
-  const call = await ctx.claude({ prompt, sessionId })
+/**
+ * The chain probes of an arm (design D13): setup.sh, then the arm's own declared steps through
+ * runArmChain with real spawns, and a verdict that records the phase, the limits and the arm's recipe
+ * hash. A plugin arm's load flags and its clone's `cli/` first on PATH reach every spawn, and a shell
+ * step runs under the wall clock and the step budget, as the driver runs it.
+ */
+async function armChain(ctx, { arm: armName, declaredStages = false, phaseId, limits, target, builtinSkills }) {
+  const armDir = join(ctx.repoRoot, 'arms', armName)
+  const recipe = await recipeHash(armDir)
+  const record = { phase: phaseId, limits, recipe }
+  const setup = await armSetup(ctx, armName, { task: 'T1' })
+  if (!setup.ok) return { ...setupFailed(armName, setup), ...record }
+
+  const taskText = file => readFileSync(join(ctx.repoRoot, 'tasks', 'T1', file), 'utf8').trim()
+  const basePath = ctx.childEnv.PATH ?? ''
+  const prefixed = pathPrefix => {
+    if (pathPrefix) ctx.childEnv.PATH = `${pathPrefix}${delimiter}${basePath}`
+  }
+  const chain = await runArmChain({
+    callClaude: async ({ prompt, step, sessionId, continueSession, loadFlags = [], pathPrefix = null }) => {
+      prefixed(pathPrefix)
+      const call = await ctx.claude({
+        prompt,
+        mode: step.permissionMode === 'plan' ? 'plan' : ctx.phase.permissionMode,
+        flags: [...loadFlags, ...(Array.isArray(step.flags) ? step.flags : [])],
+        resume: continueSession,
+        sessionId
+      })
+      return { run: call, events: call.events }
+    },
+    callShell: async ({ command, stage, pathPrefix = null }) => {
+      prefixed(pathPrefix)
+      return ctx.shellCapped({ command, label: stage })
+    },
+    arm: setup.armJson,
+    armDir,
+    armName,
+    workDir: ctx.workDir,
+    cfgDir: ctx.cfgDir,
+    cloneDir: setup.clone,
+    ...(declaredStages ? { stageNames: 'declared' } : {}),
+    target,
+    vars: { brief: `${taskText('brief.md')}\n\n${taskText('contract.md')}`, task: 'T1', cfg: ctx.cfgDir },
+    builtinSkills,
+    gateLimit: limits.gateRepeatLimit ?? undefined,
+    permissionMode: ctx.phase.permissionMode
+  })
+
+  const { answer, pass, unobserved, ...facts } = chain
+  const stopped = chain.stages.find(stage => stage.outcome !== 'done')
+  const evidence = commonEvidence(ctx.log.events, ctx.log)
+  for (const stage of chain.stages) evidence.push({ type: `stage/${stage.name}`, excerpt: excerpt(`${stage.outcome}${stage.reason ? `: ${stage.reason}` : ''}`) })
+  evidence.push({ type: 'on-disk', excerpt: excerpt(`change ${chain.change}; tasks ${chain.tasksChecked}/${chain.tasksTotal}; unreadable ${JSON.stringify(chain.unreadable)}`) })
+  return {
+    answer,
+    evidence,
+    ...facts,
+    stoppedAt: stopped ? stopped.name : null,
+    ...record,
+    ...(typeof unobserved === 'string' ? { unobserved: true } : typeof pass === 'boolean' ? { pass } : {})
+  }
+}
+
+/** One marker-skill call of `project-skill` and `plugin-slash`: judged as the driver judges a step, then read for its marker. */
+async function skillCall(ctx, { n, prompt, marker, sessionId = null, flags = [] }) {
+  const call = await ctx.claude({ prompt, sessionId, flags })
   const judged = judgeCall({ run: call, events: call.events, permissionMode: ctx.phase.permissionMode, stepNumber: n })
   // A denied tool call does not stop a skill from expanding: the marker decides.
   if (judged.kind === 'ok' || judged.kind === 'denied') {
@@ -562,6 +592,7 @@ function chainLimits(phase, o) {
  * @param {string} [o.repoRoot] the harness root: phases, arms, tasks, snapshot and probes are read under it. Default this repository
  * @param {string} [o.phaseFile] default <root>/phases/phase-0.json
  * @param {number} [o.maxTurns] @param {number} [o.maxBudgetUsd] @param {number} [o.timeoutMinutes]
+ * @param {number} [o.shellTickMs] how often a shell step's transcript budget is read, default 5000 (a test hook)
  * @param {boolean} [o.keep] keep the scratch directory
  * @returns {Promise<{ exitCode: number, verdictPath: string, verdict: object }>}
  */
@@ -571,7 +602,8 @@ export async function runProbe(id, o = {}) {
   const repoRoot = o.repoRoot ?? ROOT
   const probesDir = o.probesDir ?? join(repoRoot, 'probes')
   const scratchRoot = o.scratchRoot ?? join(tmpdir(), 'chronometer-probes')
-  const snapshotDir = o.snapshotDir ?? join(cacheDir(repoRoot, loadTargets(repoRoot).kettle), 'snapshots', 'baseline')
+  const kettle = loadTargets(repoRoot).kettle
+  const snapshotDir = o.snapshotDir ?? join(cacheDir(repoRoot, kettle), 'snapshots', 'baseline')
   const stamp = o.stamp ?? new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')
   const phase = loadPhase(o.phaseFile ?? join(repoRoot, 'phases', `${DEFAULT_PHASE}.json`))
 
@@ -583,7 +615,7 @@ export async function runProbe(id, o = {}) {
   if (!existsSync(snapshotDir) || !statSync(snapshotDir).isDirectory()) {
     throw new Error(`the baseline snapshot ${snapshotDir} does not exist; build it first (node bin/tasks.mjs oracle T1)`)
   }
-  const isChain = id === 'openspec-chain'
+  const isChain = CHAIN_PROBES.includes(id)
   const limits = isChain ? chainLimits(phase, o) : null
   let builtinSkills = []
   if (isChain) {
@@ -620,7 +652,9 @@ export async function runProbe(id, o = {}) {
       caps: isChain
         ? { maxTurns: limits.stepMaxTurns, maxBudgetUsd: limits.stepBudgetUsd, timeoutMinutes: limits.stepWallClockMinutes }
         : { maxTurns: o.maxTurns ?? null, maxBudgetUsd: o.maxBudgetUsd ?? null, timeoutMinutes: o.timeoutMinutes ?? null },
-      runEnvExtra: {}
+      runEnvExtra: {},
+      target: kettle,
+      shellTickMs: o.shellTickMs
     })
     ctx.git = { branch: name => checkoutWorkBranch({ dir: workDir, branch: name }) }
 
@@ -631,7 +665,7 @@ export async function runProbe(id, o = {}) {
         phaseId: phase.id ?? DEFAULT_PHASE,
         limits,
         builtinSkills,
-        target: isChain ? loadTargets(repoRoot).kettle : null
+        target: isChain ? kettle : null
       })
     } catch (error) {
       body = { answer: `${UNOBSERVED}: ${error.message}`, evidence: commonEvidence(ctx.log.events, ctx.log), unobserved: true }
@@ -700,9 +734,52 @@ function latestVerdict(probesDir, id) {
 /** A `--phase` value as the command line wants it. */
 const shellWord = text => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(text) ? text : shq(text))
 
+/** The probes that run under a phase's caps and refuse to start without them. */
+const CHAIN_PROBES = Object.freeze(['openspec-chain', 'interlock-chain'])
+
 /**
- * The driver's gate (spec "Probes gate the first phase" and "Declared probes gate every phase that
- * lists the arm"; design decision 9).
+ * What to run for a probe that is not passing. A probe that `all` runs needs no phase; a readiness
+ * probe vouches for one, so its command names it. A chain probe refuses to start without a cap, so
+ * while the phase leaves one unset the command alone would not work, and the caps come first.
+ */
+function probeCommand(id, { ref, config }) {
+  if (!READINESS_PROBE_IDS.includes(id)) return `run \`node bin/probe.mjs ${id}\``
+  const command = `run \`node bin/probe.mjs ${id} --phase ${shellWord(String(ref))}\``
+  const unset = config && CHAIN_PROBES.includes(id) ? CHAIN_CAPS.map(({ key }) => key).filter(key => !positive(config[key])) : []
+  return unset.length ? `${command}, but first set ${unset.join(', ')} in the phase file, because the probe does not start while a cap is unset` : command
+}
+
+/** Why a declared probe's newest verdict does not let the arm run in the phase, or null when it does. */
+function declaredProblem({ id, verdict, arm, config }) {
+  if (!verdict) return `probes/${id}/ holds no verdict`
+  if (verdict.pass === undefined || verdict.pass === null) {
+    return `the probe could not observe its answer: its newest verdict holds no pass (${excerpt(verdict.answer, 200) || 'no answer'})`
+  }
+  if (verdict.pass !== true) return `its newest verdict failed (${excerpt(verdict.answer, 200) || 'no answer'})`
+  if (config && verdict.cli !== config.cli) {
+    return `its newest verdict was recorded on CLI ${verdict.cli ?? '(none)'}, but the phase pins ${config.cli}`
+  }
+  if (Object.hasOwn(verdict, 'recipe') && verdict.recipe !== arm.recipe) {
+    return `the arm's recipe changed since the probe ran (verdict ${String(verdict.recipe).slice(0, 12)}, now ${String(arm.recipe ?? 'unknown').slice(0, 12)})`
+  }
+  if (isObject(verdict.limits) && config) {
+    if (verdict.model !== config.model) {
+      return `its newest verdict ran on model ${verdict.model ?? '(none)'}, but the phase pins ${config.model}`
+    }
+    for (const key of LIMIT_KEYS) {
+      const was = verdict.limits[key]
+      const allowed = config[key]
+      if (typeof was === 'number' && typeof allowed === 'number' && was > allowed) {
+        return `its newest verdict ran with ${key} ${was}, above the phase's ${allowed}`
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * The driver's gate (spec "Probes gate the first phase", "Declared probes gate every phase that
+ * lists the arm" and "Every failing declared probe is named"; design decision 9).
  *
  * `phase-0` starts only when every probe, builtin-skills included, has a verdict that answers its
  * question. Then, for each arm of the phase and each probe that arm declares, the probe's newest
@@ -710,6 +787,9 @@ const shellWord = text => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(text) ? text : shq(te
  * recipe hash when it records one, and, when it records limits, name the phase's model and have none
  * above the phase's. A pass under tighter limits vouches for looser ones, not the other way round, and
  * a cap the phase leaves unset is not compared. With `arms` absent only the phase-0 block runs.
+ *
+ * Nothing stops at the first failure: every one is collected, each with its command, and one error
+ * names them all. The doctor prints the same message.
  *
  * @param {{
  *   probesDir: string, phase: string, config?: object, phaseRef?: string,
@@ -721,52 +801,56 @@ const shellWord = text => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(text) ? text : shq(te
  */
 export function probeGate({ probesDir, phase, config, phaseRef, arms }) {
   const verdicts = {}
+  const refusals = []
+  const ref = phaseRef ?? config?.id ?? phase
+  const refuse = (id, reason) => refusals.push(`${reason}; ${probeCommand(id, { ref, config })}`)
+  /** Reads the newest verdict. One that cannot be read is a refusal of its own, so it does not hide the others. */
+  const read = (id, says = '') => {
+    try {
+      return { ok: true, verdict: latestVerdict(probesDir, id) }
+    } catch (error) {
+      refuse(id, `${says}its newest verdict in probes/${id}/ could not be read (${excerpt(error.message, 200)})`)
+      return { ok: false }
+    }
+  }
+
   if (phase === DEFAULT_PHASE) {
-    for (const id of PROBE_IDS) {
-      const verdict = latestVerdict(probesDir, id)
-      if (!verdict) throw new Error(`phase-0 is refused: probes/${id}/ holds no verdict; run \`node bin/probe.mjs ${id}\``)
-      if (String(verdict.answer ?? '').startsWith(UNOBSERVED)) {
-        throw new Error(`phase-0 is refused: probe ${id} could not observe its answer (${excerpt(verdict.answer, 200)}); rerun \`node bin/probe.mjs ${id}\``)
-      }
-      verdicts[id] = verdict
+    // A probe that a listed arm declares is left to the stricter check below, so it is named once.
+    const declared = new Set((arms ?? []).flatMap(arm => arm.probes ?? []))
+    for (const id of PROBE_IDS.filter(probe => !declared.has(probe))) {
+      const { ok, verdict } = read(id, `probe ${id}: `)
+      if (!ok) continue
+      if (!verdict) refuse(id, `probes/${id}/ holds no verdict`)
+      else if (String(verdict.answer ?? '').startsWith(UNOBSERVED)) refuse(id, `probe ${id} could not observe its answer (${excerpt(verdict.answer, 200)})`)
+      else verdicts[id] = verdict
     }
     const file = join(probesDir, 'builtin-skills.json')
-    if (!existsSync(file)) throw new Error(`phase-0 is refused: probes/${BUILTIN_SKILLS}.json is missing; run \`node bin/probe.mjs ${BUILTIN_SKILLS}\``)
-    verdicts[BUILTIN_SKILLS] = { answer: `${JSON.parse(readFileSync(file, 'utf8')).skills?.length ?? 0} built-in skill(s)`, file }
+    if (!existsSync(file)) refuse(BUILTIN_SKILLS, `probes/${BUILTIN_SKILLS}.json is missing`)
+    else {
+      try {
+        verdicts[BUILTIN_SKILLS] = { answer: `${JSON.parse(readFileSync(file, 'utf8')).skills?.length ?? 0} built-in skill(s)`, file }
+      } catch (error) {
+        refuse(BUILTIN_SKILLS, `probes/${BUILTIN_SKILLS}.json could not be read (${excerpt(error.message, 200)})`)
+      }
+    }
   }
 
   for (const arm of arms ?? []) {
     for (const id of arm.probes ?? []) {
-      const ref = phaseRef ?? config?.id ?? phase
-      const refuse = reason => {
-        throw new Error(`phase ${config?.id ?? phase} is refused: arm ${arm.name} declares the probe ${id}, and ${reason}; run \`node bin/probe.mjs ${id} --phase ${shellWord(String(ref))}\``)
-      }
-      const verdict = latestVerdict(probesDir, id)
-      if (!verdict) refuse(`probes/${id}/ holds no verdict`)
-      if (verdict.pass === undefined || verdict.pass === null) {
-        refuse(`the probe could not observe its answer: its newest verdict holds no pass (${excerpt(verdict.answer, 200) || 'no answer'})`)
-      }
-      if (verdict.pass !== true) refuse(`its newest verdict failed (${excerpt(verdict.answer, 200) || 'no answer'})`)
-      if (config && verdict.cli !== config.cli) {
-        refuse(`its newest verdict was recorded on CLI ${verdict.cli ?? '(none)'}, but the phase pins ${config.cli}`)
-      }
-      if (Object.hasOwn(verdict, 'recipe') && verdict.recipe !== arm.recipe) {
-        refuse(`the arm's recipe changed since the probe ran (verdict ${String(verdict.recipe).slice(0, 12)}, now ${String(arm.recipe ?? 'unknown').slice(0, 12)})`)
-      }
-      if (isObject(verdict.limits) && config) {
-        if (verdict.model !== config.model) {
-          refuse(`its newest verdict ran on model ${verdict.model ?? '(none)'}, but the phase pins ${config.model}`)
-        }
-        for (const key of LIMIT_KEYS) {
-          const was = verdict.limits[key]
-          const allowed = config[key]
-          if (typeof was === 'number' && typeof allowed === 'number' && was > allowed) {
-            refuse(`its newest verdict ran with ${key} ${was}, above the phase's ${allowed}`)
-          }
-        }
-      }
-      verdicts[id] ??= verdict
+      const says = `arm ${arm.name} declares the probe ${id}, and `
+      const { ok, verdict } = read(id, says)
+      if (!ok) continue
+      const problem = declaredProblem({ id, verdict, arm, config })
+      if (problem) refuse(id, says + problem)
+      else verdicts[id] ??= verdict
     }
+  }
+
+  if (refusals.length) {
+    const name = phase === DEFAULT_PHASE ? DEFAULT_PHASE : `phase ${config?.id ?? phase}`
+    throw new Error(
+      refusals.length === 1 ? `${name} is refused: ${refusals[0]}` : `${name} is refused: ${refusals.length} probe checks did not pass:\n${refusals.map(line => `  - ${line}`).join('\n')}`
+    )
   }
   return { verdicts }
 }
@@ -807,7 +891,7 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   if (!target || (target !== 'all' && !RUNNABLE.includes(target))) {
     console.error(
       `usage: node bin/probe.mjs <${[...RUNNABLE, 'all'].join('|')}> [--phase ID|FILE] [options]\n` +
-        `  all runs the six probes phase-0 needs; ${READINESS_PROBE_IDS.join(' and ')} are run by name, with the --phase they are to vouch for`
+        `  all runs the ${ALL_PROBES.length} probes that are not readiness probes (${ALL_PROBES.join(', ')}); ${READINESS_PROBE_IDS.join(', ')} are run by name, with the --phase they are to vouch for`
     )
     return 1
   }

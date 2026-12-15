@@ -4,7 +4,7 @@
 // directory; no target source is read.
 
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -18,7 +18,7 @@ import {
   validateCatalog,
   validateTaskDir
 } from '../lib/catalog.mjs'
-import { CODE_ROOT } from '../lib/targets.mjs'
+import { CODE_ROOT, loadTargets } from '../lib/targets.mjs'
 import { TASK_IDS } from '../targets/kettle/rules.mjs'
 import { STRIP_LIST } from '../targets/kettle/strip-list.mjs'
 
@@ -59,8 +59,8 @@ function griddleManifest(id, overrides = {}) {
 function writeTask(root, id, { manifest = griddleManifest(id), files = {} } = {}) {
   const dir = join(root, 'tasks', id)
   write(join(dir, 'brief.md'), files.brief ?? `Add the thing to the hub.\n\n${GRIDDLE_LINE}\n`)
-  write(join(dir, 'contract.md'), files.contract ?? 'The service lives in hub/src/services/x.ts and exports run().\n')
-  write(join(dir, 'allowed.txt'), files.allowed ?? 'hub/src/**\nhub/test/**\n')
+  write(join(dir, 'contract.md'), files.contract ?? '## hub/src/services/x.ts\n\n- `run()`\n')
+  write(join(dir, 'allowed.txt'), files.allowed ?? 'hub/src/**\nhub/test/**\nhub/src/**/*.test.ts\n')
   write(join(dir, 'task.json'), manifest)
   return dir
 }
@@ -80,8 +80,102 @@ describe('listTaskIds', () => {
     assert.deepEqual(listTaskIds(emptyRoot('none')), [])
   })
 
-  test('the shipped catalog is exactly the kettle ids', () => {
-    assert.deepEqual(listTaskIds(CODE_ROOT), TASK_IDS)
+  test('the shipped catalog is kettle\'s ten ids, plus whatever griddle-<n> directories exist', () => {
+    const shipped = listTaskIds(CODE_ROOT)
+    assert.deepEqual(shipped.filter(id => !/^griddle-\d+$/.test(id)), TASK_IDS)
+  })
+})
+
+describe('griddle task rules', () => {
+  const CONTRACT = [
+    '# Contract',
+    '',
+    '## hub/src/services/payments.ts',
+    '',
+    '- `confirmPayments(ids: string[])`',
+    '- `POST /api/payments/confirm`',
+    '1. `export const PAYMENT_LIMIT`',
+    ''
+  ].join('\n')
+  const check = async contract => {
+    const root = emptyRoot('rules')
+    return validateTaskDir(writeTask(root, 'griddle-1', { files: { contract } }), { root })
+  }
+
+  test('a contract of names passes', async () => {
+    assert.deepEqual(await check(CONTRACT), [])
+  })
+
+  test('a list item that states behaviour fails, naming the task and the line', async () => {
+    const line = '- `confirmPayments(ids)` returns the ids it could not confirm, throws when the caller is not an officer, and never confirms a payment twice'
+    const errors = await check(`${CONTRACT}${line}\n`)
+    assert.equal(errors.length, 1)
+    assert.match(errors[0], /^griddle-1: contract\.md line 8 /)
+    assert.ok(errors[0].includes('confirmPayments(ids)'))
+  })
+
+  test('a list item with no code span fails', async () => {
+    const errors = await check(`${CONTRACT}- the payments service\n`)
+    assert.match(errors.join('\n'), /griddle-1: contract\.md line 8 .*no code span/)
+  })
+
+  test('a paragraph fails', async () => {
+    const errors = await check(`${CONTRACT}The service lives in hub/src/services/x.ts and exports run().\n`)
+    assert.match(errors.join('\n'), /griddle-1: contract\.md line 8 .*not blank, a heading or a list item/)
+  })
+
+  test('twelve words outside code spans pass and thirteen fail', async () => {
+    const twelve = '- `x` one two three four five six seven eight nine ten eleven twelve'
+    assert.deepEqual(await check(`${twelve}\n`), [])
+    assert.equal((await check(`${twelve} thirteen\n`)).length, 1)
+  })
+
+  test('a kettle contract is not checked', async () => {
+    const rules = await loadRules('griddle')
+    assert.deepEqual(await rules.validateTask({ id: 'griddle-1', text: {} }), [])
+    const root = emptyRoot('kettle-prose')
+    const dir = writeTask(root, 'T9', { manifest: griddleManifest('T9', { target: 'kettle' }), files: { contract: 'The order of checks is first the token, then the body, then the limit.\n' } })
+    const errors = await validateTaskDir(dir, { root })
+    assert.ok(errors.every(e => !/contract\.md line/.test(e)), errors.join('\n'))
+  })
+
+  test('a task without a required glob fails, naming it', async () => {
+    const root = emptyRoot('required')
+    const errors = await validateTaskDir(writeTask(root, 'griddle-1', { files: { allowed: 'hub/src/**\nhub/test/**\n' } }), { root })
+    assert.deepEqual(errors, ['griddle-1: allowed.txt is missing hub/src/**/*.test.ts'])
+  })
+
+  test('the declaration requires the two test globs and keeps its strip and install', async () => {
+    const { loadTargets } = await import('../lib/targets.mjs')
+    const griddle = loadTargets(CODE_ROOT).griddle
+    assert.deepEqual(griddle.requiredAllowed, ['hub/test/**', 'hub/src/**/*.test.ts'])
+    assert.deepEqual(griddle.strip, [])
+    assert.deepEqual(griddle.install, {
+      argv: ['npm', 'ci', '--ignore-scripts', '--no-audit', '--no-fund'],
+      inputs: ['hub/package.json', 'hub/package-lock.json'],
+      dir: 'hub/node_modules',
+      offlineEnv: { npm_config_offline: 'true' }
+    })
+  })
+})
+
+describe('a target\'s session note', () => {
+  test('griddle has a note that names no arm, kettle has none', () => {
+    const targets = loadTargets(CODE_ROOT)
+    assert.match(targets.griddle.sessionNote, /^## Workflow in this session\n/)
+    assert.ok(!Object.hasOwn(targets.kettle, 'sessionNote'))
+    const arms = readdirSync(join(CODE_ROOT, 'arms')).filter(name => !name.startsWith('_'))
+    for (const arm of arms) assert.ok(!targets.griddle.sessionNote.toLowerCase().includes(arm.toLowerCase()), `the note names ${arm}`)
+  })
+
+  test('a target of a fixture root gets its own note, and one without a file gets none', () => {
+    const root = emptyRoot('note')
+    write(join(root, 'targets', 'alpha', 'target.json'), alphaDeclaration())
+    write(join(root, 'targets', 'alpha', 'CLAUDE.append.md'), 'alpha note\n')
+    const targets = loadTargets(root)
+    assert.equal(targets.alpha.sessionNote, 'alpha note\n')
+    assert.ok(!Object.hasOwn(targets.kettle, 'sessionNote'))
+    assert.match(targets.griddle.sessionNote, /^## Workflow in this session/)
   })
 })
 
@@ -321,7 +415,7 @@ describe('validateCatalog', () => {
         oracle: ['src/sold-out/check.mjs'],
         sha256: { 'hub/test/x.test.ts': hash('1'), 'src/sold-out/check.mjs': hash('2') }
       }),
-      files: { allowed: 'hub/**\nsrc/**\n', contract: 'src/sold-out/check.mjs exports check().\n' }
+      files: { allowed: 'hub/**\nsrc/**\nhub/test/**\nhub/src/**/*.test.ts\n', contract: '- `src/sold-out/check.mjs`: `check()`\n' }
     })
     assert.deepEqual(notArms(await validateCatalog(root)), [])
   })
@@ -400,8 +494,9 @@ describe('kettle rules module', () => {
     assert.deepEqual(TASK_IDS, ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8', 'T9', 'T10'])
   })
 
-  test('griddle has no rules module', async () => {
-    assert.equal(await loadRules('griddle'), null)
+  test('griddle has a rules module that checks name-only contracts', async () => {
+    const rules = await loadRules('griddle')
+    assert.equal(typeof rules.validateTask, 'function')
   })
 
   test('buildSnapshot refuses an id kettle does not define', async () => {

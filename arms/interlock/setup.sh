@@ -1,7 +1,7 @@
 #!/bin/sh
 # Interlock arm scaffold (design D7, D12, D19). Pre-registered from docs/01-first-hour.md at
 # v1.24.0 (f7b2900): clone the pinned release, fail unless HEAD is the pin, check the binaries, Node and
-# OpenSpec, write the test profile the ship loop reads. The driver loads the clone with --plugin-dir and
+# OpenSpec, write the test profile the ship loop reads from the target's runner and project directory. The driver loads the clone with --plugin-dir and
 # puts its cli/ first on PATH (arm.json load), because `interlock-run` on the runner's own PATH could be a
 # different release.
 # The clone lives beside the work directory: $CHRONOMETER_ARM_DIR, else <work directory>.arm.
@@ -40,6 +40,18 @@ case "$SHA" in
   *[!0-9a-f]*) fail "source.sha $SHA is not a full commit SHA" ;;
 esac
 [ "${#SHA}" -eq 40 ] || fail "source.sha $SHA is not a full 40-character commit SHA"
+
+# The target (design D16): the driver and every probe that runs a setup export these. Checked before the clone, so a
+# run by hand without them, or with a runner the profile has no form for, writes and clones nothing.
+KNOWN_RUNNERS="node-test vitest"
+RUNNER="${CHRONOMETER_TARGET_RUNNER:-}"
+PROJECT_DIR="${CHRONOMETER_TARGET_PROJECT_DIR:-}"
+[ -n "$RUNNER" ] || fail "CHRONOMETER_TARGET_RUNNER is not set; it names the target's test runner ($KNOWN_RUNNERS)"
+[ -n "$PROJECT_DIR" ] || fail "CHRONOMETER_TARGET_PROJECT_DIR is not set; it names the target's project directory, . for the repository root"
+case " $KNOWN_RUNNERS " in
+  *" $RUNNER "*) ;;
+  *) fail "unknown runner $RUNNER; the profile has a form for: $KNOWN_RUNNERS" ;;
+esac
 
 # The clone sits beside the work directory, never inside it, so nothing it holds reaches the
 # scaffold commit. CHRONOMETER_ARM_DIR overrides the default of <work directory>.arm.
@@ -110,19 +122,32 @@ OPENSPEC_VERSION=$(openspec --version 2>/dev/null | head -n 1 | tr -d '[:space:]
 [ "$OPENSPEC_VERSION" = "$WANT_OPENSPEC" ] \
   || fail "openspec is ${OPENSPEC_VERSION:-(no version printed)}, but arm.json pins $WANT_OPENSPEC (npm install -g @fission-ai/openspec@$WANT_OPENSPEC)"
 
+# The test profile (design D16): written from the target's runner and project directory, in the form of
+# shared/TEST-PROFILE.md at the pinned release. The runner was checked at the top, before anything ran.
 mkdir -p .claude/testing
-cat > .claude/testing/profile.json <<'JSON'
-{
-  "version": 1,
-  "runner": "node:test",
-  "packageManager": "npm",
-  "unit": {
-    "command": "npm test",
-    "cwd": ".",
-    "single_file": "node --test <path>",
-    "filter_syntax": "node --test --test-name-pattern '<regex>' <path>"
-  },
-  "e2e": null,
-  "known_flaky": []
-}
-JSON
+CHRONOMETER_PROFILE_RUNNER="$RUNNER" CHRONOMETER_PROFILE_DIR="$PROJECT_DIR" node -e '
+  const runner = process.env.CHRONOMETER_PROFILE_RUNNER
+  const cwd = process.env.CHRONOMETER_PROFILE_DIR
+  const forms = {
+    "node-test": {
+      runner: "node:test",
+      single_file: "node --test <path>",
+      filter_syntax: "node --test --test-name-pattern \u0027<regex>\u0027 <path>"
+    },
+    vitest: {
+      runner: "vitest",
+      single_file: "npx vitest run <path>",
+      filter_syntax: "npx vitest run -t \u0027<pattern>\u0027 <path>"
+    }
+  }
+  const form = forms[runner]
+  const profile = {
+    version: 1,
+    runner: form.runner,
+    packageManager: "npm",
+    unit: { command: "npm test", cwd, single_file: form.single_file, filter_syntax: form.filter_syntax },
+    e2e: null,
+    known_flaky: []
+  }
+  process.stdout.write(JSON.stringify(profile, null, 2) + "\n")
+' > .claude/testing/profile.json

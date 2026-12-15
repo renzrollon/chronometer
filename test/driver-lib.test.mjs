@@ -64,6 +64,35 @@ test('writeScaffold separates a CLAUDE.md with no final newline by one blank lin
   assert.equal(git(missing, ['show', 'HEAD:CLAUDE.md'], { trim: false }), 'arm block\n')
 })
 
+test('writeScaffold puts the target note between the repository text and the arm block, one blank line each', () => {
+  const target = { name: 'plain', sessionNote: '## Note\n\nbody\n' }
+  const tree = workTree({ 'CLAUDE.md': 'project rules\n' })
+  writeScaffold({ workDir: tree, armDir: armDir('arm block\n'), armName: 'demo', target })
+  assert.equal(git(tree, ['show', 'HEAD:CLAUDE.md'], { trim: false }), 'project rules\n\n## Note\n\nbody\n\narm block\n')
+})
+
+test('writeScaffold handles a note with a CLAUDE.md that has no final newline, a note with none, and a missing CLAUDE.md', () => {
+  const target = { name: 'plain', sessionNote: 'note' }
+  const noNewline = workTree({ 'CLAUDE.md': 'project rules', 'x.txt': 'x\n' })
+  writeScaffold({ workDir: noNewline, armDir: armDir('arm block\n'), armName: 'demo', target })
+  assert.equal(git(noNewline, ['show', 'HEAD:CLAUDE.md'], { trim: false }), 'project rules\n\nnote\n\narm block\n')
+
+  const missing = workTree({ 'x.txt': 'x\n' })
+  writeScaffold({ workDir: missing, armDir: armDir('arm block\n'), armName: 'demo', target })
+  assert.equal(git(missing, ['show', 'HEAD:CLAUDE.md'], { trim: false }), 'note\n\narm block\n')
+})
+
+test('writeScaffold gives every arm the same note text, outside the graded diff', () => {
+  const target = { name: 'plain', sessionNote: '## Note\n' }
+  const texts = ['a block\n', 'b block\n'].map(block => {
+    const tree = workTree({ 'CLAUDE.md': 'rules\n' })
+    const { gradingBase } = writeScaffold({ workDir: tree, armDir: armDir(block), armName: 'demo', target })
+    assert.equal(git(tree, ['diff', gradingBase, 'HEAD'], { trim: false }), '')
+    return git(tree, ['show', 'HEAD:CLAUDE.md'], { trim: false })
+  })
+  assert.ok(texts.every(text => text.startsWith('rules\n\n## Note\n\n')))
+})
+
 test('writeScaffold returns a base tree that lists directories as well as files', () => {
   const workDir = workTree({ 'src/deep/a.mjs': 'export {}\n' })
   const { baseTree } = writeScaffold({ workDir, armDir: armDir('arm block\n'), armName: 'demo', target: NO_INSTALL })

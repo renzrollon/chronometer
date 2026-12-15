@@ -1,0 +1,26 @@
+{
+  "task": "griddle-2",
+  "target": "griddle",
+  "base": "dd9ba615d6d515786d25f6a6305f876fb067ef46",
+  "commit": "719c93576ab0690c57a5e4488ea8cfa55b3d9e0d",
+  "hidden": [
+    "hub/src/services/events.test.ts",
+    "hub/src/ui/events.test.ts"
+  ],
+  "oracle": [
+    "hub/db/migrations/0009_event_attendance.sql",
+    "hub/src/app/api/me/events/attendance/route.ts",
+    "hub/src/db/repos/eventAttendance.ts",
+    "hub/src/services/events.ts",
+    "hub/src/ui/events.ts"
+  ],
+  "sha256": {
+    "hub/db/migrations/0009_event_attendance.sql": "884cc1c5269bc3c825a6b43d02fabc25adb29b73598125a2691f26ca5fac70d8",
+    "hub/src/app/api/me/events/attendance/route.ts": "ef63dce44f72c4116b7ecbafecfb75b86c2a0a3e50d892fdee8ff8dad3dac0ee",
+    "hub/src/db/repos/eventAttendance.ts": "729a41e080244f9d6c658de3faaa63f4aed1c9094a9dea351a361bd710037169",
+    "hub/src/services/events.test.ts": "4a9d357b76d506bb7f8fa6d4f94bc61c9c51615dc84f494029a37cd3ab975a09",
+    "hub/src/services/events.ts": "4326ddac0e7502f32dd7c616631bd3d3aab7231748d08fa59fe9d548d6ec3dde",
+    "hub/src/ui/events.test.ts": "88dab37c126fa4b7f04a5a64924b0fe2857b93e983ab24d07f68e74887ca075d",
+    "hub/src/ui/events.ts": "bbaa664f7681ce48b1a9fa191a61ccbcbbcb882bc35810cd678f76440596e3f5"
+  }
+}

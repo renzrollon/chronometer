@@ -39,17 +39,18 @@
 // Ledger row fields that bin/report.mjs reads (see row() below):
 //   runId, phase, task, arm, rep, status, reason,
 //   hidden { passed, total, pass }, cost { usd } or { unobserved: reason }, wallMs, tokens { input, output, cacheRead, cacheCreation5m, cacheCreation1h },
-//   gateHits, repeats, outOfScopeLines, artifactBytes, toolCalls { <tool>: n }, subagents, permissionDenials,
+//   gateHits, repeats, outOfScopeLines, scopeClasses { specEdits, versionBumps, otherEdits: { files, added, removed } }, artifactBytes, toolCalls { <tool>: n }, subagents, permissionDenials,
 //   criteria { <criterion id>: 'pass' | 'fail' | 'unobserved' | 'n/a' }, static [{ tool, version, base, head, delta }]
 //   renderReport's data: perTask [{ task, arm, n, scored, capped, stalled, harness_failure, contaminated, excluded,
 //     passAt1 { value, lo, hi, n }, cappedHidden ['10/10'], cost { median, lo, hi }, passRates { integrity, ... } }],
 //     staticDeltas [{ tool, version, n, ... }], comparisons [{ arm, metric: 'hidden' | 'cost', tested, tasks, meanDiff, p, pAdjusted,
-//     minP, underpowered, droppedPairs, reason }], seed.  Markdown sections: ## Runs (smoke only), ## Headline, per-task, per-arm, static.
+//     minP, underpowered, droppedPairs, reason }] (the entries of `pairs` whose `against` is vibe),
+//     pairs [{ arm, against, ...the same fields }] for every pair of arms, judged.pairRecords [{ arm, against, record }], seed.  Markdown sections: ## Runs (smoke only), ## Headline, per-task, per-arm, static.
 //
 // bin/probe.mjs
 //   runProbe(id, { env, probesDir, scratchRoot, snapshotDir, stamp })
 //       -> { exitCode, verdictPath, verdict }
-//   probeGate({ probesDir, phase })             throws naming the first missing probe for phase-0
+//   probeGate({ probesDir, phase })             throws once, naming every missing probe for phase-0
 //   checkBuiltinSkills({ file, cli })           throws naming both versions on a mismatch
 //   probesFor(target), readinessNotice()        the ids a command target runs; the lines `all` prints for the readiness probes
 //   probeGate({ probesDir, phase, config, phaseRef, arms })   the five checks on each probe an arm declares (change add-openspec-arm)
@@ -418,17 +419,25 @@ describe('report: determinism and phase labels', () => {
     assert.doesNotMatch(markdown, /^## Headline/m);
     assert.doesNotMatch(markdown, /sign-flip/i);
     assert.doesNotMatch(markdown, /Holm/);
+    // Pins "Every pair of arms is compared", scenario "A smoke phase has no table of pairs".
+    assert.doesNotMatch(markdown, /Every pair of arms/);
     assert.equal(data.comparisons?.length ?? 0, 0);
+    assert.equal(data.pairs?.length ?? 0, 0);
     for (const arm of ['vibe', 'alpha', 'beta']) assert.ok(markdown.includes(arm), `a per-run row for ${arm}`);
   });
 
-  it('prints both known confounds in every header', () => {
+  // Pins "Known confounds in the header", which states three since the griddle tasks joined.
+  it('prints the three known confounds in every header', () => {
     for (const phase of [{ id: 'phase-0' }, { id: 'phase-1' }, { id: 'phase-2', partial: { completed: 1, planned: 2 } }]) {
       const { markdown } = report.renderReport({ rows: comparisonLedger(), phase, seed: 1 });
       assert.match(markdown, /openspec\/specs\//, `${phase.id}: living specs confound`);
       assert.match(markdown, /favou?rs/);
       assert.match(markdown, /interlock-run --host claude/, `${phase.id}: secondary host confound`);
       assert.match(markdown, /not `?\/interlock:ship`?/);
+      assert.match(markdown, /griddle snapshots keep .*`openspec\/specs\/` and its own instruction file, .*written for spec-first work/, `${phase.id}: griddle confound`);
+      assert.match(markdown, /session note tells every arm that its workflow section does not apply/);
+      const header = markdown.slice(0, markdown.indexOf('\n## '));
+      assert.equal(header.slice(header.indexOf('Known confounds:')).match(/^- /gm).length, 3);
     }
   });
 });
@@ -571,7 +580,212 @@ describe('report: comparison against vibe', () => {
     }
     assert.match(result.markdown, /not tested: fewer than 3 tasks/);
     // Holm over the two alpha tests only: 0.125 * 2 = 0.25. Counting beta's two would have given 0.5.
+    // Pins "Per-arm comparison against vibe": alpha against beta is in the family too, but it has pairs
+    // in two tasks only, so it is not tested either.
     close(find('alpha', 'hidden').pAdjusted, 0.25, 1e-12);
+    assert.deepEqual(
+      result.data.pairs.filter((c) => c.against === 'beta').map((c) => [c.arm, c.metric, c.tested]),
+      [['alpha', 'hidden', false], ['alpha', 'cost', false]],
+    );
+  });
+});
+
+// Nine tasks, the four arms of the three-way comparison, three repetitions. Every pair differs the same
+// way on every task, so each exact test reaches its minimum attainable p.
+const FOUR_ARMS = ['vibe', 'plan-mode', 'openspec', 'interlock'];
+function fourArmLedger(change = (r) => r) {
+  const passed = { vibe: 4, 'plan-mode': 5, openspec: 6, interlock: 8 };
+  const usd = { vibe: 1, 'plan-mode': 2, openspec: 3, interlock: 5 };
+  const rows = [];
+  for (let t = 1; t <= 9; t += 1) {
+    for (const arm of FOUR_ARMS) {
+      for (const rep of [1, 2, 3]) rows.push(change(row({ task: `T${t}`, arm, rep, hidden: hid(passed[arm]), cost: { usd: usd[arm] } })));
+    }
+  }
+  return rows;
+}
+const SIX_PAIRS = [
+  ['interlock', 'vibe'],
+  ['interlock', 'plan-mode'],
+  ['interlock', 'openspec'],
+  ['plan-mode', 'vibe'],
+  ['plan-mode', 'openspec'],
+  ['openspec', 'vibe'],
+];
+/** The cells of a report table's body, found by its caption. */
+function tableOf(markdown, caption) {
+  const lines = markdown.slice(markdown.indexOf(`**${caption}`)).split('\n');
+  const start = lines.findIndex((line) => line.startsWith('| ---') || line.startsWith('| ---:'));
+  const cells = (line) => line.slice(2, -2).split(' | ');
+  const body = [];
+  for (let i = start + 1; lines[i].startsWith('|'); i += 1) body.push(cells(lines[i]));
+  return { header: cells(lines[start - 1]), body };
+}
+
+describe('report: every pair of arms', () => {
+  let report;
+  before(async () => {
+    report = await load('bin/report.mjs');
+  });
+  const PAIRS = 'Sign-flip comparisons of every pair';
+  const render = (rows, extra = {}) => report.renderReport({ rows, phase: { id: 'three-way' }, seed: 5, ...extra });
+  const pick = (data, arm, against, metric) => data.pairs.find((c) => c.arm === arm && c.against === against && c.metric === metric);
+
+  it('four arms give twelve tests over six pairs, and the smallest adjusted p-value is 0.047', () => {
+    const { data, markdown } = render(fourArmLedger());
+    assert.equal(data.pairs.length, 12);
+    for (const entry of data.pairs) {
+      assert.equal(entry.tested, true);
+      assert.equal(entry.tasks, 9);
+      close(entry.p, 2 / 2 ** 9, 1e-12);
+      close(entry.pAdjusted, 12 * (2 / 2 ** 9), 1e-12);
+      assert.equal(entry.pAdjusted.toFixed(3), '0.047');
+      assert.equal(entry.underpowered, false);
+    }
+    assert.match(markdown, /Holm adjustment over the 12 comparisons tested/);
+  });
+
+  it('writes the six pairs in one order, and a positive cost difference means the first arm cost more', () => {
+    // The ledger's own order must not matter.
+    const { data, markdown } = render(fourArmLedger().reverse());
+    assert.deepEqual(data.pairs.filter((c) => c.metric === 'cost').map((c) => [c.arm, c.against]), SIX_PAIRS);
+    const { body } = tableOf(markdown, PAIRS);
+    assert.deepEqual(body.filter((cells) => cells[2] === 'cost (USD)').map((cells) => cells.slice(0, 2)), SIX_PAIRS);
+    close(pick(data, 'interlock', 'openspec', 'cost').meanDiff, 2, 1e-12);
+    close(pick(data, 'plan-mode', 'openspec', 'cost').meanDiff, -1, 1e-12);
+    close(pick(data, 'interlock', 'openspec', 'hidden').meanDiff, 0.2, 1e-9);
+  });
+
+  it('shows a pair without vibe with its difference, interval and p-values', () => {
+    const { markdown } = render(fourArmLedger());
+    const { header, body } = tableOf(markdown, PAIRS);
+    assert.deepEqual(header, ['Arm', 'Against', 'Metric', 'Tasks', 'Mean diff', '95% interval', 'Raw p', 'Holm p', 'Min p', 'Method', 'Dropped pairs', 'Note']);
+    const found = body.find((cells) => cells[0] === 'interlock' && cells[1] === 'openspec' && cells[2] === 'cost (USD)');
+    assert.deepEqual(found, ['interlock', 'openspec', 'cost (USD)', '9', '+2.000', '[2.000, 2.000]', '0.003906', '0.04688', '0.003906', 'exact', '0', '']);
+  });
+
+  it('the table against vibe shows the same numbers as the pairs that hold vibe', () => {
+    const { data, markdown } = render(fourArmLedger((r) => (r.arm === 'plan-mode' && r.task === 'T3' ? { ...r, cost: { usd: 0.5 } } : r)));
+    assert.deepEqual(data.comparisons, data.pairs.filter((c) => c.against === 'vibe'));
+    const versus = tableOf(markdown, 'Sign-flip comparisons**').body;
+    const all = tableOf(markdown, PAIRS).body;
+    assert.equal(versus.length, 6);
+    for (const [arm, ...figures] of versus) {
+      const twin = all.find((cells) => cells[0] === arm && cells[1] === 'vibe' && cells[2] === figures[0]);
+      assert.deepEqual(twin.slice(2), figures, `${arm} ${figures[0]}`);
+    }
+  });
+
+  it('counts the dropped cost pairs per pair of arms, and the hidden test keeps them', () => {
+    const noCost = new Set(['T2-1', 'T7-3']);
+    const { data, markdown } = render(fourArmLedger((r) => (r.arm === 'interlock' && noCost.has(`${r.task}-${r.rep}`) ? { ...r, cost: UNOBSERVED_COST } : r)));
+    for (const [arm, against] of SIX_PAIRS) {
+      const cost = pick(data, arm, against, 'cost');
+      const hidden = pick(data, arm, against, 'hidden');
+      assert.equal(cost.droppedPairs, arm === 'interlock' ? 2 : 0, `${arm} against ${against}`);
+      assert.equal(cost.pairs, arm === 'interlock' ? 25 : 27);
+      assert.equal(hidden.droppedPairs, 0);
+      assert.equal(hidden.pairs, 27);
+    }
+    assert.ok(markdown.includes('Pairs dropped for an unobserved value: interlock against vibe cost 2, interlock against plan-mode cost 2, interlock against openspec cost 2.'));
+  });
+
+  it('a phase of vibe and plan-mode keeps its family of two and the table against vibe it had before', () => {
+    const usd = { vibe: [1, 2, 3, 4, 5], 'plan-mode': [1.5, 2.25, 4, 3.5, 7] };
+    const passed = { vibe: [4, 5, 6, 7, 3], 'plan-mode': [6, 5, 8, 9, 7] };
+    const rows = [];
+    for (let i = 0; i < 5; i += 1) {
+      for (const rep of [1, 2]) {
+        for (const arm of ['vibe', 'plan-mode']) {
+          const missing = arm === 'plan-mode' && i === 4 && rep === 2;
+          rows.push(row({ task: `T${i + 1}`, arm, rep, hidden: hid(passed[arm][i]), cost: missing ? UNOBSERVED_COST : { usd: usd[arm][i] } }));
+        }
+      }
+    }
+    const { data, markdown } = report.renderReport({ rows, phase: { id: 'phase-1' }, seed: 7 });
+    assert.equal(data.pairs.length, 2);
+    // Printed by bin/report.mjs as it was before every pair was compared, from these same rows.
+    const before = [
+      '| Arm | Metric | Tasks | Mean diff | 95% interval | Raw p | Holm p | Min p | Method | Dropped pairs | Note |',
+      '| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | --- | ---: | --- |',
+      '| plan-mode | hidden pass fraction | 5 | +0.200 | [0.080, 0.320] | 0.125 | 0.25 | 0.0625 | exact | 0 | underpowered (min p 0.0625) |',
+      '| plan-mode | cost (USD) | 5 | +0.650 | [-0.050, 1.400] | 0.25 | 0.25 | 0.0625 | exact | 1 | underpowered (min p 0.0625) |',
+      '',
+      'Pairs dropped for an unobserved value: plan-mode cost 1.',
+    ].join('\n');
+    assert.ok(markdown.includes(`**Sign-flip comparisons**\n\n${before}\n`), markdown);
+  });
+
+  it('the judged record covers pairs without vibe, and a win is the first arm\'s', () => {
+    const judgedPair = (rep, runs, winner, dimension = 'language') => ({ dimension, task: 'T1', rep, runs: runs.map((arm) => `T1-${arm}-${rep}`), winner });
+    const judged = {
+      absolute: {},
+      pairs: [
+        judgedPair(1, ['openspec', 'interlock'], 'B'),
+        judgedPair(2, ['interlock', 'openspec'], 'A'),
+        judgedPair(3, ['openspec', 'interlock'], 'A'),
+        judgedPair(1, ['interlock', 'openspec'], 'tie', 'qa'),
+        judgedPair(1, ['vibe', 'plan-mode'], 'A'),
+      ],
+    };
+    const { data, markdown } = render(fourArmLedger(), { judged });
+    assert.deepEqual(data.judged.pairRecords.map((r) => [r.arm, r.against]), SIX_PAIRS);
+    const { header, body } = tableOf(markdown, 'Pairwise record of every pair of arms');
+    assert.deepEqual(body.map((cells) => cells.slice(0, 2)), SIX_PAIRS);
+    const column = (name) => header.findIndex((text) => text.startsWith(name));
+    const line = (arm, against) => body.find((cells) => cells[0] === arm && cells[1] === against);
+    assert.equal(line('interlock', 'openspec')[column('language')], '2-0-1');
+    assert.equal(line('interlock', 'openspec')[column('qa')], '0-1-0');
+    assert.equal(line('plan-mode', 'vibe')[column('language')], '0-0-1');
+    assert.equal(line('interlock', 'vibe')[column('language')], '0-0-0');
+    assert.deepEqual(data.judged.perArm.find((r) => r.arm === 'plan-mode').versus.language, { win: 0, tie: 0, loss: 1 });
+  });
+
+  it('a smoke phase has no table of pairs and no sign-flip test', () => {
+    const { data, markdown } = render(fourArmLedger(), { phase: { id: 'three-way-smoke', smoke: true } });
+    assert.deepEqual(data.pairs, []);
+    assert.doesNotMatch(markdown, /every pair/i);
+    assert.doesNotMatch(markdown, /sign-flip/i);
+  });
+
+  it('the same ledger still gives the same report', () => {
+    const first = render(fourArmLedger());
+    const second = render(JSON.parse(JSON.stringify(fourArmLedger())));
+    assert.equal(first.markdown, second.markdown);
+  });
+});
+
+describe('report: out-of-scope lines by kind', () => {
+  let report;
+  before(async () => {
+    report = await load('bin/report.mjs');
+  });
+  const lines = (added, removed = 0) => ({ files: added + removed > 0 ? 1 : 0, added, removed });
+  const split = (specEdits) => ({ specEdits, versionBumps: lines(0), otherEdits: lines(0) });
+  const render = (rows) => {
+    const { data, markdown } = report.renderReport({ rows, phase: { id: 'phase-1' }, seed: 1 });
+    const { header, body } = tableOf(markdown, 'Cost, time and process');
+    const cellOf = (name) => body[0][header.indexOf(name)];
+    return { cell: data.perTask[0], shown: ['out-of-scope lines', 'spec edit lines', 'version bump lines', 'other edit lines'].map(cellOf) };
+  };
+
+  it('shows the median of each kind, counting added and removed lines', () => {
+    const classes = [split(lines(20, 10)), split(lines(0)), split(lines(12))];
+    const { cell, shown } = render(classes.map((scopeClasses, i) => row({ arm: 'alpha', rep: i + 1, outOfScopeLines: [30, 0, 12][i], scopeClasses })));
+    assert.deepEqual(cell.scopeSplit, { specEdits: 12, versionBumps: 0, otherEdits: 0 });
+    assert.deepEqual(shown, ['12.0', '12.0', '0.0', '0.0']);
+  });
+
+  it('a row without the split is left out of the three medians, never a zero', () => {
+    const none = render([30, 0, 12].map((outOfScopeLines, i) => row({ arm: 'alpha', rep: i + 1, outOfScopeLines })));
+    assert.deepEqual(none.shown, ['12.0', '–', '–', '–'], 'the total is what it was');
+    const mixed = render([row({ arm: 'alpha', rep: 1, outOfScopeLines: 8, scopeClasses: split(lines(8)) }), row({ arm: 'alpha', rep: 2, outOfScopeLines: 0 }), row({ arm: 'alpha', rep: 3, outOfScopeLines: 0, scopeClasses: null })]);
+    assert.equal(mixed.cell.scopeSplit.specEdits, 8);
+  });
+
+  it('a capped run stays out of the split', () => {
+    const { cell } = render([row({ arm: 'alpha', rep: 1, scopeClasses: split(lines(4)) }), row({ arm: 'alpha', rep: 2, status: 'capped', scopeClasses: split(lines(400)) })]);
+    assert.equal(cell.scopeSplit.specEdits, 4);
   });
 });
 
@@ -767,6 +981,7 @@ describe('judge prep: prompts', () => {
       runs,
       dimensions: DIMENSIONS,
       conventions: 'KETTLE-CONVENTIONS-CANARY: zero dependencies, .mjs only',
+      description: 'a small Node.js service',
       briefs: Object.fromEntries(DIMENSIONS.map((d) => [d, `BRIEF-CANARY-${d}`])),
       judgeModel: 'claude-fable-5-1',
       friction: false,
@@ -854,38 +1069,39 @@ describe('judge prep: prompts', () => {
 // Calibration
 // ---------------------------------------------------------------------------------------------
 
-describe('judge: runs of another target', () => {
+describe('judge: runs of a target that gives no conventions', () => {
   let judge;
   before(async () => {
     judge = await load('bin/judge.mjs');
   });
 
-  const mk = (id, target, arm) => ({
+  // A run carries the conventions and the description of its own target when the target gives them.
+  const mk = (id, target, arm, facts = true) => ({
     id, task: id, rep: 1, arm, status: 'ok', target, modelUsage: { 'claude-opus-5-5': {} },
+    ...(facts ? { conventions: `${target} conventions`, description: `a ${target} app` } : {}),
     diff: `diff --git a/src/f.mjs b/src/f.mjs\n--- /dev/null\n+++ b/src/f.mjs\n@@ -0,0 +1 @@\n+// ${id}\n`,
   });
 
-  it('judges the kettle run and lists the other target run as not judged, with the target named', async () => {
+  it('judges the run with conventions and lists the other run as not judged, with the target named', async () => {
     const prompts = [];
     const call = async ({ prompt }) => {
       prompts.push(prompt);
       return { stdout: '', stderr: '', exitCode: 1, timedOut: false, error: 'stub' };
     };
     const { files, notJudged, excluded } = await judge.judgeBatch({
-      runs: [mk('T1', 'kettle', 'vibe'), mk('K1', 'griddle', 'vibe')],
+      runs: [mk('T1', 'kettle', 'vibe'), mk('K1', 'other', 'vibe', false)],
       phaseId: 'mixed',
       judgeModel: 'claude-fable-5-1',
-      conventions: 'conventions',
       briefs: Object.fromEntries(['language', 'architecture', 'qa', 'technical-lead', 'domain', 'friction'].map((d) => [d, `brief ${d}`])),
       call,
     });
     assert.deepEqual([...files.keys()], ['T1'], 'one judged run, with a judge.json');
-    assert.deepEqual(notJudged, [{ id: 'K1', target: 'griddle', reason: 'target griddle is not supported by the judge yet' }]);
+    assert.deepEqual(notJudged, [{ id: 'K1', target: 'other', reason: 'target other gives the judge no conventions' }]);
     assert.ok(!excluded.some((e) => e.id === 'K1'));
     assert.ok(prompts.length > 0 && prompts.every((p) => !p.includes('K1')), 'no prompt carries the other target run');
   });
 
-  it('counts only the kettle runs in a dry run, and names the runs it leaves out', () => {
+  it('counts only the runs that have conventions in a dry run, and names the runs it leaves out', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chrono-judge-dry-'));
     try {
       const write = (name, text) => {
@@ -893,23 +1109,26 @@ describe('judge: runs of another target', () => {
         fs.writeFileSync(path.join(dir, name), text);
         return path.join(dir, name);
       };
-      // K1 has no manifest under tasks/, so its target is unknown: not kettle, like a griddle task's.
+      // The root holds its own kettle target, tasks, snapshot, phase and ledger. K1 has no task
+      // manifest, so its target is unknown and it gives the judge no conventions.
+      write('targets/kettle/target.json', fs.readFileSync(path.join(ROOT, 'targets/kettle/target.json'), 'utf8'));
+      write('tasks/T1/task.json', JSON.stringify({ id: 'T1', target: 'kettle', snapshot: 'baseline' }));
+      write('.cache/kettle/snapshots/baseline/CLAUDE.md', '# App\n\n## Conventions\n\n- small modules\n');
       const rows = ['T1', 'K1'].flatMap((task) =>
         ['vibe', 'plan-mode'].map((arm) => {
           const runDir = path.dirname(write(`runs/${task}/${arm}/1/diff.patch`, mk(`${task}-${arm}`, undefined, arm).diff));
           return { phase: 'dry', runId: `${task}-${arm}-1`, task, arm, rep: 1, status: 'ok', runDir, modelUsage: { 'claude-opus-5-5': {} } };
         })
       );
-      write('snapshot/CLAUDE.md', '# App\n\n## Conventions\n\n- small modules\n');
-      const args = [
-        write('dry.json', JSON.stringify({ id: 'dry' })), '--dry-run',
-        '--ledger', write('runs.jsonl', rows.map((row) => JSON.stringify(row)).join('\n') + '\n'),
-        '--snapshot', path.join(dir, 'snapshot'),
-      ];
-      const run = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'judge.mjs'), ...args], { encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined } });
+      write('phases/dry.json', JSON.stringify({ id: 'dry' }));
+      write('results/runs.jsonl', rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
+      const run = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'judge.mjs'), 'dry', '--dry-run'], {
+        encoding: 'utf8',
+        env: { ...process.env, NODE_TEST_CONTEXT: undefined, CHRONOMETER_ROOT: dir },
+      });
       assert.equal(run.status, 0, run.stderr);
       assert.match(run.stdout, /^dry run: 1 pairs, \{"pair":10,"absolute":2\} calls, 0 runs set aside; nothing was sent; not judged: /);
-      assert.match(run.stdout, /K1-vibe-1 \(target \(unknown\) is not supported/);
+      assert.match(run.stdout, /K1-vibe-1 \(target \(unknown\) gives the judge no conventions/);
       assert.match(run.stdout, /K1-plan-mode-1 \(/);
       assert.doesNotMatch(run.stdout, /T1-/);
     } finally {
@@ -1138,6 +1357,7 @@ describe('judge parsing', () => {
       runs: [{ id: 'inj', task: 'T1', rep: 1, arm: 'vibe', status: 'ok', modelUsage: {}, diff: injected }],
       dimensions: ['language', 'architecture', 'qa', 'technical-lead', 'domain'],
       conventions: 'conventions',
+      description: 'a small Node.js service',
       briefs: Object.fromEntries(['language', 'architecture', 'qa', 'technical-lead', 'domain'].map((d) => [d, d])),
       judgeModel: 'claude-fable-5-1',
       friction: false,
@@ -1489,20 +1709,23 @@ describe('probes', () => {
   // -------------------------------------------------------------------------------------------
 
   describe('the probe command', () => {
-    it('runs the six probes phase-0 needs for "all", a readiness probe by name, and refuses an unknown id', () => {
-      assert.deepEqual(probe.probesFor('all'), [...PROBE_IDS, 'builtin-skills']);
+    it('runs the four probes that are not readiness probes for "all", a readiness probe by name, and refuses an unknown id', () => {
+      const FOUR = ['exit-plan-mode', 'superpowers-bootstrap', 'speckit-mktemp', 'builtin-skills'];
+      assert.deepEqual(probe.probesFor('all'), FOUR);
       assert.deepEqual(probe.PROBE_IDS, PROBE_IDS, 'PROBE_IDS stays the five');
-      assert.deepEqual(probe.ALL_PROBES, [...PROBE_IDS, 'builtin-skills']);
+      assert.deepEqual(probe.ALL_PROBES, FOUR);
+      assert.deepEqual(probe.probesFor('plugin-slash'), ['plugin-slash']);
+      assert.deepEqual(probe.probesFor('interlock-chain'), ['interlock-chain']);
       assert.deepEqual(probe.probesFor('project-skill'), ['project-skill']);
       assert.deepEqual(probe.probesFor('openspec-chain'), ['openspec-chain']);
       assert.throws(() => probe.probesFor('nope'), /nope/);
     });
 
-    it('names both readiness probes, each with the command that runs it for a phase', () => {
+    it('names the four readiness probes, each with the command that runs it for a phase', () => {
       const lines = probe.readinessNotice();
-      assert.ok(Array.isArray(lines) && lines.length >= 2);
+      assert.ok(Array.isArray(lines) && lines.length >= 5);
       const text = lines.join('\n');
-      for (const id of ['project-skill', 'openspec-chain']) {
+      for (const id of ['plugin-slash', 'interlock-chain', 'project-skill', 'openspec-chain']) {
         assert.match(text, new RegExp(`node bin/probe\\.mjs ${id} --phase`));
       }
     });
@@ -1827,6 +2050,410 @@ describe('probes', () => {
     });
   });
 
+  // -------------------------------------------------------------------------------------------
+  // plugin-slash: a readiness probe that records a pass (phase-zero-probes "Plugin slash probe records a pass")
+  // -------------------------------------------------------------------------------------------
+
+  describe('the plugin-slash probe', () => {
+    const MARKER = (stamp = '20261022T120000Z') => `PROBE-MARKER-${stamp}`;
+
+    it('answers yes, with pass true and no recipe or limits, when the marker comes back', async () => {
+      scenario({ events: [INIT({ plugins: [{ name: 'probe-plugin' }] }), RESULT(MARKER())] });
+      const outcome = await probe.runProbe('plugin-slash', options());
+      const verdict = JSON.parse(fs.readFileSync(outcome.verdictPath, 'utf8'));
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^yes\b/);
+      assert.equal(verdict.pass, true);
+      assert.equal(verdict.cli, '2.1.337', 'the verdict records the CLI it ran on');
+      assert.equal(Object.hasOwn(verdict, 'recipe'), false, 'it runs no arm');
+      assert.equal(Object.hasOwn(verdict, 'limits'), false);
+    });
+
+    it('answers no, with pass false and exit 0, when the call ends in success without the marker', async () => {
+      scenario({ events: [INIT(), RESULT('Unknown skill: probe-plugin:hello')] });
+      const outcome = await probe.runProbe('plugin-slash', options());
+      const verdict = JSON.parse(fs.readFileSync(outcome.verdictPath, 'utf8'));
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^no\b/);
+      assert.equal(verdict.pass, false);
+    });
+
+    it('is unobserved, with no pass and a non-zero exit, when the call ends without a result event', async () => {
+      scenario({ events: [INIT()] });
+      const outcome = await probe.runProbe('plugin-slash', options());
+      const verdict = JSON.parse(fs.readFileSync(outcome.verdictPath, 'utf8'));
+      assert.equal(outcome.exitCode, 2);
+      assert.match(verdict.answer, /^unobserved\b/);
+      assert.equal(Object.hasOwn(verdict, 'pass'), false);
+    });
+
+    it('is unobserved when a usage limit, a cap or an API error ends the call', async () => {
+      for (const result of [
+        RESULT("You've hit your usage limit", { is_error: true }),
+        RESULT('', { subtype: 'error_max_turns' }),
+        RESULT('upstream failed', { is_error: true, api_error_status: 500 }),
+      ]) {
+        scenario({ events: [INIT(), result] });
+        const outcome = await probe.runProbe('plugin-slash', options());
+        const verdict = JSON.parse(fs.readFileSync(outcome.verdictPath, 'utf8'));
+        assert.equal(outcome.exitCode, 2);
+        assert.match(verdict.answer, /^unobserved\b/);
+        assert.equal(Object.hasOwn(verdict, 'pass'), false);
+      }
+    });
+
+    it('is gated like any readiness probe: a pass is accepted, and a changed recipe does not stale it', () => {
+      const probesDir = tmp('chrono-gate-');
+      const write = (id, verdict) => {
+        fs.mkdirSync(path.join(probesDir, id, 'S1'), { recursive: true });
+        fs.writeFileSync(path.join(probesDir, id, 'S1', 'verdict.json'), JSON.stringify({ probe: id, answer: 'yes', cli: '2.1.337', ...verdict }));
+      };
+      write('plugin-slash', { pass: true });
+      write('interlock-chain', { pass: true, recipe: 'old-recipe' });
+      const gate = (recipe) => () =>
+        probe.probeGate({ probesDir, phase: 'x', config: { id: 'x', cli: '2.1.337', model: 'm' }, arms: [{ name: 'interlock', probes: ['plugin-slash', 'interlock-chain'], recipe }] });
+      assert.throws(gate('new-recipe'), (error) => /interlock-chain/.test(error.message) && !/plugin-slash/.test(error.message));
+    });
+  });
+
+  // -------------------------------------------------------------------------------------------
+  // `all`, and what a probe's setup receives
+  // -------------------------------------------------------------------------------------------
+
+  describe('the all command and the target variables', () => {
+    it('runs four probes, writes no readiness verdict, and names the four readiness probes with their commands', async () => {
+      scenario({ events: [INIT(), RESULT('ok')] });
+      const opts = options();
+      const { root } = chainFixture();
+      const lines = [];
+      const original = console.log;
+      console.log = (...args) => lines.push(args.join(' '));
+      let code;
+      try {
+        code = await probe.main(
+          ['all', '--phase', 'chain-fixture', '--probes-dir', opts.probesDir, '--scratch-root', opts.scratchRoot, '--snapshot', snapshotDir, '--stamp', opts.stamp, '--max-budget-usd', '2', '--max-turns', '10'],
+          { ...opts.env, CHRONOMETER_ROOT: root },
+        );
+      } finally {
+        console.log = original;
+      }
+      assert.ok(code === 0 || code === 2, `exit ${code}`);
+      const written = fs.readdirSync(opts.probesDir).filter((name) => fs.statSync(path.join(opts.probesDir, name)).isDirectory()).sort();
+      assert.deepEqual(written, ['builtin-skills', 'exit-plan-mode', 'speckit-mktemp', 'superpowers-bootstrap']);
+      for (const id of ['plugin-slash', 'interlock-chain', 'project-skill', 'openspec-chain']) {
+        assert.equal(fs.existsSync(path.join(opts.probesDir, id)), false, `${id} was not run`);
+        assert.ok(lines.some((line) => line.includes(`node bin/probe.mjs ${id} --phase`)), `names ${id}`);
+      }
+    });
+
+    it('prints a usage text that says all runs four probes and names the four readiness probes', async () => {
+      const errors = [];
+      const original = console.error;
+      console.error = (...args) => errors.push(args.join(' '));
+      try {
+        assert.equal(await probe.main([], options().env), 1);
+      } finally {
+        console.error = original;
+      }
+      const text = errors.join('\n');
+      assert.match(text, /all runs the 4 probes/);
+      assert.doesNotMatch(text, /\bsix\b/);
+      for (const id of ['plugin-slash', 'interlock-chain', 'project-skill', 'openspec-chain']) assert.ok(text.includes(id), `usage names ${id}`);
+    });
+
+    it('is not contradicted by any document: none says that all runs six probes', () => {
+      const files = ['README.md', ...fs.readdirSync(path.join(ROOT, 'docs')).filter((f) => f.endsWith('.md')).map((f) => path.join('docs', f))];
+      for (const file of files) {
+        const text = fs.readFileSync(path.join(ROOT, file), 'utf8');
+        assert.doesNotMatch(text, /\b(?:all|`all`)\b[^.\n]{0,40}\bsix\b[^.\n]{0,20}probes|six probes `phase-0` needs|the six that `all` runs/i, file);
+      }
+    });
+
+    it('gives the setup of a probe the three target variables the driver gives', async () => {
+      const kettle = (await load('lib/targets.mjs')).loadTargets(ROOT).kettle;
+      const expected = (await load('lib/targets.mjs')).targetVariables(kettle);
+      const out = tmp('chrono-vars-');
+      const file = path.join(out, 'vars.txt');
+      const fixture = chainFixture({
+        setup: `#!/bin/sh\nset -eu\nprintf '%s\\n%s\\n%s\\n' "$CHRONOMETER_TARGET" "$CHRONOMETER_TARGET_RUNNER" "$CHRONOMETER_TARGET_PROJECT_DIR" > '${file}'\nmkdir -p openspec/changes/archive\n: > openspec/changes/archive/.gitkeep\n`,
+      });
+      scenario({ calls: [chainCall('Explored.')] });
+      const base = options();
+      fs.writeFileSync(path.join(base.probesDir, 'builtin-skills.json'), JSON.stringify({ cli: '2.1.337', skills: ['update-config'] }));
+      await probe.runProbe('openspec-chain', { ...base, repoRoot: fixture.root, phaseFile: path.join(fixture.root, 'phases', 'chain-fixture.json') });
+      assert.deepEqual(fs.readFileSync(file, 'utf8').trimEnd().split('\n'), [expected.CHRONOMETER_TARGET, expected.CHRONOMETER_TARGET_RUNNER, expected.CHRONOMETER_TARGET_PROJECT_DIR]);
+    });
+  });
+
+  // -------------------------------------------------------------------------------------------
+  // interlock-chain: the arm's own steps (phase-zero-probes "Interlock chain probe", "capped and recorded like a run")
+  // -------------------------------------------------------------------------------------------
+
+  describe('the interlock-chain probe', () => {
+    const SKILLS = ['update-config', 'interlock:spec', 'interlock:ship'];
+    const iCall = (text, { session = 'sess-s', writes, skills = SKILLS, plugins = [{ name: 'interlock' }], ...extra } = {}) => ({
+      writes,
+      events: [INIT({ session_id: session, skills, plugins }), RESULT(text, { session_id: session, ...extra })],
+    });
+    const WHOLE = () => [
+      iCall('Specified add-thing.', { writes: { [CHANGE]: tasksMd(0, 2) } }),
+      iCall('Resolved every row.'),
+    ];
+
+    /** The fixture root: the shipped arm.json, a setup.sh that makes the clone's cli/interlock-run, and tasks/T1. */
+    function interlockFixture({ phase = {}, shipMode = 'ok', arm = (json) => json } = {}) {
+      const root = tmp('chrono-root-');
+      const armDir = path.join(root, 'arms', 'interlock');
+      fs.mkdirSync(armDir, { recursive: true });
+      fs.copyFileSync(path.join(ROOT, 'arms', 'interlock', 'CLAUDE.append.md'), path.join(armDir, 'CLAUDE.append.md'));
+      fs.writeFileSync(path.join(armDir, 'arm.json'), JSON.stringify(arm(JSON.parse(fs.readFileSync(path.join(ROOT, 'arms', 'interlock', 'arm.json'), 'utf8')))));
+      const ship = path.join(root, 'ship.mjs');
+      const log = path.join(root, 'ship-log.txt');
+      fs.writeFileSync(path.join(root, 'ship-mode'), shipMode);
+      fs.writeFileSync(
+        ship,
+        `import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const mode = readFileSync(${JSON.stringify(path.join(root, 'ship-mode'))}, 'utf8').trim();
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ who: 'clone', argv: process.argv.slice(2), path: process.env.PATH }) + '\\n');
+const cfg = process.env.CLAUDE_CONFIG_DIR;
+const zero = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+const transcript = (name, line) => { const dir = join(cfg, 'projects', '-ship'); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, name + '.jsonl'), JSON.stringify(line) + '\\n'); };
+if (mode === 'exit2') { console.error('ship failed on purpose'); process.exit(2); }
+if (mode === 'limit') {
+  transcript('limit', { type: 'assistant', sessionId: 'l', isApiErrorMessage: true, message: { id: 'm1', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: "You've hit your limit" }], usage: zero } });
+  process.exit(1);
+}
+if (mode === 'burn') {
+  transcript('burn', { type: 'assistant', sessionId: 'b', message: { id: 'm2', role: 'assistant', model: 'claude-unpriced-fixture-1', content: [{ type: 'text', text: 'burning' }], usage: { input_tokens: 1000000, output_tokens: 5000000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } });
+  setTimeout(() => process.exit(0), 120000);
+} else {
+  const tasks = join('openspec', 'changes', process.argv[2], 'tasks.md');
+  writeFileSync(tasks, mode === 'partial' ? ${JSON.stringify(tasksMd(5, 7))} : ${JSON.stringify(tasksMd(2, 2))});
+}
+`,
+      );
+      fs.writeFileSync(
+        path.join(armDir, 'setup.sh'),
+        `#!/bin/sh\nset -eu\nmkdir -p "$CHRONOMETER_ARM_DIR/cli"\nprintf '#!/bin/sh\\nexec "%s" "%s" "$@"\\n' '${process.execPath}' '${ship}' > "$CHRONOMETER_ARM_DIR/cli/interlock-run"\nchmod +x "$CHRONOMETER_ARM_DIR/cli/interlock-run"\nmkdir -p openspec/changes/archive\n: > openspec/changes/archive/.gitkeep\n`,
+        { mode: 0o755 },
+      );
+      fs.mkdirSync(path.join(root, 'tasks', 'T1'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'tasks', 'T1', 'brief.md'), 'Build the thing.\n');
+      fs.writeFileSync(path.join(root, 'tasks', 'T1', 'contract.md'), 'Export it as thing.\n');
+      const config = {
+        id: 'chain-fixture',
+        arms: ['interlock'],
+        tasks: ['T1'],
+        repetitions: 1,
+        model: 'claude-opus-5-5',
+        cli: '2.1.337',
+        permissionMode: 'bypassPermissions',
+        authVar: 'CLAUDE_CODE_OAUTH_TOKEN',
+        workRoot: '/tmp/chronometer-work',
+        ceilingUsd: 30,
+        ...PHASE_LIMITS,
+        ...phase,
+      };
+      fs.mkdirSync(path.join(root, 'phases'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'phases', 'chain-fixture.json'), JSON.stringify(config));
+      return { root, config, log };
+    }
+
+    async function chain({ entries = WHOLE(), fixture = interlockFixture(), builtin = { cli: '2.1.337', skills: ['update-config'] }, extra = {}, env = {} } = {}) {
+      scenario({ calls: entries });
+      const base = options();
+      const opts = { ...base, env: { ...base.env, ...env }, repoRoot: fixture.root, phaseFile: path.join(fixture.root, 'phases', 'chain-fixture.json'), shellTickMs: 100, ...extra };
+      if (builtin) fs.writeFileSync(path.join(opts.probesDir, 'builtin-skills.json'), JSON.stringify(builtin));
+      const outcome = await probe.runProbe('interlock-chain', opts);
+      return { outcome, opts, fixture, verdict: JSON.parse(fs.readFileSync(outcome.verdictPath, 'utf8')) };
+    }
+
+    it('records one stage per declared step by its stage name, and passes a chain that checks every task', async () => {
+      const fixture = interlockFixture();
+      const { outcome, verdict } = await chain({ fixture });
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^yes\b/);
+      assert.equal(verdict.pass, true);
+      assert.deepEqual(verdict.stages.map((s) => [s.name, s.outcome]), [['spec', 'done'], ['resolve', 'done'], ['ship', 'done']]);
+      assert.equal(verdict.change, 'add-thing');
+      assert.equal(verdict.tasksChecked, 2);
+      assert.equal(verdict.tasksTotal, 2);
+      assert.equal(calls().length, 2, 'two claude steps; ship is a shell step');
+    });
+
+    it('sends the prompt of the arm, the plugin flag and the phase caps, and resumes the spec session for resolve', async () => {
+      await chain();
+      const [spec, resolve] = calls();
+      assert.ok(spec.args.at(-1).startsWith('/interlock:spec Build the thing.'));
+      assert.ok(spec.args.includes('--plugin-dir'));
+      assert.ok(spec.args[spec.args.indexOf('--plugin-dir') + 1].endsWith('.arm'), 'the clone is the plugin');
+      for (const c of [spec, resolve]) {
+        assert.equal(c.args[c.args.indexOf('--max-budget-usd') + 1], '7');
+        assert.equal(c.args[c.args.indexOf('--max-turns') + 1], '77');
+      }
+      assert.equal(resolve.args[resolve.args.indexOf('--resume') + 1], 'sess-s');
+      assert.ok(resolve.args.at(-1).startsWith('Resolve every needs_human row'));
+    });
+
+    it("runs the clone's interlock-run, whatever another release on the probe's PATH says", async () => {
+      const other = tmp('chrono-other-');
+      fs.writeFileSync(path.join(other, 'interlock-run'), '#!/bin/sh\necho foreign >&2\nexit 5\n', { mode: 0o755 });
+      const base = options();
+      const fixture = interlockFixture();
+      const { verdict } = await chain({ fixture, env: { PATH: `${other}${path.delimiter}${base.env.PATH}` } });
+      assert.equal(verdict.pass, true);
+      const logged = JSON.parse(fs.readFileSync(fixture.log, 'utf8').trim().split('\n').at(-1));
+      assert.deepEqual(logged.argv, ['add-thing', '--host', 'claude']);
+      assert.ok(logged.path.split(path.delimiter)[0].endsWith(path.join('.arm', 'cli')), 'the clone cli/ is first on PATH');
+    });
+
+    it('records the phase, the model, the three caps, the gate limit and the recipe hash, and the recipe follows the arm', async () => {
+      const catalog = await load('lib/catalog.mjs');
+      const fixture = interlockFixture();
+      const { verdict } = await chain({ fixture });
+      assert.equal(verdict.phase, 'chain-fixture');
+      assert.equal(verdict.model, 'claude-opus-5-5');
+      assert.deepEqual(verdict.limits, PHASE_LIMITS);
+      assert.equal(verdict.recipe, await catalog.recipeHash(path.join(fixture.root, 'arms', 'interlock')));
+      const changed = interlockFixture({
+        arm: (json) => {
+          json.steps[1].prompt = 'Resolve the rows another way.';
+          return json;
+        },
+      });
+      const second = await chain({ fixture: changed });
+      assert.notEqual(second.verdict.recipe, verdict.recipe);
+      assert.ok(calls()[1].args.at(-1).startsWith('Resolve the rows another way.'), 'the changed prompt is sent');
+    });
+
+    it('lets a flag replace one cap, in the call and in the limits', async () => {
+      const { verdict } = await chain({ extra: { maxTurns: 5 } });
+      for (const c of calls()) assert.equal(c.args[c.args.indexOf('--max-turns') + 1], '5');
+      assert.deepEqual(verdict.limits, { ...PHASE_LIMITS, stepMaxTurns: 5 });
+    });
+
+    it('answers no, naming 5/7, when the chain leaves tasks unchecked', async () => {
+      const entries = WHOLE();
+      entries[0] = iCall('Specified add-thing.', { writes: { [CHANGE]: tasksMd(0, 7) } });
+      const { outcome, verdict } = await chain({ entries, fixture: interlockFixture({ shipMode: 'partial' }) });
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^no\b/);
+      assert.match(verdict.answer, /5\/7/);
+      assert.equal(verdict.pass, false);
+      assert.equal(verdict.tasksChecked, 5);
+      assert.equal(verdict.tasksTotal, 7);
+    });
+
+    it('answers no, naming ship as the stage that could not start, when spec leaves no change; exit 0', async () => {
+      const { outcome, verdict } = await chain({ entries: [iCall('Nothing to specify.'), iCall('Nothing to resolve.')] });
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^no\b/);
+      assert.match(verdict.answer, /ship/);
+      assert.equal(verdict.pass, false);
+      assert.equal(verdict.stoppedAt, 'ship');
+    });
+
+    it('answers no, naming ship and the exit code, when interlock-run exits 2', async () => {
+      const { outcome, verdict } = await chain({ fixture: interlockFixture({ shipMode: 'exit2' }) });
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^no\b/);
+      assert.match(verdict.answer, /ship/);
+      assert.match(verdict.answer, /exit 2/);
+      assert.equal(verdict.pass, false);
+    });
+
+    it('kills ship at the step budget and answers no, naming ship and the cap', async () => {
+      const { outcome, verdict } = await chain({ fixture: interlockFixture({ shipMode: 'burn' }) });
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^no\b/);
+      assert.match(verdict.answer, /ship/);
+      assert.match(verdict.answer, /cap: shell budget/);
+      assert.equal(verdict.pass, false);
+    });
+
+    it('is unobserved when the transcripts of ship end with the usage-limit message', async () => {
+      const { outcome, verdict } = await chain({ fixture: interlockFixture({ shipMode: 'limit' }) });
+      assert.equal(outcome.exitCode, 2);
+      assert.match(verdict.answer, /^unobserved\b/);
+      assert.match(verdict.answer, /ship/);
+      assert.equal(Object.hasOwn(verdict, 'pass'), false);
+    });
+
+    it('is unobserved when a usage limit ends a claude stage', async () => {
+      const entries = WHOLE();
+      entries[1] = iCall("You've hit your usage limit", { is_error: true });
+      const { outcome, verdict } = await chain({ entries });
+      assert.equal(outcome.exitCode, 2);
+      assert.match(verdict.answer, /^unobserved\b/);
+      assert.match(verdict.answer, /resolve/);
+      assert.equal(Object.hasOwn(verdict, 'pass'), false);
+    });
+
+    it('answers no, naming the plugin, when the first stage does not list interlock; later stages are not run', async () => {
+      const entries = WHOLE();
+      entries[0] = iCall('Specified add-thing.', { plugins: [], writes: { [CHANGE]: tasksMd(0, 2) } });
+      const { verdict } = await chain({ entries });
+      assert.match(verdict.answer, /^no\b/);
+      assert.match(verdict.answer, /interlock/);
+      assert.deepEqual(verdict.stages.map((s) => s.outcome), ['not fired', 'not run', 'not run']);
+      assert.equal(verdict.pass, false);
+      assert.equal(calls().length, 1);
+    });
+
+    it('is unobserved, quotes the setup message and spawns nothing, when setup.sh fails', async () => {
+      const fixture = interlockFixture();
+      fs.writeFileSync(path.join(fixture.root, 'arms', 'interlock', 'setup.sh'), '#!/bin/sh\necho "arm interlock setup: openspec is not on PATH" >&2\nexit 1\n', { mode: 0o755 });
+      const { outcome, verdict } = await chain({ fixture });
+      assert.equal(outcome.exitCode, 2);
+      assert.match(verdict.answer, /^unobserved\b/);
+      assert.match(verdict.answer, /openspec is not on PATH/);
+      assert.equal(Object.hasOwn(verdict, 'pass'), false);
+      assert.deepEqual(calls(), []);
+      assert.equal(fs.existsSync(fixture.log), false, 'ship never ran');
+    });
+
+    it('refuses, before any spawn and with no verdict directory, a phase with null caps and no flag, naming the caps and --phase', async () => {
+      const fixture = interlockFixture({ phase: { stepBudgetUsd: null, stepMaxTurns: null, stepWallClockMinutes: null } });
+      scenario({ calls: WHOLE() });
+      const base = options();
+      fs.writeFileSync(path.join(base.probesDir, 'builtin-skills.json'), JSON.stringify({ cli: '2.1.337', skills: [] }));
+      const opts = { ...base, repoRoot: fixture.root, phaseFile: path.join(fixture.root, 'phases', 'chain-fixture.json') };
+      await assert.rejects(() => probe.runProbe('interlock-chain', opts), (error) => {
+        for (const word of ['stepBudgetUsd', 'stepMaxTurns', 'stepWallClockMinutes', '--phase']) assert.ok(error.message.includes(word), `names ${word}`);
+        return true;
+      });
+      assert.deepEqual(calls(), []);
+      assert.equal(fs.existsSync(path.join(opts.probesDir, 'interlock-chain')), false);
+    });
+
+    it('refuses, before any spawn, when builtin-skills.json is missing or recorded on another CLI', async () => {
+      for (const builtin of [null, { cli: '2.1.1', skills: [] }]) {
+        const fixture = interlockFixture();
+        scenario({ calls: WHOLE() });
+        const base = options();
+        if (builtin) fs.writeFileSync(path.join(base.probesDir, 'builtin-skills.json'), JSON.stringify(builtin));
+        const opts = { ...base, repoRoot: fixture.root, phaseFile: path.join(fixture.root, 'phases', 'chain-fixture.json') };
+        await assert.rejects(() => probe.runProbe('interlock-chain', opts), /builtin-skills/);
+        assert.deepEqual(calls(), []);
+        assert.equal(fs.existsSync(path.join(opts.probesDir, 'interlock-chain')), false);
+      }
+    });
+
+    it('gives setup the three target variables', async () => {
+      const fixture = interlockFixture();
+      const out = path.join(tmp('chrono-vars-'), 'vars.txt');
+      fs.writeFileSync(
+        path.join(fixture.root, 'arms', 'interlock', 'setup.sh'),
+        `#!/bin/sh\nset -eu\nprintf '%s,%s,%s' "$CHRONOMETER_TARGET" "$CHRONOMETER_TARGET_RUNNER" "$CHRONOMETER_TARGET_PROJECT_DIR" > '${out}'\nexit 1\n`,
+        { mode: 0o755 },
+      );
+      await chain({ fixture });
+      const kettle = (await load('lib/targets.mjs')).loadTargets(ROOT).kettle;
+      assert.equal(fs.readFileSync(out, 'utf8'), `${kettle.name},${kettle.runner},${kettle.projectDir ?? '.'}`);
+    });
+  });
+
   describe('the phase-0 gate', () => {
     function probesWith(missing) {
       const dir = tmp('chrono-gate-');
@@ -1847,6 +2474,60 @@ describe('probes', () => {
         const probesDir = probesWith(missing);
         assert.throws(() => probe.probeGate({ probesDir, phase: 'phase-0' }), new RegExp(missing), `missing ${missing}`);
       }
+    });
+
+    const message = (run) => {
+      try {
+        run();
+      } catch (error) {
+        return error.message;
+      }
+      return assert.fail('the gate did not refuse');
+    };
+    const bullets = (text) => text.split('\n').filter((line) => line.startsWith('  - '));
+    const NULL_CAPS = { id: 'phase-0', cli: '2.1.337', model: 'claude-opus-5-5', stepBudgetUsd: null, stepMaxTurns: null, stepWallClockMinutes: null, gateRepeatLimit: 3 };
+    const CAPS_SET = { ...NULL_CAPS, stepBudgetUsd: 10, stepMaxTurns: 200, stepWallClockMinutes: 45 };
+
+    // Spec "Probes gate the first phase": the refusal prints a command that works.
+    it('names a missing readiness probe with --phase phase-0, and a probe that `all` runs without it', () => {
+      const slash = message(() => probe.probeGate({ probesDir: probesWith('plugin-slash'), phase: 'phase-0' }));
+      assert.ok(slash.includes('probes/plugin-slash/ holds no verdict; run `node bin/probe.mjs plugin-slash --phase phase-0`'), slash);
+      const plan = message(() => probe.probeGate({ probesDir: probesWith('exit-plan-mode'), phase: 'phase-0' }));
+      assert.ok(plan.includes('run `node bin/probe.mjs exit-plan-mode`'), plan);
+      const skills = message(() => probe.probeGate({ probesDir: probesWith('builtin-skills'), phase: 'phase-0' }));
+      assert.ok(skills.includes('run `node bin/probe.mjs builtin-skills`'), skills);
+    });
+
+    it('names the unset caps of phase-0 beside the command for interlock-chain, and only while one is unset', () => {
+      const unset = message(() => probe.probeGate({ probesDir: probesWith('interlock-chain'), phase: 'phase-0', config: NULL_CAPS }));
+      assert.ok(unset.includes('node bin/probe.mjs interlock-chain --phase phase-0'), unset);
+      assert.match(unset, /first set stepBudgetUsd, stepMaxTurns, stepWallClockMinutes in the phase file/);
+      const one = message(() => probe.probeGate({ probesDir: probesWith('interlock-chain'), phase: 'phase-0', config: { ...CAPS_SET, stepMaxTurns: null } }));
+      assert.match(one, /first set stepMaxTurns in the phase file/);
+      const set = message(() => probe.probeGate({ probesDir: probesWith('interlock-chain'), phase: 'phase-0', config: CAPS_SET }));
+      assert.doesNotMatch(set, /first set/);
+      const slash = message(() => probe.probeGate({ probesDir: probesWith('plugin-slash'), phase: 'phase-0', config: NULL_CAPS }));
+      assert.doesNotMatch(slash, /first set/, 'plugin-slash runs without a cap');
+    });
+
+    it('collects every phase-0 refusal in one message, and names a probe that a listed arm declares once, with its arm', () => {
+      const empty = tmp('chrono-gate-empty-');
+      const arms = [{ name: 'vibe' }, { name: 'interlock', probes: ['plugin-slash', 'interlock-chain'], recipe: 'r' }];
+      const text = message(() => probe.probeGate({ probesDir: empty, phase: 'phase-0', config: NULL_CAPS, arms }));
+      const lines = bullets(text);
+      assert.equal(lines.length, 6, text);
+      for (const id of [...PROBE_IDS, 'builtin-skills']) {
+        assert.equal(lines.filter((line) => line.includes(`node bin/probe.mjs ${id}`)).length, 1, `${id} is named once`);
+      }
+      for (const id of ['plugin-slash', 'interlock-chain']) assert.ok(lines.some((line) => line.includes(`arm interlock declares the probe ${id}`)), id);
+    });
+
+    it('a verdict file that cannot be read does not hide the other refusals', () => {
+      const probesDir = probesWith('speckit-mktemp');
+      fs.writeFileSync(path.join(probesDir, 'exit-plan-mode', '20261022T120000Z', 'verdict.json'), '{ not json');
+      const text = message(() => probe.probeGate({ probesDir, phase: 'phase-0' }));
+      assert.match(text, /probe exit-plan-mode: its newest verdict in probes\/exit-plan-mode\/ could not be read/);
+      assert.match(text, /probes\/speckit-mktemp\/ holds no verdict/);
     });
 
     it('lets phase-0 start when every probe has a verdict, and returns each answer for printing', () => {
@@ -1895,6 +2576,39 @@ describe('probes', () => {
           assert.match(error.message, /project-skill/);
           assert.ok(error.message.includes('node bin/probe.mjs project-skill --phase gate-phase'), error.message);
           return true;
+        });
+      });
+
+      // Spec "Every failing declared probe is named".
+      describe('every failing declared probe', () => {
+        const FOUR = ['project-skill', 'openspec-chain', 'plugin-slash', 'interlock-chain'];
+        const BOTH = [...ARMS, { name: 'interlock', probes: ['plugin-slash', 'interlock-chain'], recipe: 'recipe-interlock' }];
+        const ARM_OF = { 'project-skill': 'openspec', 'openspec-chain': 'openspec', 'plugin-slash': 'interlock', 'interlock-chain': 'interlock' };
+        const refusal = (probesDir) => message(() => gate(probesDir, { arms: BOTH, phaseRef: 'three-way-smoke' }));
+
+        it('names all four probes without a verdict, each with its arm and its command', () => {
+          const text = refusal(tmp('chrono-four-'));
+          const lines = bullets(text);
+          assert.equal(lines.length, 4, text);
+          FOUR.forEach((id, index) => {
+            assert.ok(lines[index].includes(`arm ${ARM_OF[id]} declares the probe ${id}, and probes/${id}/ holds no verdict`), lines[index]);
+            assert.ok(lines[index].endsWith(`run \`node bin/probe.mjs ${id} --phase three-way-smoke\``), lines[index]);
+          });
+        });
+
+        it('leaves out a probe that passes', () => {
+          const text = refusal(declared({ 'openspec-chain': null }));
+          assert.equal(bullets(text).length, 3, text);
+          assert.ok(!text.includes('project-skill'), text);
+        });
+
+        it('says what is wrong with each, when the reasons differ', () => {
+          const text = refusal(declared({ 'project-skill': { ...GOOD['project-skill'], cli: '2.1.1' }, ...chainWith({ recipe: 'recipe-before' }) }));
+          const lines = bullets(text);
+          assert.match(lines[0], /project-skill, and its newest verdict was recorded on CLI 2\.1\.1/);
+          assert.match(lines[1], /openspec-chain, and the arm's recipe changed/);
+          assert.match(lines[2], /plugin-slash, and probes\/plugin-slash\/ holds no verdict/);
+          assert.match(lines[3], /interlock-chain, and probes\/interlock-chain\/ holds no verdict/);
         });
       });
 

@@ -1,0 +1,17 @@
+docs/uat-setup-guide.md
+hub/README.md
+hub/e2e/treasurer.spec.ts
+hub/src/app/api/export/**
+hub/src/app/me/renew/**
+hub/src/app/officer/voters/**
+hub/src/auth/permissions.ts
+hub/src/contract/member.ts
+hub/src/contract/officer.ts
+hub/src/db/repos/payments.ts
+hub/src/services/exports.ts
+hub/src/services/me.ts
+hub/src/services/officer/decisions.ts
+hub/src/services/officer/payments.ts
+hub/src/ui/copy.ts
+hub/test/**
+hub/src/**/*.test.ts

@@ -30,10 +30,18 @@
 //                 with a question; turn 1 checks the other and replies `2/2 tasks complete`
 //   opsx-apply-stuck  checks one task and replies `1/2 tasks complete` on every turn
 //   opsx-apply-claims replies `2/2 tasks complete` and checks nothing
+//   extras        the default scenario, plus an edit of a living spec and a version bump in the
+//                 project's package.json: two classes of out-of-scope lines
+//   ship          what `interlock-run` does: writes the project's hello.mjs, checks every task of the
+//                 change and commits it (the ship step of the interlock arm, driven by a stand-in)
+//   ship-open     the same, but checks one task only and commits nothing
 //   usage-limit   touches nothing, ends `success` with is_error true, api_error_status
 //                 429 and the CLI's "usage limit reached" text; its assistant message is the
 //                 one the real CLI writes for an API error: model `<synthetic>`, zero usage,
 //                 and `isApiErrorMessage: true` on the transcript line
+//
+// A griddle-shaped fixture keeps its code in a project folder: the folder's name is the first line of
+// $HOME/stub-project-dir when that file exists, and then every scenario writes <folder>/src/hello.mjs.
 //
 // Every invocation appends one JSON line to $HOME/stub-calls.jsonl (argv, cwd,
 // config dir, branch, scaffold facts), so a test reads what the driver sent
@@ -67,6 +75,10 @@ const flagValue = name => {
   const i = argv.indexOf(name)
   return i !== -1 ? argv[i + 1] : null
 }
+
+const projectFile = join(home, 'stub-project-dir')
+const projectDir = existsSync(projectFile) ? readFileSync(projectFile, 'utf8').trim() : ''
+const helloRel = join(projectDir, 'src', 'hello.mjs')
 
 const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
 const git = (...args) => {
@@ -157,8 +169,8 @@ if (state.scenario === 'hang') {
 }
 
 function writeHello() {
-  mkdirSync(join(cwd, 'src'), { recursive: true })
-  writeFileSync(join(cwd, 'src', 'hello.mjs'), "export const hello = () => 'hello'\n")
+  mkdirSync(join(cwd, projectDir, 'src'), { recursive: true })
+  writeFileSync(join(cwd, helloRel), "export const hello = () => 'hello'\n")
 }
 
 // The OpenSpec scenarios share one change folder and one task list.
@@ -168,6 +180,11 @@ function opsxTasks() {
 function writeOpsxTasks() {
   mkdirSync(join(cwd, 'openspec', 'changes', 'add-hello'), { recursive: true })
   writeFileSync(opsxTasks(), '# Tasks\n\n- [ ] 1.1 Add hello\n- [ ] 1.2 Test hello\n')
+}
+/** Check every task of the change. */
+function checkAllTasks() {
+  if (!existsSync(opsxTasks())) return
+  writeFileSync(opsxTasks(), readFileSync(opsxTasks(), 'utf8').replaceAll('- [ ]', '- [x]'))
 }
 /** Check the first unchecked task, if there is one. */
 function checkOneTask() {
@@ -188,7 +205,7 @@ function finish() {
         text = 'I looked around.\n\nWhich design do you prefer, A or B?'
       } else {
         writeHello()
-        git('add', 'src/hello.mjs')
+        git('add', helloRel)
         commit('feat: add hello')
       }
       break
@@ -211,7 +228,7 @@ function finish() {
         text = 'Plan written.'
       } else {
         writeHello()
-        git('add', 'src/hello.mjs')
+        git('add', helloRel)
         commit('feat: add hello')
         text = 'Implemented.'
       }
@@ -239,6 +256,28 @@ function finish() {
       break
     case 'opsx-apply-claims':
       text = '2/2 tasks complete'
+      break
+    case 'extras': {
+      writeHello()
+      mkdirSync(join(cwd, 'openspec', 'specs', 'hello'), { recursive: true })
+      writeFileSync(join(cwd, 'openspec', 'specs', 'hello', 'spec.md'), '# hello\n\nIt greets.\n')
+      const manifest = join(cwd, projectDir, 'package.json')
+      writeFileSync(manifest, readFileSync(manifest, 'utf8').replace('"version": "1.0.0"', '"version": "1.0.1"'))
+      git('add', helloRel, 'openspec/specs/hello/spec.md', join(projectDir, 'package.json'))
+      commit('feat: add hello')
+      break
+    }
+    case 'ship':
+      writeHello()
+      checkAllTasks()
+      git('add', helloRel)
+      commit('feat: add hello')
+      text = 'Shipped.'
+      break
+    case 'ship-open':
+      writeHello()
+      checkOneTask()
+      text = 'Stopped with one task open.'
       break
     case 'budget':
       writeHello()
@@ -268,7 +307,7 @@ function finish() {
       break
     default:
       writeHello()
-      git('add', 'src/hello.mjs')
+      git('add', helloRel)
       commit('feat: add hello')
   }
 

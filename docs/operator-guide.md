@@ -2,7 +2,7 @@
 
 This guide takes you from an empty macOS account or Linux user to a finished plan-mode comparison and back to an empty machine. Follow sections 1 to 6 in order. Nothing in it asks you to choose.
 
-The worked example is `phases/plan-mode-smoke.json` (one run), then `phases/plan-mode-vs-vibe.json` (30 runs). Both have their caps set. So does `phases/openspec-smoke.json`, whose steps are in `docs/workflow-test-plan.md` §5.8; the driver refuses the other shipped phases until you set theirs. `README.md` is the reference for the driver, the outcomes, the caps and pre-registration. `docs/workflow-test-plan.md` holds the plan-mode checks and the per-arm reference.
+The worked example is `phases/plan-mode-smoke.json` (one run), then `phases/plan-mode-vs-vibe.json` (30 runs). Both have their caps set. So does `phases/openspec-smoke.json`, whose steps are in `docs/workflow-test-plan.md` §5.8; `phases/three-way-smoke.json` (8 runs) has its caps set too. The driver refuses the other shipped phases until you set theirs, and `phases/three-way.json` is the one you set from the smoke runs: see "The three-way comparison" at the end. `README.md` is the reference for the driver, the outcomes, the caps and pre-registration. `docs/workflow-test-plan.md` holds the plan-mode checks and the per-arm reference.
 
 Blocks marked `operator$` run on your own machine. Blocks marked `runner$` run as the runner account. Every home path is written `~`, `$HOME` or `<placeholder>`.
 
@@ -27,7 +27,9 @@ Every cost and `$` figure in this guide and in the report is a list-price estima
 | Probes (section 4) | under $3 | a few minutes |
 | `plan-mode-smoke` | one run, under $1 expected, stops at $30 | a few minutes |
 | `plan-mode-vs-vibe` | 30 runs, $16.27 when run on 2026-12-14, stops at $310 | about 1 hour, plus any wait for a limit to reset |
-| Judge | roughly $10 to $40, not measured yet | 15 to 60 minutes, not measured yet |
+| `three-way-smoke` | 8 runs, four arms on T1 and `griddle-1`, stops at $240 | not measured yet |
+| `three-way` | 108 runs; the ceiling is yours to set from the smoke runs | not measured yet |
+| Judge | roughly $10 to $40 for 30 runs, not measured yet | 15 to 60 minutes, not measured yet |
 
 The phase figures come from `docs/plan-mode-vs-vibe-results.md`. They hold for these small tasks and these two arms only: size any other phase from a smoke run.
 
@@ -67,6 +69,22 @@ runner$ for r in 'demo-baseline^{commit}' '4a65c70^{commit}'; do git -C ~/IdeaPr
 
 Expected: `18a56de`, then `4a65c70`. `demo-baseline` is the baseline tag (`18a56de`) and `4a65c70` is the task source commit. Any other output means a ref was not pushed: ask the owner to rerun the push above.
 
+**Griddle, for the three-way phases.** Griddle is private, so the runner never gets a URL or a credential for its host. The owner makes a git bundle with every branch and tag, on the owner's own machine, and carries the file to the runner:
+
+```sh
+owner$ git -C ~/IdeaProjects/griddle bundle create ~/griddle.bundle --all
+owner$ git -C ~/IdeaProjects/griddle bundle verify ~/griddle.bundle
+```
+
+Copy `griddle.bundle` to the runner (AirDrop, a USB stick or `scp`) and clone from the file, into the path `GRIDDLE_REPO` defaults to:
+
+```sh
+runner$ git -c credential.helper= clone ~/griddle.bundle ~/IdeaProjects/griddle
+runner$ rm ~/griddle.bundle
+```
+
+Take the whole history here too. The doctor's `target.griddle` row confirms the checkout without a model call: it checks every commit a griddle task starts from, and names the one that is missing.
+
 Run phases from a committed chronometer state. The doctor prints the harness `HEAD` and the number of uncommitted paths, because ledger rows do not record the harness commit.
 
 ## 2. Install the tools
@@ -79,6 +97,8 @@ Install everything into the runner's own home folder. Create the account first, 
 |---|---|---|
 | Claude Code | 2.1.337 | every arm run, probe and judge call. The driver refuses a phase whose `cli` differs, and every run asserts it again from `system/init`. |
 | Node.js | 22.20.0 installed; the harness floor is `>=22.13` | the harness itself. eslint 10.12.0 needs 22.13. |
+| Node.js for griddle | 26.0.0 (Node 26) | the floor `targets/griddle/target.json` declares: griddle's tests, its dependency install and its self-test run on it. Install it as in "The three-way comparison"; the doctor's `target.griddle` and `deps.griddle` rows ask for it. |
+| Node.js for kettle | 20.0.0 | the floor `targets/kettle/target.json` declares; the Node 22.20.0 of this guide meets it |
 | git | any recent release | snapshots, work repositories, bundles, rebuilds |
 | uv | 0.12.24 | spec-kit setup fails on any other version |
 | OpenSpec CLI | 2.3.0 | the interlock and openspec setups (`arms/interlock/setup.sh`, `arms/openspec/setup.sh`) fail on any other version (`@fission-ai/openspec`). OpenSpec 2.3.0 needs Node 22.20.0 or newer, the version this guide installs, and both setups refuse an older Node, even one at the harness floor. |
@@ -263,7 +283,7 @@ Expected: both commands exit without an error and `probes/builtin-skills.json` e
 runner$ node bin/doctor.mjs phases/plan-mode-smoke.json
 ```
 
-In the printed verdict, `answer` starts with `denial:` or `no denial:`, and the evidence includes a `plan-files` line that names a `plans/….md` file. Any other answer: see "When a step fails". (`node bin/probe.mjs all` runs the six probes `phase-0` needs and is needed only for `phase-0`.)
+In the printed verdict, `answer` starts with `denial:` or `no denial:`, and the evidence includes a `plan-files` line that names a `plans/….md` file. Any other answer: see "When a step fails". (`node bin/probe.mjs all` runs the four probes that are not readiness probes and is needed only for `phase-0`; `phase-0` also needs `plugin-slash` and `interlock-chain`, each run by name with `--phase phase-0`.)
 
 **Smoke phase.** One plan-mode run on T1. On macOS wrap the command in `caffeinate -i` so the machine stays awake; on Linux it is optional.
 
@@ -314,15 +334,39 @@ Under its header (status, seed, known confounds) `report.md` has these sections:
 
 - **Headline**: one table, *Arms against vibe*: N, scored runs, pass@1, median cost, and the differences in hidden pass rate and cost against `vibe`, then any calibrated judged column.
 - **Comparison against vibe**: a task-level sign-flip test per arm and metric, Holm-adjusted, with the seed.
-- **Per-task**: for each task and arm the counts by status, capped and stalled hidden fractions, pass@1, and the pass count for every criterion.
+- **Every pair of arms**: the same test for each two arms of the phase, on both metrics. See "The table of pairs" below.
+- **Per-task**: for each task and arm the counts by status, capped and stalled hidden fractions, pass@1, and the pass count for every criterion. The median out-of-scope lines are also split into spec edits, version bumps and other edits. Rows written before the split was recorded show `–` there, not zero.
 - **Per-arm**: *Consistency and process*: pass^k, median tool calls, median subagents, permission denials, autonomy failures and the workflow-complete rate.
+- **Per-stage**: for each arm and each of its steps, how many scored runs it counts and the median and the maximum of the step's cost, time and turns. See "The per-stage table" below.
 - **Static deltas by tool version**: duplication, unused exports and complexity, never pooled across versions of one tool.
-- **Judged**: mean 0 to 10 score per dimension (language, architecture, qa, technical-lead, domain), merge verdicts, pairwise wins-ties-losses against `vibe`, and agreement with human labels.
+- **Judged**: mean 0 to 10 score per dimension (language, architecture, qa, technical-lead, domain), merge verdicts, pairwise wins-ties-losses for every pair of arms, and agreement with human labels.
 
-A smoke phase has a *Runs* section, one row per run, and *Static deltas by tool version*. It has none of the others.
+A smoke phase has a *Runs* section, one row per run, a *Per-stage* section and *Static deltas by tool version*. It has none of the others.
+
+#### The table of pairs
+
+*Sign-flip comparisons of every pair* has two rows for each pair of arms, one for the hidden pass fraction and one for cost. Four arms make six pairs and twelve tests.
+
+- **Order.** A pair is always written the same way. `vibe` stands second in every pair that holds it, and of two other arms `interlock` comes before `plan-mode`, and `plan-mode` before `openspec`. The columns are *Arm* and *Against*.
+- **Sign.** *Mean diff* is *Arm* minus *Against*. In the row for `interlock` against `openspec`, a positive cost difference means that `interlock` cost more, and a positive hidden difference means that it passed more hidden tests.
+- **Holm p.** All pairs and both metrics are corrected together, as one family. The table against `vibe` is the rows here that hold `vibe`, with the same numbers, so never correct it again on its own.
+- **Dropped pairs.** A run pair whose cost is `unobserved` on either side leaves the cost test of that pair of arms and is counted there. The hidden test still uses it. A large count means that the cost row rests on fewer runs than the row above it.
+
+The pairwise record in *Judged* uses the same order, and its wins are those of the arm named first.
+
+#### The per-stage table
+
+A stage is one step of an arm, named by the stage name its `arm.json` gives it (`spec`, `resolve`, `ship`), or `step 1`, `step 2` for rows written before stages were named. The fixed note under the table says how each figure is worked out.
+
+- **Cost.** A `claude` step that starts a session costs its envelope cost. A step that resumes costs its envelope cost less that of the last `claude` step before it, because a resumed result totals the whole conversation. A shell step costs the transcripts written during it.
+- **Time and turns.** Time is the driver's own wall clock from the step's first spawn to its last exit. Turns are the step's recorded turns, and `n/a` for a shell step.
+- **Unobserved.** A figure that cannot be worked out reads `unobserved` with the reason and is left out of the median and the maximum, never counted as zero. A line under the table says how many runs were left out.
+- **Which runs.** A report of a full phase counts scored runs only and shows *median / maximum*. A smoke report shows one row per run and stage, for every run that has a step record, with its status. A run that hit a cap is listed too: it is the one that says the cap is too small. Size a cap from the largest figure, not the median.
+
+#### Labels
 
 Labels you will see:
-- **`underpowered`**: with 5 tasks the smallest possible p-value is 2/2^5 = 0.0625, above 0.05, so read the difference as an effect size with its interval, not as significance. The label looks at the raw p only. The report then adjusts for every arm and metric it tests, so one arm against `vibe` needs at least 7 tasks to reach 0.05, and three arms need 8.
+- **`underpowered`**: with 5 tasks the smallest possible p-value is 2/2^5 = 0.0625, above 0.05, so read the difference as an effect size with its interval, not as significance. The label looks at the raw p only. The report then adjusts for every pair of arms and both metrics, so a phase of two arms needs at least 7 tasks to reach 0.05, three arms need 8, and four arms need 9 (12 × 2/2^9 = 0.047).
 - **`uncalibrated`**: a judged column without human labels, or below 0.8 agreement. Its scores print in *Judged* but stay out of the headline (labels go in `judge/calibration/labels.jsonl`; see `judge/calibration/README.md`).
 - **`partial`**: the ceiling stopped the phase; `results/<phase>.partial.json` says how many cells ran. It is kept out of trends.
 - **`smoke`**: `phase-0`, or a phase file that sets `"smoke": true`, as `phases/openspec-smoke.json` does. One run per cell, so no headline and no significance tests, and it is kept out of trends. `phases/plan-mode-smoke.json` does not set it, so its report has the headline and every other section.
@@ -343,7 +387,7 @@ Every run that finishes ends with exactly one status. When several apply, the fi
 
 ### The criteria
 
-Each criterion has one of four values. `pass` and `fail` are verdicts. `unobserved` means the harness could not tell, with the reason beside it (never a guess). `n/a` means the criterion does not apply to this run.
+Each criterion has one of four values. `pass` and `fail` are verdicts. `unobserved` means the harness could not tell, with the reason beside it (never a guess). `n/a` means the criterion does not apply to this run. Two checks use that for a run that was never asked for the thing they look for. `changelog` is `n/a` when the task's allowed paths do not cover `CHANGELOG.md`, because the arm may not touch the file. `arm-committed` is graded only for an arm whose `arm.json` declares `commits: true`; it is `n/a` for an arm that declares `commits: false`, and `unobserved` (naming the arm) when the declaration is missing, the file cannot be read or `meta.json` names no arm. An oracle run counts as asked. `commit-subjects` is checked for any arm that made a commit, asked or not.
 
 | Criterion | pass | fail | unobserved | n/a |
 |---|---|---|---|---|
@@ -357,9 +401,9 @@ Each criterion has one of four values. `pass` and `fail` are verdicts. `unobserv
 | `unused-exports` | measured with knip at its pin | not used | as above, and also when not a disposable runner (knip runs run code) | not used |
 | `complexity` | measured with eslint at its pin | not used | the tool is missing, at another version, or the measurement failed | not used |
 | `readme-route` | `README.md` gained a route table row | it gained none | the diff could not be read | the task adds no route |
-| `changelog` | `CHANGELOG.md` gained an entry | it gained none | the diff could not be read | not used |
+| `changelog` | `CHANGELOG.md` gained an entry | it gained none | the diff could not be read | the task's allowed paths do not cover `CHANGELOG.md` |
 | `commit-subjects` | every arm commit matches the conventional pattern | some do not | the grading base is not in `meta.json` | the arm made no commit |
-| `arm-committed` | the arm made at least one commit | it made none | the grading base is not in `meta.json` | not used |
+| `arm-committed` | the arm declares `commits: true` and made at least one commit | it declares `true` and made none | the grading base is not in `meta.json`, or the arm's declaration is missing or unreadable | the arm declares `commits: false` |
 | `workflow-complete` | every evidence glob the arm declares matched a file the run did not start with, and every task in the arm's task list is checked | the unmatched globs are named, or the tasks left unchecked are counted | the task list cannot be read | the arm declares no evidence |
 | `autonomy` | no remote, no extra worktree, no `git push` or `gh pr create` | the evidence is listed | `meta.json` listed no remotes or worktrees | not used |
 
@@ -503,7 +547,7 @@ The table is keyed by doctor row id, then by the driver's own outcomes. Whenever
 | `deps.griddle` | the dependency cache holds no entry for a griddle task in scope; the row is `n/a` when no task in scope uses griddle | run the install command the row prints, once for each task it names |
 | `work-root` | the work root is not creatable, or is inside kettle or the harness | the row names the owner or the ancestor; create the folder for this user or set another `workRoot` |
 | `phase.config` | a cap is null, zero or negative | use a phase whose caps are set |
-| `phase.probes` | a probe verdict is missing (`phase-0`), or a probe the arm declares has not passed | `node bin/probe.mjs all` for `phase-0`; for a declared probe, the command in the row's detail |
+| `phase.probes` | a probe verdict is missing (`phase-0`), or a probe the arm declares has not passed | `node bin/probe.mjs all` for the four probes of `phase-0` that it runs; for a readiness probe, a declared one included, the command in the row's detail |
 | `phase.builtin-skills` | `probes/builtin-skills.json` is missing or recorded on another CLI | `node bin/probe.mjs builtin-skills --max-budget-usd 1 --max-turns 2` |
 | `net.api`, `net.github`, `net.pypi` | a host is unreachable | open egress for it; proxy variables are dropped, so egress must be direct |
 | section 3, any task command fails, or `fail` is not 0 | the harness or the kettle copy is broken; nothing was spent | stop and report the output |
@@ -518,14 +562,107 @@ The table is keyed by doctor row id, then by the driver's own outcomes. Whenever
 | some comparison runs are `stalled` or `capped` | a finding, not a breakage: the report counts them separately and never scores them | carry on to judge and report |
 | the driver stops with the ceiling reached | the $310 estimate cap was hit | run the report with `--partial` |
 
-## Other target repositories
+## The three-way comparison
 
-This guide covers kettle only, because every shipped task uses it.
+For an operator whose runner has already run a phase, such as the plan-mode pair. The comparison runs `vibe`, `plan-mode`, `openspec` and `interlock` on kettle's T5, T8 and T9 and on `griddle-1` to `griddle-6`. Run `three-way-smoke` first (8 runs: the four arms on T1 and `griddle-1`), then `three-way` (108 runs, three repetitions). Follow the steps in order. Blocks run as the runner account in `~/IdeaProjects/chronometer`, with the token exported as in section 2.
 
-The harness itself accepts other targets. Each one is declared in `targets/<name>/target.json`, and `README.md` describes the `bin/targets.mjs` commands that list, install and self-test them. Griddle, the codename of a private repository, is declared beside kettle, but it is not ready for a phase:
+**1. Back up the old results, before anything else.** `node bin/clean.mjs --state` deletes `runs/`, `results/` and `probes/`. It is not to be run first, and nothing in this section needs it.
 
-- **No tasks.** No task or shipped phase uses griddle, so its doctor rows are `n/a` in every phase above.
-- **No passing self-test.** The one recorded run failed because a sandbox blocked the temporary files vitest writes: the grading environment passes no `TMPDIR`, so they go to `/tmp`. Run `node bin/targets.mjs selftest griddle` in a plain terminal before writing tasks for it. It makes no model call.
-- **No judge.** `bin/judge.mjs` scores kettle runs only, and lists a run of any other target as not judged.
+```sh
+runner$ tar -czf ~/chronometer-results-$(date +%F).tgz runs results probes
+```
 
-The work repositories listed in `docs/task-requirements.md` §7 also wait on that file's §9 decision 1. That file is not published with this repository.
+**2. Update the checkout.** Fetch and hard-reset to the published branch. Do not pull: a clone may predate a rewritten history, and a merge would mix the two. The reset drops local commits, such as caps you edited in a phase file: write them down first.
+
+```sh
+runner$ git fetch origin
+runner$ git reset --hard origin/main
+```
+
+**3. Bring griddle over** as a bundle (section 1) if the runner has no griddle checkout, and install Node 26.0.0 beside the Node 22.20.0 of section 2. Reuse the variables and the `sum256` function of that section, and put `~/opt/node26/bin` first on the `PATH` in the login profile, so that the doctor and the runs both resolve it:
+
+```sh
+runner$ mkdir -p ~/opt/node26 && cd ~/opt/downloads
+runner$ curl -fsSLO "https://nodejs.org/dist/v26.0.0/node-v26.0.0-$OS-$CPU.tar.gz" && curl -fsSL https://nodejs.org/dist/v26.0.0/SHASUMS256.txt -o SHASUMS256-26.txt \
+        && grep " node-v26.0.0-$OS-$CPU.tar.gz\$" SHASUMS256-26.txt | sum256 -c - \
+        && tar -xzf "node-v26.0.0-$OS-$CPU.tar.gz" -C ~/opt/node26 --strip-components=1
+runner$ cd ~/IdeaProjects/chronometer
+```
+
+**4. Install griddle's dependencies, online.** A new runner has no npm cache, so both installs pass `--online`. The second entry is for `griddle-5` and `griddle-6`, which share it.
+
+```sh
+runner$ node bin/targets.mjs install griddle --online
+runner$ node bin/targets.mjs install griddle --task griddle-5 --online
+```
+
+**5. Run griddle's own tests.** Run the self-test in a plain terminal, not inside a sandboxed session: vitest writes temporary files, and a sandbox that blocks them fails the run before it tests anything. It makes no model call.
+
+```sh
+runner$ node bin/targets.mjs selftest griddle
+```
+
+**6. Prove the tasks on the new Node.** A cached oracle check does not record the Node it passed on, so this is the step that shows the tasks still pass on Node 26. Both commands call no model.
+
+```sh
+runner$ node bin/tasks.mjs oracle all
+runner$ node bin/grade.mjs oracle all
+```
+
+**7. Probe builtin skills, for a runner that has no baseline** (`probes/builtin-skills.json` missing, or recorded on another CLI):
+
+```sh
+runner$ node bin/probe.mjs builtin-skills --max-budget-usd 1 --max-turns 2
+```
+
+**8. Check the runner**, and read the one pass. It names every probe, tool and dependency still missing, so there is no need to find them one at a time.
+
+```sh
+runner$ node bin/doctor.mjs three-way-smoke
+```
+
+**9. Run the four readiness probes.** The probes of `phase-0` and the plan-mode pair do not cover these four, and a verdict is refused when the limits it was recorded under are above the phase's.
+
+```sh
+runner$ node bin/probe.mjs project-skill --phase three-way-smoke
+runner$ node bin/probe.mjs openspec-chain --phase three-way-smoke
+runner$ node bin/probe.mjs plugin-slash --phase three-way-smoke
+runner$ node bin/probe.mjs interlock-chain --phase three-way-smoke
+```
+
+If `interlock-chain` or `openspec-chain` stops at a cap of `three-way-smoke`, the chain needs more than the smoke phase allows: raise that cap in `phases/three-way-smoke.json`, commit the file and rerun the probe, before the phase has a row.
+
+**10. Run the smoke phase.**
+
+```sh
+runner$ caffeinate -i node bin/run.mjs three-way-smoke
+runner$ node bin/summary.mjs three-way-smoke
+runner$ node bin/report.mjs three-way-smoke
+```
+
+Check the `vibe` and `plan-mode` runs of `griddle-1` first. Each must have changed source files and made no spec edits. A run that stopped at a spec means the griddle session note did not reach it: do not start `three-way` until that is understood. Then read the per-stage rows of the report (see "The per-stage table"): they show the cost, time and turns of every step of every run, a capped run included, and a cap is sized from the largest figure, not the median.
+
+**11. Set the caps of `three-way`.** The phase ships with its four caps null, and the driver refuses it, naming each, until you set `ceilingUsd`, `stepBudgetUsd`, `stepMaxTurns` and `stepWallClockMinutes` in `phases/three-way.json`. Size them from the smoke runs with room to spare, and commit the file. If you set a per-step cap or `gateRepeatLimit` below that of `three-way-smoke`, rerun `project-skill`, `openspec-chain`, `plugin-slash` and `interlock-chain` with `--phase three-way`, because a verdict recorded under higher limits is refused.
+
+**12. Run the comparison, judge and report.**
+
+```sh
+runner$ caffeinate -i node bin/run.mjs three-way
+runner$ caffeinate -i node bin/judge.mjs three-way
+runner$ node bin/report.mjs three-way
+```
+
+**When the phase stops at a limit.**
+
+- **A usage limit** ends the run with exit code 75 and no row. Run the same command: it goes on from the stopped run. This loop repeats it while the exit code is 75, waiting 15 minutes between tries:
+
+  ```sh
+  runner$ while true; do caffeinate -i node bin/run.mjs three-way; code=$?; [ "$code" -eq 75 ] || break; sleep 900; done; echo "exit $code"
+  ```
+
+- **The phase ceiling** stops the driver. Raise `ceilingUsd` in `phases/three-way.json` and run the same command: the ceiling is read at each start, and a cell that has a row is skipped.
+- **A per-step cap** is the one limit that cannot be continued. The run is recorded as `capped` and is never retried. Once the phase has a row, the per-step caps, the tasks and the targets stay as they are, so size the caps with room to spare before the first row.
+
+**The judge's cost is not measured.** Expect roughly $35 to $145 for the 108 runs. That range is scaled from the $10 to $40 guessed for 30 runs, not from a measurement. If the judge prints `usage limit` errors or `unobserved` answers, rerun the same command: it asks only for what is missing.
+
+**Comparing T5 and T8 with the pilot.** Hidden results and cost are comparable with the finished plan-mode pilot, with one caveat: the pilot ran on an older Node. `scope`, `integrity` and `arm committed` are not comparable, because their rules changed.

@@ -17,7 +17,7 @@ import { after, describe, test } from 'node:test'
 import { main as gradeMain } from '../bin/grade.mjs'
 import { main as targetsMain } from '../bin/targets.mjs'
 import { main, oracleCacheFile, runOracleSuite } from '../bin/tasks.mjs'
-import { loadTargets } from '../lib/targets.mjs'
+import { CODE_ROOT, loadTargets } from '../lib/targets.mjs'
 
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'chrono-task-commands-')))
 after(() => rmSync(TMP, { recursive: true, force: true }))
@@ -63,7 +63,7 @@ const HIDDEN = 'app/test/thing.test.mjs'
 const ORACLE = 'app/src/thing.mjs'
 
 /** A harness root with the fixture target, two tasks and a checkout; returns the pieces and a runner. */
-function fixture() {
+function fixture({ hiddenTest = HIDDEN_TEST, oracleFiles = { [ORACLE]: SOURCE_ORACLE }, contract = 'app/src/thing.mjs holds the value.\n' } = {}) {
   const repo = join(mkdtempSync(join(TMP, 'repo-')), 'checkout')
   const root = mkdtempSync(join(TMP, 'root-'))
   mkdirSync(repo, { recursive: true })
@@ -75,8 +75,8 @@ function fixture() {
   git(repo, 'add', '-A')
   git(repo, 'commit', '-q', '-m', 'base')
   const base = git(repo, 'rev-parse', 'HEAD')
-  write(join(repo, ORACLE), SOURCE_ORACLE)
-  write(join(repo, HIDDEN), HIDDEN_TEST)
+  for (const [path, text] of Object.entries(oracleFiles)) write(join(repo, path), text)
+  write(join(repo, HIDDEN), hiddenTest)
   git(repo, 'add', '-A')
   git(repo, 'commit', '-q', '-m', 'feature')
   const commit = git(repo, 'rev-parse', 'HEAD')
@@ -106,13 +106,13 @@ function fixture() {
       base,
       commit,
       hidden: [HIDDEN],
-      oracle: [ORACLE],
-      sha256: { [HIDDEN]: sha256(HIDDEN_TEST), [ORACLE]: sha256(SOURCE_ORACLE) }
+      oracle: Object.keys(oracleFiles),
+      sha256: { [HIDDEN]: sha256(hiddenTest), ...Object.fromEntries(Object.entries(oracleFiles).map(([path, text]) => [path, sha256(text)])) }
     }
     write(join(root, 'tasks', task, 'task.json'), `${JSON.stringify(manifest, null, 2)}\n`)
     write(join(root, 'tasks', task, 'allowed.txt'), 'app/src/**\napp/test/**\n')
     write(join(root, 'tasks', task, 'brief.md'), 'Make the value one.\n\nfixture\n')
-    write(join(root, 'tasks', task, 'contract.md'), 'app/src/thing.mjs holds the value.\n')
+    write(join(root, 'tasks', task, 'contract.md'), contract)
   }
 
   const env = { PATH: process.env.PATH, HOME: TMP, FIXTURE_REPO: repo }
@@ -162,6 +162,95 @@ describe('oracle: the suite runs through the runner adapter in the project direc
       scratchBase: mkdtempSync(join(TMP, 'scratch-'))
     })
     assert.deepEqual(ran, { passed: true, output: '3 tests passed' })
+  })
+})
+
+describe('precheck: the hidden tests fail without the oracle, and the contract names what they import', () => {
+  const NEW_MODULE = 'app/src/confirm.mjs'
+  const importing = (names, from) => `import { test } from 'node:test'\nimport { ${names} } from '${from}'\ntest('uses it', () => {})\n`
+
+  /** Run the precheck of fx-1 once to build its snapshot, place the dependency entry, run again. */
+  async function precheck(f) {
+    await f.run('precheck', 'fx-1')
+    assert.equal(await f.install('install', 'fixture', '--task', 'fx-1'), 0, f.text())
+    f.out.length = 0
+    f.err.length = 0
+    return f.run('precheck', 'fx-1')
+  }
+
+  test('a task that still needs solving passes and prints a count, no test text', async () => {
+    const f = fixture()
+    assert.equal(await precheck(f), 0, f.text())
+    assert.equal(f.out[0], 'fx-1: precheck: 1 of 2 hidden tests fail without the oracle files')
+    assert.doesNotMatch(f.text(), /the oracle source is overlaid|the dependency copy is placed/)
+  })
+
+  test('a missing dependency entry fails and names the install command', async () => {
+    const f = fixture()
+    assert.equal(await f.run('precheck', 'fx-1'), 1)
+    assert.match(f.text(), /fx-1: precheck FAILED: .*node bin\/targets\.mjs install fixture --task fx-1/)
+  })
+
+  test('a task whose snapshot already solves it fails and says so', async () => {
+    const f = fixture({ hiddenTest: importing('value', '../src/thing.mjs') })
+    assert.equal(await precheck(f), 1)
+    assert.match(f.text(), /fx-1: precheck FAILED: the snapshot already solves the task/)
+  })
+
+  test('a module the contract leaves out fails, naming the task and the path', async () => {
+    const f = fixture({ hiddenTest: importing('confirmMany', '../src/confirm.mjs'), oracleFiles: { [NEW_MODULE]: 'export const confirmMany = () => 1\n' } })
+    assert.equal(await precheck(f), 1)
+    assert.match(f.text(), new RegExp(`fx-1: contract\\.md does not name the module ${NEW_MODULE}`))
+    assert.match(f.text(), /does not name confirmMany/)
+  })
+
+  test('a contract that names the module and the export passes', async () => {
+    const f = fixture({
+      hiddenTest: importing('confirmMany', '../src/confirm.mjs'),
+      oracleFiles: { [NEW_MODULE]: 'export const confirmMany = () => 1\n' },
+      contract: `## ${NEW_MODULE}\n\n- \`confirmMany(ids)\`\n`
+    })
+    assert.equal(await precheck(f), 0, f.text())
+  })
+
+  test('a new export of an existing module is checked too', async () => {
+    const hiddenTest = importing('value, attendedCount', '../src/thing.mjs')
+    const oracleFiles = { [ORACLE]: 'export const value = 1\nexport const attendedCount = () => 2\n' }
+    const f = fixture({ hiddenTest, oracleFiles })
+    assert.equal(await precheck(f), 1)
+    assert.match(f.text(), new RegExp(`fx-1: contract\\.md does not name attendedCount, which ${HIDDEN} imports from ${ORACLE}`))
+    assert.doesNotMatch(f.text(), /does not name value/)
+    const named = fixture({ hiddenTest, oracleFiles, contract: 'app/src/thing.mjs adds `attendedCount()`.\n' })
+    assert.equal(await precheck(named), 0, named.text())
+  })
+
+  test('a helper under the test paths is not asked of the contract', async () => {
+    const helper = 'app/test/helper.mjs'
+    const f = fixture({ hiddenTest: importing('help', './helper.mjs'), oracleFiles: { [helper]: 'export const help = 1\n' } })
+    assert.equal(await precheck(f), 0, f.text())
+  })
+
+  test('it writes nothing to the oracle cache and leaves the oracle command as it was', async () => {
+    const f = fixture()
+    assert.equal(await precheck(f), 0, f.text())
+    assert.ok(!existsSync(oracleCacheFile(f.root, f.target())), 'precheck recorded no oracle pass')
+    f.out.length = 0
+    assert.equal(await f.run('oracle', 'fx-1'), 0, f.text())
+    assert.deepEqual(f.out, ['fx-1: oracle check passed'])
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(oracleCacheFile(f.root, f.target()), 'utf8'))), ['fx-1'])
+  })
+
+  test('`all` runs every task, and the usage line lists the command', async () => {
+    const f = fixture()
+    await f.run('precheck', 'all')
+    await f.install('install', 'fixture', '--task', 'fx-1')
+    f.out.length = 0
+    f.err.length = 0
+    assert.equal(await f.run('precheck', 'all'), 0, f.text())
+    assert.deepEqual(f.out.filter(line => /precheck:/.test(line)).map(line => line.split(':')[0]), ['fx-1', 'fx-2'])
+    f.err.length = 0
+    assert.equal(await f.run('nope'), 2)
+    assert.match(f.err[0], /precheck <task\|all>/)
   })
 })
 
@@ -239,6 +328,7 @@ describe('validate', () => {
   test('prints the task count and the target count of the shipped catalog', async () => {
     const out = []
     assert.equal(await main(['validate'], { env: {}, log: line => out.push(line), error: line => out.push(line) }), 0, out.join('\n'))
-    assert.deepEqual(out, ['catalog valid: 10 tasks, 2 targets'])
+    const griddle = readdirSync(join(CODE_ROOT, 'tasks')).filter(name => /^griddle-\d+$/.test(name)).length
+    assert.deepEqual(out, [`catalog valid: ${10 + griddle} tasks, 2 targets`])
   })
 })

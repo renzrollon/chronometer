@@ -395,3 +395,253 @@ test('judgeCall asks for a usage limit first and returns the session id and the 
   assert.equal(judged.sessionId, 'sess-x')
   assert.equal(judged.result.api_error_status, 429)
 })
+
+// --- a plugin arm with a shell step (change three-way-comparison, task 3.1; design D13) ------------------
+// The shipped interlock recipe: two claude steps, then `interlock-run {change} --host claude` as a shell step.
+// callClaude and callShell are scripted; no process is spawned.
+
+const INTERLOCK = resolve(import.meta.dirname, '..', 'arms', 'interlock')
+const CLONE = '/scratch/clone'
+const CHANGE = 'openspec/changes/add-thing'
+const INTERLOCK_SKILLS = ['interlock:spec', 'interlock:ship']
+const SHELL_OK = { timedOut: false, overBudget: false, spawnError: null, exitCode: 0, signal: null }
+
+const writeTasks = (workDir, text) => {
+  mkdirSync(join(workDir, CHANGE), { recursive: true })
+  writeFileSync(join(workDir, CHANGE, 'tasks.md'), text)
+}
+
+const pluginInit = (text, { session, plugins = ['interlock'], skills = [...BUILTIN, ...INTERLOCK_SKILLS] } = {}) => ({
+  run: WHOLE_RUN,
+  events: [
+    { type: 'system', subtype: 'init', skills, plugins, session_id: session },
+    { type: 'result', subtype: 'success', is_error: false, result: text, permission_denials: [], session_id: session }
+  ]
+})
+
+/** Run the chain on a copy of the shipped interlock arm. `spec`, `resolve` and `ship` script the three steps. */
+async function interlockChain({ spec, resolve: resolveStep, ship, mutate, names = 'declared', cloneDir = CLONE } = {}) {
+  if (names === 'default') names = undefined
+  if (cloneDir === 'none') cloneDir = undefined
+  const armDir = join(tempDir(), 'interlock')
+  cpSync(INTERLOCK, armDir, { recursive: true })
+  const arm = JSON.parse(readFileSync(join(armDir, 'arm.json'), 'utf8'))
+  mutate?.(arm)
+
+  const workDir = tempDir()
+  git(workDir, ['init', '--quiet', '--initial-branch=main'])
+  mkdirSync(join(workDir, 'openspec', 'changes', 'archive'), { recursive: true })
+  writeFileSync(join(workDir, 'openspec', 'changes', 'archive', '.gitkeep'), '')
+  writeFileSync(join(workDir, 'README.md'), 'base\n')
+  git(workDir, ['add', '-A'])
+  git(workDir, ['commit', '--quiet', '--no-verify', '--no-gpg-sign', '-m', 'baseline'])
+
+  const claudeCalls = []
+  const shellCalls = []
+  const plan = {
+    spec: spec ?? (({ workDir: w }) => (writeTasks(w, tasksText(0, 7)), pluginInit('Change add-thing written.', { session: 'sess-spec' }))),
+    resolve: resolveStep ?? (() => pluginInit('Nothing to resolve.', { session: 'sess-spec' })),
+    ship: ship ?? (({ workDir: w }) => (writeTasks(w, tasksText(7, 7)), { run: SHELL_OK }))
+  }
+  const callClaude = async call => {
+    const which = call.stage === 'spec' ? 'spec' : 'resolve'
+    claudeCalls.push({ which, prompt: call.prompt, sessionId: call.sessionId, continueSession: call.continueSession, loadFlags: call.loadFlags, pathPrefix: call.pathPrefix, stepNumber: call.stepNumber })
+    return plan[which]({ workDir, call })
+  }
+  const callShell = async call => {
+    shellCalls.push(call)
+    return plan.ship({ workDir, call })
+  }
+
+  const out = await runArmChain({
+    callClaude,
+    callShell,
+    arm,
+    armDir,
+    armName: 'interlock',
+    workDir,
+    cfgDir: tempDir(),
+    cloneDir,
+    stageNames: names,
+    target: { name: 'plain' },
+    vars: { brief: 'BRIEF TEXT\n\nCONTRACT TEXT', task: 'T1', cfg: null },
+    builtinSkills: BUILTIN,
+    gateLimit: 3,
+    permissionMode: 'bypassPermissions'
+  })
+  return { out, claudeCalls, shellCalls, workDir }
+}
+
+test('the stages of a plugin arm are named by the stage each step declares', async () => {
+  const { out } = await interlockChain()
+  assert.deepEqual(out.stages.map(s => s.name), ['spec', 'resolve', 'ship'])
+})
+
+test('without the request, a plugin arm stages are named by the leading word of the step', async () => {
+  const { out } = await interlockChain({ names: 'default' })
+  assert.deepEqual(out.stages.map(s => s.name), ['/interlock:spec', 'Resolve', 'interlock-run'])
+})
+
+test('the chain reaches an implemented change through the three stages', async () => {
+  const { out, claudeCalls, shellCalls } = await interlockChain()
+  assert.deepEqual(outcomes(out), ['done', 'done', 'done'])
+  assert.equal(out.pass, true, out.answer)
+  assert.match(out.answer, /^yes/)
+  assert.equal(out.change, 'add-thing')
+  assert.equal(out.tasksChecked, 7)
+  assert.equal(out.tasksTotal, 7)
+  assert.equal(claudeCalls.length, 2)
+  assert.equal(shellCalls.length, 1)
+})
+
+test('the load flags and the PATH prefix reach both spawn functions', async () => {
+  const { claudeCalls, shellCalls } = await interlockChain()
+  for (const call of claudeCalls) {
+    assert.deepEqual(call.loadFlags, ['--plugin-dir', CLONE])
+    assert.equal(call.pathPrefix, join(CLONE, 'cli'))
+  }
+  assert.equal(shellCalls[0].pathPrefix, join(CLONE, 'cli'))
+})
+
+test('the shell command carries the discovered change and the step number', async () => {
+  const { shellCalls } = await interlockChain()
+  assert.equal(shellCalls[0].command, 'interlock-run add-thing --host claude')
+  assert.equal(shellCalls[0].stepNumber, 3)
+  assert.equal(shellCalls[0].stage, 'ship')
+})
+
+test('a changed shell command is the command sent', async () => {
+  const { shellCalls } = await interlockChain({ mutate: arm => { arm.steps[2].command = 'interlock-run {change} --host claude --fast' } })
+  assert.equal(shellCalls[0].command, 'interlock-run add-thing --host claude --fast')
+})
+
+test('the resolve step resumes the spec step session', async () => {
+  const { claudeCalls } = await interlockChain()
+  assert.equal(claudeCalls[1].sessionId, 'sess-spec')
+  assert.equal(claudeCalls[1].continueSession, false)
+})
+
+test('a chain that leaves tasks unchecked answers no and names 5/7', async () => {
+  const ship = ({ workDir }) => (writeTasks(workDir, tasksText(5, 7)), { run: SHELL_OK })
+  const { out } = await interlockChain({ ship })
+  assert.deepEqual(outcomes(out), ['done', 'done', 'done'])
+  assert.equal(out.pass, false)
+  assert.match(out.answer, /^no/)
+  assert.match(out.answer, /5\/7/)
+})
+
+test('a spec that leaves no change stops the chain at ship, which never starts', async () => {
+  const spec = () => pluginInit('Nothing written.', { session: 'sess-spec' })
+  const { out, shellCalls } = await interlockChain({ spec })
+  assert.deepEqual(outcomes(out), ['done', 'done', 'stalled'])
+  assert.equal(shellCalls.length, 0)
+  assert.equal(out.pass, false)
+  assert.match(out.answer, /^no/)
+  assert.match(out.answer, /ship/)
+  assert.match(out.stages[2].reason, /discover/)
+})
+
+test('a shell stage that exits non-zero fails the chain and names the stage and the exit code', async () => {
+  const ship = () => ({ run: { ...SHELL_OK, exitCode: 2 } })
+  const { out } = await interlockChain({ ship })
+  assert.equal(out.stages[2].outcome, 'stalled')
+  assert.equal(out.stages[2].reason, 'shell: exit 2 at step 3')
+  assert.equal(out.pass, false)
+  assert.match(out.answer, /^no/)
+  assert.match(out.answer, /ship/)
+  assert.match(out.answer, /exit 2/)
+})
+
+test('a shell stage stopped at its budget fails the chain and names the cap', async () => {
+  const ship = () => ({ run: { ...SHELL_OK, exitCode: null, signal: 'SIGKILL', overBudget: true } })
+  const { out } = await interlockChain({ ship })
+  assert.equal(out.stages[2].outcome, 'capped')
+  assert.equal(out.stages[2].reason, 'cap: shell budget at step 3')
+  assert.equal(out.pass, false)
+  assert.match(out.answer, /^no/)
+  assert.match(out.answer, /ship/)
+  assert.match(out.answer, /shell budget/)
+})
+
+test('a shell stage killed at the wall clock is capped', async () => {
+  const ship = () => ({ run: { ...SHELL_OK, exitCode: null, signal: 'SIGKILL', timedOut: true } })
+  const { out } = await interlockChain({ ship })
+  assert.equal(out.stages[2].reason, 'cap: wall-clock at step 3')
+  assert.equal(out.pass, false)
+})
+
+test('a usage limit in the transcripts of a failed shell stage is unobserved and records no pass', async () => {
+  const ship = () => ({ run: { ...SHELL_OK, exitCode: 1 }, usageLimit: { text: "You've hit your limit" } })
+  const { out } = await interlockChain({ ship })
+  assert.equal(out.stages[2].outcome, 'unobserved')
+  assert.match(out.stages[2].reason, /usage limit at step 3/)
+  assert.match(out.answer, /^unobserved/)
+  assert.match(out.answer, /ship/)
+  assert.equal('pass' in out, false)
+  assert.equal(typeof out.unobserved, 'string')
+})
+
+test('a usage limit found beside a clean exit is not read', async () => {
+  const ship = ({ workDir }) => (writeTasks(workDir, tasksText(7, 7)), { run: SHELL_OK, usageLimit: { text: 'old limit' } })
+  const { out } = await interlockChain({ ship })
+  assert.equal(out.pass, true)
+})
+
+test('a shell step that could not start is unobserved', async () => {
+  const ship = () => ({ run: { ...SHELL_OK, exitCode: null, spawnError: 'ENOENT' } })
+  const { out } = await interlockChain({ ship })
+  assert.equal(out.stages[2].outcome, 'unobserved')
+  assert.match(out.stages[2].reason, /^spawn: the shell step could not start: ENOENT/)
+  assert.equal('pass' in out, false)
+})
+
+test('a usage limit ending a claude stage is unobserved and names the stage', async () => {
+  const resolveStep = () => ({
+    run: WHOLE_RUN,
+    events: [
+      { type: 'system', subtype: 'init', skills: BUILTIN, plugins: ['interlock'], session_id: 'sess-spec' },
+      { type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached', api_error_status: 429, permission_denials: [], session_id: 'sess-spec' }
+    ]
+  })
+  const { out, shellCalls } = await interlockChain({ resolve: resolveStep })
+  assert.equal(out.stages[1].outcome, 'unobserved')
+  assert.deepEqual(outcomes(out), ['done', 'unobserved', 'not run'])
+  assert.match(out.answer, /^unobserved/)
+  assert.match(out.answer, /resolve/)
+  assert.equal('pass' in out, false)
+  assert.equal(shellCalls.length, 0)
+})
+
+test('a plugin that did not load fails the chain at the first stage and leaves the rest not run', async () => {
+  const spec = ({ workDir }) => (writeTasks(workDir, tasksText(0, 7)), pluginInit('ok', { session: 'sess-spec', plugins: [] }))
+  const { out, claudeCalls, shellCalls } = await interlockChain({ spec })
+  assert.deepEqual(outcomes(out), ['not fired', 'not run', 'not run'])
+  assert.equal(out.pass, false)
+  assert.match(out.answer, /^no/)
+  assert.match(out.answer, /interlock/)
+  assert.equal(claudeCalls.length, 1)
+  assert.equal(shellCalls.length, 0)
+})
+
+test('a thrown shell call is unobserved', async () => {
+  const ship = () => {
+    throw new Error('no shell')
+  }
+  const { out } = await interlockChain({ ship })
+  assert.equal(out.stages[2].outcome, 'unobserved')
+  assert.match(out.stages[2].reason, /could not run step 3: no shell/)
+})
+
+test('a plugin-dir arm without a clone directory is refused by name', async () => {
+  await assert.rejects(interlockChain({ cloneDir: 'none' }), /plugin-dir/)
+})
+
+test('a shell step without callShell is refused by name', async () => {
+  const armDir = join(tempDir(), 'interlock')
+  cpSync(INTERLOCK, armDir, { recursive: true })
+  const arm = JSON.parse(readFileSync(join(armDir, 'arm.json'), 'utf8'))
+  await assert.rejects(
+    runArmChain({ callClaude: async () => ({}), arm, armDir, armName: 'interlock', workDir: tempDir(), cfgDir: tempDir(), cloneDir: CLONE, target: { name: 'plain' }, vars: {}, builtinSkills: BUILTIN, permissionMode: 'bypassPermissions' }),
+    /shell/
+  )
+})

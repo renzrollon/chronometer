@@ -2,6 +2,7 @@ src/inventory.mjs
 src/stock/**
 src/routes/inventory.mjs
 src/router.mjs
+src/server.mjs
 test/**
 README.md
 CHANGELOG.md

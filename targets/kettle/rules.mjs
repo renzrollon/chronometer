@@ -13,6 +13,11 @@
 //   buildSnapshot({ id, repo, outDir, baselineDir?, root? }) -> Promise<{ outDir, ... }>
 //     builds the named snapshot, `baseline` or `wiring`, with kettle's own builders.
 //
+//   JUDGE_FACTS = { description, sections }
+//     what the model judge needs of kettle (spec: judged-grading "Target-aware judging"; design D20):
+//     one line that says what the code is, and the sections of the snapshot's `CLAUDE.md` that state
+//     rules for code. `sections` is `[{ name, heading }]`, `heading` a RegExp over the heading text.
+//
 // The generic checks (ids, snapshot xor base, brief line, test and source paths, required globs)
 // live in lib/catalog.mjs and read the target's declaration. A task of another target never
 // reaches this module.
@@ -48,6 +53,14 @@ TASK_SLICES.T10 = {
 export const TASK_IDS = Object.keys(TASK_SLICES)
 /** Tasks whose contract adds a route, so `allowed.txt` must let them mount it (D13). */
 export const ROUTE_TASKS = ['T1', 'T2', 'T4', 'T5', 'T6', 'T7', 'T8']
+/** Tasks whose contract wires a new server entry, so `allowed.txt` must let them edit `src/server.mjs`. */
+export const SERVER_TASKS = ['T5', 'T8']
+
+/** What the judge needs of kettle: its description, and the one section of its instruction file that it quotes. */
+export const JUDGE_FACTS = Object.freeze({
+  description: 'a small Node.js service',
+  sections: Object.freeze([Object.freeze({ name: 'Conventions', heading: /^Conventions$/i })])
+})
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
 const sameSet = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort())
@@ -78,7 +91,7 @@ export function validateTask({ id, manifest, text = {} }) {
 
   if (text.allowed !== undefined) {
     const allowed = parseGlobList(text.allowed)
-    for (const glob of [...slice.globs, ...(ROUTE_TASKS.includes(id) ? ['src/router.mjs'] : [])]) {
+    for (const glob of [...slice.globs, ...(ROUTE_TASKS.includes(id) ? ['src/router.mjs'] : []), ...(SERVER_TASKS.includes(id) ? ['src/server.mjs'] : [])]) {
       if (!allowed.includes(glob)) add(`allowed.txt is missing ${glob}`)
     }
   }
