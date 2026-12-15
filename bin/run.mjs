@@ -1037,7 +1037,10 @@ function captureRun({ ctx, run }) {
         remotes: nonEmptyLines(git(dir, ['remote'])),
         worktrees: worktreePaths(dir),
         endOfRunCommit: capture.endOfRunCommit,
-        armCommits: capture.armCommits
+        armCommits: capture.armCommits,
+        // The arm's `commits` declaration as it was when this run was made (design D9), so a later
+        // recipe edit never changes how the run grades. `null`: the recipe did not say.
+        askedToCommit: typeof run.arm.commits === 'boolean' ? run.arm.commits : null
       }
       writeFileSync(join(run.runDir, 'meta.json'), JSON.stringify(meta, null, 2) + '\n')
       capture.meta = meta

@@ -40,10 +40,12 @@ export function armCommits(commits, base) {
 }
 
 /**
- * `asked` says whether the arm's workflow ends in a commit: `{ value: true | false | null, reason }`,
- * read from the arm's recipe by lib/grade-run.mjs. Absent or `value: null` is "does not say".
+ * `asked` says whether the arm's workflow ends in a commit: `{ value: true | false | null, reason, note }`,
+ * which lib/grade-run.mjs takes from meta.json, or from the arm's recipe for a run that did not
+ * record it. Absent or `value: null` is "does not say". A `note` (the value was read from the
+ * recipe as it is now, not as it was at run time) is added to the arm-committed detail.
  *
- * @param {{ dir: string, base: string, commits: {sha: string, subject: string}[], allowed: string[], asked?: {value: boolean|null, reason?: string}, diff?: object[] }} o
+ * @param {{ dir: string, base: string, commits: {sha: string, subject: string}[], allowed: string[], asked?: {value: boolean|null, reason?: string, note?: string|null}, diff?: object[] }} o
  * @returns {object[]} the four criteria
  */
 export function gradeConventions({ dir, base, commits, allowed, asked, diff }) {
@@ -94,14 +96,15 @@ export function gradeConventions({ dir, base, commits, allowed, asked, diff }) {
     return [readme, changelog, criterion('commit-subjects', { status: STATUS.UNOBSERVED, detail }), criterion('arm-committed', { status: STATUS.UNOBSERVED, detail })]
   }
   let armCommitted
+  const noted = (detail) => (typeof asked?.note === 'string' && asked.note ? `${detail} (${asked.note})` : detail)
   if (asked?.value === false) {
-    armCommitted = criterion('arm-committed', { status: STATUS.NOT_APPLICABLE, detail: 'the arm was not asked to commit', commits: mine.length })
+    armCommitted = criterion('arm-committed', { status: STATUS.NOT_APPLICABLE, detail: noted('the arm was not asked to commit'), commits: mine.length })
   } else if (asked?.value !== true) {
     armCommitted = criterion('arm-committed', { status: STATUS.UNOBSERVED, detail: asked?.reason ?? 'the arm\'s recipe does not say whether its workflow commits' })
   } else {
     armCommitted = criterion('arm-committed', {
       status: mine.length > 0 ? STATUS.PASS : STATUS.FAIL,
-      detail: mine.length > 0 ? `${mine.length} commit${mine.length === 1 ? '' : 's'} after the grading base` : 'no commit after the grading base apart from the driver\'s end-of-run commit',
+      detail: noted(mine.length > 0 ? `${mine.length} commit${mine.length === 1 ? '' : 's'} after the grading base` : 'no commit after the grading base apart from the driver\'s end-of-run commit'),
       commits: mine.length
     })
   }

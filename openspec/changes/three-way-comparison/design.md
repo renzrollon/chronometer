@@ -90,6 +90,7 @@ Each decision has a row in `decisions.md` under the same id.
   |---|---|---|
   | step record | `stage` | the declared stage name; absent when the arm names none |
   | step record | `wallMs` | milliseconds by the driver's clock, first spawn to last exit, on every step. `durationMs` stays the CLI's own figure |
+  | `meta.json` | `askedToCommit` | the arm's `commits` declaration when the run was made; `null` when the recipe did not say |
   | `scope` criterion and row | `scopeClasses` | `{ specEdits, versionBumps, otherEdits }`, each `{ files, added, removed }`; `null` on a row whose scope was not graded |
 
   The report's out-of-scope lines of a class are `added + removed`, as the row's `outOfScopeLines` are today.
@@ -107,7 +108,7 @@ Each decision has a row in `decisions.md` under the same id.
 ### Arms
 
 - **Stage names.** A step gains an optional `stage`. The validator requires all or none within an arm, with no repeats. The driver copies it to the step record. Only the four arms of the comparison get names.
-- **D9. Asked to commit is a declared fact.** `arm.json` gains `commits`. `interlock` declares `true`: `interlock-run --help` at v1.24.0 lists `--no-commit`, so it commits by default. `vibe`, `plan-mode` and `openspec` declare `false`: the pilot's results page says neither of its arms was asked. The conventions grader reads the declaration of the arm that `meta.json` names. An arm that declares nothing gives `unobserved`, not a guess. *Alternative:* the driver writes the fact into `meta.json`. That is a `run-driver` change (D15), and the recipe is frozen within a phase anyway.
+- **D9. Asked to commit is a declared fact.** `arm.json` gains `commits`. `interlock` declares `true`: `interlock-run --help` at v1.24.0 lists `--no-commit`, so it commits by default. `vibe`, `plan-mode` and `openspec` declare `false`: the pilot's results page says neither of its arms was asked. The driver pins the declaration per run: it writes it into `meta.json` as `askedToCommit` (D26), so a regrade after a recipe edit grades the run as it was made. The conventions grader reads that first. Only a run whose `meta.json` has no `askedToCommit`, one recorded before the field existed, falls back to the current `arm.json` of the arm `meta.json` names, and the criterion's reason says the value was read at grading time. An arm that declares nothing gives `unobserved`, not a guess. As with D15, the field is specified with its consumer (`outcome-grading`), so `run-driver` gets no delta. *Alternative:* read only the recipe at grading time, trusting the per-phase recipe freeze. The freeze guards new rows, not a regrade, so an edit would change `arm-committed` with no change to the run.
 - **D16. Setup learns the target from its environment.** The driver and every probe that runs a setup set `CHRONOMETER_TARGET`, `CHRONOMETER_TARGET_RUNNER` and `CHRONOMETER_TARGET_PROJECT_DIR`. `arms/interlock/setup.sh` writes the profile from the last two, in the form of `shared/TEST-PROFILE.md` at the pinned release, and refuses when one is unset or the runner is unknown. *Alternative:* setup reads `tasks/<id>/task.json` and the target's declaration itself. That ties a shell script to two file layouts and breaks under a fixture root.
 
 ### Probes

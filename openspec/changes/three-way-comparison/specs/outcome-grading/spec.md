@@ -123,7 +123,7 @@ The grader SHALL record whether:
 - every commit subject after the grading base matches `^(feat|fix|refactor|docs|test|chore)(\(.+\))?: `, apart from the driver's `eval: end of run` commit;
 - the arm committed at all, for an arm whose recipe says its workflow ends in a commit.
 
-The changelog check SHALL be `n/a` for a task whose allowed paths do not cover `CHANGELOG.md`. "Arm committed" SHALL be `n/a`, with the reason that the arm was not asked to commit, for an arm whose recipe says its workflow does not commit. The grader SHALL read that from the recipe of the arm the run's `meta.json` names. When that recipe cannot be read or does not say, "arm committed" SHALL be `unobserved` with the reason. A synthetic oracle run counts as asked, because its commit is made by construction.
+The changelog check SHALL be `n/a` for a task whose allowed paths do not cover `CHANGELOG.md`. "Arm committed" SHALL be `n/a`, with the reason that the arm was not asked to commit, for an arm whose recipe says its workflow does not commit. The driver SHALL record that declaration in the run's `meta.json` as `askedToCommit` (`true`, `false`, or `null` when the recipe did not say), and the grader SHALL read it from there, so a later recipe edit does not change how a run grades. Only for a run whose `meta.json` has no `askedToCommit` SHALL the grader read the recipe of the arm the run's `meta.json` names, as it is at grading time, and the criterion's reason SHALL say so. When `askedToCommit` is `null`, or that recipe cannot be read or does not say, "arm committed" SHALL be `unobserved` with the reason. A synthetic oracle run counts as asked, because its commit is made by construction.
 
 #### Scenario: Arm never committed
 - **WHEN** the arm's recipe says its workflow commits, and the only commit after the scaffold is the driver's `eval: end of run`
@@ -140,6 +140,14 @@ The changelog check SHALL be `n/a` for a task whose allowed paths do not cover `
 #### Scenario: A recipe that does not say
 - **WHEN** a run's arm declares nothing about committing, or its `arm.json` cannot be read when the run is graded
 - **THEN** "arm committed" is `unobserved` and the reason names the arm
+
+#### Scenario: A recipe edited after the run does not regrade it
+- **WHEN** a run's `meta.json` records `askedToCommit: false`, and its arm's `arm.json` now declares `commits: true`
+- **THEN** "arm committed" is `n/a` with the reason that the arm was not asked to commit
+
+#### Scenario: A run recorded before the declaration was pinned
+- **WHEN** a run's `meta.json` has no `askedToCommit`, and its arm's `arm.json` declares `commits: true`
+- **THEN** "arm committed" is graded, and its reason says the declaration was read from the recipe at grading time
 
 #### Scenario: A task that may not touch the changelog
 - **WHEN** a run of a griddle task, whose allowed paths do not cover `CHANGELOG.md`, is graded
