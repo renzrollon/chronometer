@@ -1103,6 +1103,33 @@ test('a token marked lastSegment substitutes the last segment of the new directo
   }
 })
 
+test('an excluded path is never a candidate: the archive folder beside one new change leaves one match', async () => {
+  const { discoverToken, validateArm } = await load('../lib/catalog.mjs')
+  const work = tmp('work')
+  const cfg = tmp('cfg')
+  try {
+    put(work, 'openspec/changes/add-shared-sold-out-list/proposal.md')
+    put(work, 'openspec/changes/archive/.keep')
+    const baseTree = new Set()
+    const spec = { glob: 'openspec/changes/*', lastSegment: true }
+    const without = await discoverToken({ name: 'change', spec, workDir: work, cfgDir: cfg, baseTree })
+    assert.equal(without.ok, false)
+    assert.match(without.reason, /matched 2/)
+    const found = await discoverToken({ name: 'change', spec: { ...spec, exclude: ['openspec/changes/archive'] }, workDir: work, cfgDir: cfg, baseTree })
+    assert.equal(found.ok, true)
+    assert.equal(found.value, 'add-shared-sold-out-list')
+    const bad = validateArm({ name: 'demo', discover: { change: { glob: 'x/*', exclude: 'x/archive' } } }, { name: 'demo' })
+    assert.ok(bad.some(e => e.includes('exclude must be a list of globs')), bad.join('; '))
+  } finally {
+    cleanup(work, cfg)
+  }
+})
+
+test('the interlock arm excludes OpenSpec\'s archive folder from {change}', () => {
+  const arm = JSON.parse(readFileSync(new URL('../arms/interlock/arm.json', import.meta.url), 'utf8'))
+  assert.deepEqual(arm.discover.change.exclude, ['openspec/changes/archive'])
+})
+
 test('a {cfg}/ glob is matched against the config directory', async () => {
   const { discoverToken } = await load('../lib/catalog.mjs')
   const work = tmp('work')

@@ -12,7 +12,7 @@
   "probes": ["plugin-slash", "interlock-chain"],
   "commits": true,
   "discover": {
-    "change": { "glob": "openspec/changes/*", "lastSegment": true }
+    "change": { "glob": "openspec/changes/*", "lastSegment": true, "exclude": ["openspec/changes/archive"] }
   },
   "evidence": ["openspec/changes/**/tasks.md"],
   "taskList": "openspec/changes/**/tasks.md",
