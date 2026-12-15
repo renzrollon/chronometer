@@ -119,7 +119,7 @@ describe('shipped declarations', () => {
     assert.deepEqual(griddle.frozen, ['hub/package-lock.json', 'hub/vitest.config.ts'])
     assert.deepEqual(griddle.staticTools, [])
     assert.equal(griddle.checkCommit, '6b26065a381bab5cd992b66032c348a8c4177341')
-    assert.equal(griddle.workers, 2, 'griddle\'s suite times out with one PGlite worker per core on a 12-core, 16 GB runner')
+    assert.equal(griddle.workers, 1, 'griddle\'s PGlite tests time out under parallel load on a 12-core, 16 GB runner, even at 2 workers')
   })
 })
 
