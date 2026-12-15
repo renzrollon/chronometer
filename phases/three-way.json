@@ -20,8 +20,8 @@
   "authVar": "CLAUDE_CODE_OAUTH_TOKEN",
   "workRoot": "/tmp/chronometer-work",
   "ceilingUsd": 600,
-  "stepBudgetUsd": 10,
-  "stepMaxTurns": 200,
-  "stepWallClockMinutes": 45,
+  "stepBudgetUsd": 100,
+  "stepMaxTurns": 2000,
+  "stepWallClockMinutes": 120,
   "gateRepeatLimit": 3
 }

@@ -38,13 +38,13 @@ test('three-way-smoke takes the per-step caps and the pins of openspec-smoke', (
   assert.deepEqual([smoke.stepBudgetUsd, smoke.stepMaxTurns, smoke.stepWallClockMinutes, smoke.gateRepeatLimit], [10, 200, 45, 3])
 })
 
-test('three-way holds 16 cells, with the step caps of the smoke phase and a 600 USD ceiling, on the pins of the shipped phases', () => {
+test('three-way holds 16 cells, with raised step caps (100 USD, 2000 turns, 2 hours) and a 600 USD ceiling, on the pins of the shipped phases', () => {
   const phase = readPhase('three-way')
   assert.deepEqual(phase.arms, ARMS)
   assert.deepEqual(phase.tasks, ['T5', 'T8', 'griddle-5', 'griddle-6'])
   assert.equal(phase.repetitions, 1)
   assert.equal(cellsOf(phase).length, 16)
-  assert.deepEqual(CAPS.map(cap => phase[cap]), [600, 10, 200, 45])
+  assert.deepEqual(CAPS.map(cap => phase[cap]), [600, 100, 2000, 120])
   assert.equal(phase.smoke, undefined)
   const reference = readPhase('openspec-smoke')
   for (const key of ['model', 'cli', 'permissionMode', 'authVar', 'gateRepeatLimit']) assert.equal(phase[key], reference[key], key)
