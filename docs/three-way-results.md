@@ -2,13 +2,19 @@
 
 First written 2026-12-15 from a backup of phase `three-way` taken mid-run: 19 runs, T5 (12 of 12) and T8 (7 of 12), stamp `2026-12-15T10-52-14-406Z`, `claude-opus-5-5`, effort high, Claude Code 2.1.337. Updated 2026-12-16 from the final backup (taken 07:59 that day), which holds the finished phase, `results/three-way/report.md` and the judge's files.
 
-**Status: the phase is complete** (the report says `Status: complete`). The ledger holds 27 rows. The phase now plans 16 cells (four tasks × four arms at one repetition), and the earlier T5 and T8 repetitions are kept and counted. Sections 1 to 4 cover T5 and T8, section 5 griddle-5 and section 6 griddle-6; section 7 sets the model judge against the blind review. T9 was dropped from the phase. The run files are not in the repository; they are in the runner account's `results/` and `runs/`.
+**Status: the phase is complete** (the report says `Status: complete`). The ledger holds 27 rows. The phase now plans 16 cells (four tasks × four arms at one repetition), and the earlier T5 and T8 repetitions are kept and counted. Sections 1 to 4 cover T5 and T8, section 5 griddle-5 and section 6 griddle-6; section 7 sets the model judge against the blind review; section 8 compares the arms' code directly. T9 was dropped from the phase. The run files are not in the repository; they are in the runner account's `results/` and `runs/`.
 
 Each claim is marked by how it was established:
 
 - **[measured]**: computed from `results/runs.jsonl`, `grades.json` or `diff.patch`, or by rerunning the hidden tests on a run's diff.
 - **[read]**: from reading the arms' diffs and change artifacts.
 - **[interpretation]**: a judgement drawn from the other two.
+
+**The most important finding: the workflow does not change the design (section 8).** Given the same contract, all four arms write nearly the same code: the same modules, the same patterns, often the same identifiers. What the spec workflows change is three things around the code:
+
+1. **What reaches the implementer.** An exact detail of the contract is lost between spec, design and task. Every hidden-test failure in the spec arms is one line of this kind (sections 2 and 6).
+2. **Where module boundaries fall.** A spec's capability boundary can override reuse: three of the four T5 runs that copy the receipt's layout helpers are spec runs, and each cites its own design document for the copy.
+3. **How much gets written.** The spec arms write half again as many tests on T5, with the same hidden-test result. interlock writes 25 to 35% less source on the griddle tasks.
 
 ## 1. Outcome [measured]
 
@@ -231,3 +237,84 @@ Judge = mean of the five scores. Blind = the blind review's total (out of 25 on 
 - The judge measures code quality in isolation, consistently and cheaply: about $34 for the phase, against $136 for the arms' 27 runs. It is not a check of whether the change does what was asked. The hidden tests and a contract-aware review still carry that.
 - Where it disagrees with the blind review, nothing settles which is right: neither is calibrated, and the judge's reasons are not kept. Two changes would make the next comparison readable: store a short reason per run and dimension, and label a handful of runs by hand so that the columns can be calibrated.
 - None of this changes the outcome in section 1. vibe passed every hidden test at the lowest cost, and the judge ranks it first or second on three of the four tasks.
+
+## 8. The code itself: the arms converge, and differ around the edges
+
+Read from every scored run's `diff.patch` in the final backup, comparing the same module across arms. Nothing was rerun for this section. The examples are quoted from the diffs.
+
+### The design is the same in every arm [read]
+
+When the contract names the modules and signatures, the four arms arrive at the same structure, and often at the same names:
+
+- **T5.** Every run builds `crossings(before, after, thresholds)`, an `alertLog` and a `restockLog` kept newest first with `unshift`, and a `notify()` that wraps `onLow` in `try`/`catch` and silences a rejected promise with `result.then(undefined, () => {})`.
+- **T8.** vibe and interlock both write `const LONDON = new Intl.DateTimeFormat('en-US', { timeZone: 'Europe/London', weekday: 'short', hour: 'numeric', hourCycle: 'h23' })` and `const WEEKDAYS = new Set(['Mon', 'Tue', 'Wed', 'Thu', 'Fri'])`; plan-mode differs only in `hour: '2-digit'`. All three write a private `discountLine(name, kind, qty, net)` that sets `sku: null`.
+- **griddle-6.** The synthetic-marker gate is `const marked = new WeakSet<Db>(); let warned = false;` in vibe, plan-mode and interlock. vibe's and interlock's `proxy.ts` have the same seven imports and the same control flow; interlock's is 31 lines against vibe's 52.
+
+**Interpretation.** Under a precise contract, the model makes the same design choices whatever workflow surrounds it. The question "which arm designs better" barely applies at this level; the differences below are at the edges. [interpretation]
+
+### Spec boundaries can cause duplicated code [read]
+
+On T5, 8 of the 12 runs move the receipt's `row()` and `rule()` into a shared module (`printer.mjs`, `print.mjs` or `columns.mjs`). Four copy them into `src/stock/sheet.mjs` instead. Three of those four are spec runs, and each points to its own design document for the copy:
+
+| Run | Reason given |
+|---|---|
+| `T5-openspec-2` | `design.md`: "The receipt helper is not exported and reused, because receipts are a separate capability with their own spec, and a three-line duplicate is cheaper than coupling the two." |
+| `T5-openspec-3` | in the code: `// Same layout as receipt.mjs, copied rather than shared (design §5).` |
+| `T5-interlock-2` | in the code: `// Kept local rather than shared with src/receipt.mjs (D7).` |
+| `T5-vibe-1` | none |
+
+**Interpretation.** In the spec runs, the way the spec divided the work into capabilities became the module boundary, and the design document then justified the copy. This is the same mechanism as section 2, from the other side: there the translation step loses a detail; here it adds a decision the brief never asked for. [interpretation]
+
+### One source of truth for small rules and constants [read]
+
+- **T8.** vibe's `stamp-row.mjs` imports `REWARD_STAMPS` from `stamps.mjs`. interlock rep 2 (`const CARD_SIZE = 10`), openspec rep 1 and plan-mode rep 2 (`const SLOTS = 10`) each declare their own 10.
+- **T5.** Only vibe rep 3 and interlock rep 2 define `isLow()` once. The others repeat `typeof limit === 'number' && grams < limit` in `low()` and in the stock sheet.
+- **griddle-5.** plan-mode puts the title limit in the codebase's existing table, `.max(MAX_LENGTH.title, …)`. That is the better place, but zod's `.max` counts UTF-16 units while the database's `char_length` counts code points, so a 60-character title with an emoji is refused by the API and accepted by the database. interlock writes `.refine((v) => [...v].length <= 60, …)`; vibe adds one `ROLE_TITLE_MAX` with the comment "Counted in characters (code points), as the database's `char_length` counts them." Following local convention produced a wrong rule here.
+
+No arm is consistently better on this; vibe gets it right most often on kettle. [read, interpretation]
+
+### Robustness: each arm catches a different edge [read]
+
+- **vibe, T5 rep 3, reads the clock before it changes any stock:** `const at = crossed.length ? now().toISOString() : null // before any change, so a bad clock changes nothing`, with a test "a refused reservation does not even read the clock". openspec rep 3 and interlock rep 3 call `now()` after deducting the grams. If the clock threw, the deduction would stand while `place()` fails, because `place()` does not release on a throw from `reserve`. Not run. [read]
+- **interlock, griddle-6, keeps its "warn once" state on `globalThis`**, with the comment "on globalThis so a duplicated module instance (Next bundles routes and pages apart) shares them". The other three arms keep it in a module-level `let`, which would warn twice if Next loaded the module twice. Whether it does was not checked. [read]
+- **vibe's and plan-mode's T8 `isHappyHour`** throw `TypeError` for anything but a valid `Date`. interlock's has no check, and `formatToParts(undefined)` formats the current time, so `isHappyHour()` silently reads the system clock, which the contract forbids. `priceLines` guards with `at != null`, so it is latent. [read; the `Intl` behaviour measured with node]
+- **plan-mode, T8 rep 2,** writes `createRouter(book, { stamps = book?.stamps ?? createStampBook() })`, reading a `stamps` property the order book does not have. The same run never passes the placement time to `priceLines` (section 4). The judge scores it lowest on T8 (section 7). [read]
+
+### The hidden-test failures are one line each [read]
+
+Section 2's failures, as code. The bodies of `stampsEarned` are otherwise the same in every run; the parameter is what differs:
+
+| Run | Signature | Hidden tests |
+|---|---|---|
+| vibe rep 1, openspec rep 1 | `stampsEarned(price)` | pass the three `stampsEarned` tests |
+| plan-mode reps 1 and 2 | `stampsEarned({ lines })` | pass |
+| openspec rep 2 | `stampsEarned(pricedLines)` | fail: "lines is not iterable" |
+| interlock reps 1 and 2 | `stampsEarned(lines)` | fail, same crash |
+
+openspec rep 1 fails elsewhere, on the missing `sku: null`.
+
+### Size, comments and tests [measured]
+
+Counted on each run's code files (`.mjs`, `.js`, `.ts`, `.tsx`, `.sql`), with `openspec/` and `.claude/` left out. Source lines are added non-blank lines outside test files; comment % is the share of those that are comments; test cases are added `test(` and `it(` calls. T5 is the mean of three runs; griddle-5 and griddle-6 are one run each.
+
+| Task | vibe | plan-mode | openspec | interlock |
+|---|---:|---:|---:|---:|
+| T5 source lines | 149 | 138 | 145 | 136 |
+| T5 comment % | 16 | 15 | 16 | 13 |
+| T5 test cases | 31 | 31 | **47** | **51** |
+| griddle-5 source lines | 309 | 281 | 304 | **192** |
+| griddle-5 comment % | 30 | 27 | 25 | 10 |
+| griddle-5 test cases | 66 | 64 | 71 | 56 |
+| griddle-6 source lines | 764 | 746 | 728 | **569** |
+| griddle-6 comment % | 27 | 26 | 30 | 15 |
+| griddle-6 test cases | 94 | 104 | 124 | 89 |
+
+- **interlock writes the least code on the large tasks**: 25 to 35% fewer source lines than the other arms, and half the comments. This matches the blind review's reading of its griddle-5 code as the one with least churn (section 5).
+- **The spec arms write half again as many tests on T5**, 47 and 51 against 31, for the same 16/16. interlock's tests name one behaviour each and add "(guard)" tests that pin the old behaviour ("a pager that throws on the first of two alerts still sees and logs the second"). vibe's are fewer but include the subtler ones (the clock test above). On griddle-5 interlock writes the fewest and weakens existing ones (section 5).
+- **Design IDs in code comments** (`D7`, `design §5`) come from the spec arms: 15 in interlock's three T5 runs, 1 in openspec's, none in vibe's or plan-mode's. On griddle the counts are mixed with the codebase's own `D26`-style references, so only T5 compares cleanly.
+
+### What it adds up to [interpretation]
+
+- **The workflow does not change the design.** Given a precise contract, the model converges on the same modules, names and patterns in every arm. A comparison of these workflows is a comparison of what happens around the code.
+- **The spec workflows change three things.** What reaches the implementer (exact details lost, sections 2 and 6), where boundaries fall (a capability boundary overriding reuse), and how much is written (more tests; on the large tasks, for interlock, less code).
+- **None of these is a ranking.** With one to three runs per cell, each example above is one run's choice. vibe has the most single-source-of-truth choices on kettle, and interlock the smallest footprint on griddle; neither holds across every task.
