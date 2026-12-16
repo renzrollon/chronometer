@@ -70,7 +70,9 @@ The harness SHALL read declarations from its own `targets/` directory. When the 
 - **THEN** three targets are declared, and a task under that root may name `fixture`
 
 ### Requirement: Kettle results are unchanged
-The kettle declaration SHALL reproduce the behaviour kettle had before targets were declared. Its snapshots SHALL keep their paths and content hashes, a recorded oracle pass SHALL still be reused, and regrading a stored kettle run SHALL give the same status and the same recorded numbers for every criterion.
+The kettle declaration SHALL reproduce the behaviour kettle had before targets were declared. Its snapshots SHALL keep their paths and content hashes, a recorded oracle pass SHALL still be reused, and regrading a stored kettle run SHALL give the same status and the same recorded numbers for every criterion. There are two exceptions:
+- a rule that `outcome-grading` itself restates for every target: the two cases that are not a lost line under integrity, and the cases in which a conventions check is `n/a` or `unobserved`;
+- the allowed paths of T5 and T8, which gain `src/server.mjs` (see `task-catalog`), so the scope of a run that edited that file changes.
 
 #### Scenario: Snapshot hashes are the same
 - **WHEN** the baseline and wiring snapshots are built from the same kettle checkout before and after this change
@@ -81,8 +83,16 @@ The kettle declaration SHALL reproduce the behaviour kettle had before targets w
 - **THEN** the next oracle check reuses that pass without rerunning the suite
 
 #### Scenario: A stored run regrades the same
-- **WHEN** a kettle run graded before this change is graded again
+- **WHEN** a kettle run that neither exception touches, graded before this change, is graded again
 - **THEN** every criterion has the same status and the same counts as before
+
+#### Scenario: A restated grading rule may change a regrade
+- **WHEN** a stored kettle run whose only integrity violation was an import line that gained names, by an arm that was not asked to commit, is graded again
+- **THEN** its integrity is `pass` and its "arm committed" is `n/a`, and every other criterion has the same status and the same counts as before
+
+#### Scenario: A wider allowed list changes the scope of a regrade
+- **WHEN** a stored T5 run whose only out-of-scope file was `src/server.mjs` is graded again
+- **THEN** its scope is `pass` with 0 out-of-scope files, and its total added and removed lines are the same as before
 
 ### Requirement: Snapshot by starting commit
 For a task that names a starting commit, the harness SHALL build its snapshot from `git archive` of that commit in the target checkout. It SHALL remove every path matching the target's or the task's strip globs and every directory left empty, and SHALL verify each kept file against the commit. The snapshot SHALL be a plain file tree with no `.git`, stored under `.cache/<name>/snapshots/` with an id derived from the commit and from every strip glob that applies, the target's and the task's.
@@ -216,13 +226,6 @@ The driver SHALL refuse to start a phase, before any model call, when for any li
 - **WHEN** one baseline test fails at the check commit
 - **THEN** the self-test exits non-zero and `selftest.json` names that test
 
-### Requirement: Griddle is a declared target
-The harness SHALL ship a declaration for `griddle`, the codename of a private repository: checkout from `GRIDDLE_REPO`, defaulting to `~/IdeaProjects/griddle`; project directory `hub`; Node floor 26; install by `npm ci` with lifecycle scripts off; runner `vitest`; runnable tests `hub/src/**/*.test.ts` and `hub/test/**/*.test.ts`; `hub/package-lock.json` and `hub/vitest.config.ts` frozen; no static tools; check commit `6b26065a381bab5cd992b66032c348a8c4177341`. It SHALL ship no griddle task and no phase that uses one.
-
-#### Scenario: The catalog still holds only kettle tasks
-- **WHEN** the catalog validator runs after this change
-- **THEN** it reports ten tasks, all of target `kettle`, and two declared targets
-
 ### Requirement: No target source is tracked
 This repository SHALL NOT track any file whose content comes from a target's source or tests. Snapshots, hidden tests, oracle files, dependency entries and self-test results SHALL exist only under `.cache/`.
 
@@ -234,13 +237,51 @@ This repository SHALL NOT track any file whose content comes from a target's sou
 - **WHEN** that test runs on a machine without the griddle checkout
 - **THEN** the griddle half is reported as skipped with the path it looked for, and the kettle half still runs
 
-### Requirement: Kettle-only parts refuse other targets
-The judge SHALL judge kettle runs only until it is made target-aware. Given a run of a task on another target, it SHALL leave that run unjudged, name the target in the reason, and SHALL NOT apply kettle's conventions to it.
+### Requirement: Griddle declaration
+The harness SHALL ship a declaration for `griddle`, the codename of a private repository, with the facts the first scenario lists. Griddle's tasks are defined by `task-catalog`, and the phases that use them by `eval-report`.
 
-#### Scenario: A run on another target is left unjudged
-- **WHEN** `bin/judge.mjs` is given a phase that holds a kettle run and a run of a task on another target
-- **THEN** the kettle run is judged as before, and the other run is listed as not judged with a reason naming its target
+#### Scenario: The declaration's facts
+- **WHEN** the catalog validator reads `targets/griddle/target.json`
+- **THEN** it validates and gives:
+  - the checkout from `GRIDDLE_REPO`, defaulting to `~/IdeaProjects/griddle`;
+  - the project directory `hub` and the Node floor 26;
+  - install by `npm ci` with lifecycle scripts off;
+  - the runner `vitest`, with runnable tests `hub/src/**/*.test.ts` and `hub/test/**/*.test.ts`;
+  - `hub/package-lock.json` and `hub/vitest.config.ts` frozen;
+  - `hub/test/**` and `hub/src/**/*.test.ts` required in every task's allowed paths;
+  - no static tools;
+  - the check commit `6b26065a381bab5cd992b66032c348a8c4177341`
 
-#### Scenario: A dry run counts what the judge would send
-- **WHEN** `bin/judge.mjs --dry-run` is given that phase
-- **THEN** its pair and call totals cover the kettle run alone, and it names the other run as not judged
+#### Scenario: The catalog holds griddle tasks beside kettle's
+- **WHEN** the catalog validator runs after this change
+- **THEN** it reports sixteen tasks, ten of target `kettle` and six of target `griddle`, and two declared targets
+
+#### Scenario: The check commit keeps its snapshot and its dependency entry
+- **WHEN** `targets/griddle/target.json` is compared with the one shipped before this change
+- **THEN** only its required allowed paths differ, so the check-commit snapshot and its dependency entry keep their ids
+
+### Requirement: A target's session note
+A target MAY have a session note, `targets/<name>/CLAUDE.append.md`, read from the directory its declaration came from. The note SHALL be the same for every arm, and SHALL NOT name an arm or favour one. Kettle SHALL have none.
+
+#### Scenario: Every arm gets the same note
+- **WHEN** the four arms of the comparison are scaffolded for one griddle task
+- **THEN** the text between the repository's own instructions and the arm's block is byte-identical in all four
+
+#### Scenario: A target without a note changes nothing
+- **WHEN** an arm is scaffolded for a kettle task
+- **THEN** the committed `CLAUDE.md` is byte-identical to the one the same recipe gave before this change
+
+#### Scenario: The snapshot still equals its commit
+- **WHEN** a griddle snapshot is built
+- **THEN** its instruction file is byte-identical to the starting commit's, and the note is in no snapshot
+
+### Requirement: Griddle's session note
+Griddle SHALL have a session note. It SHALL say that the section of griddle's instruction file that prescribes a workflow does not apply in the session, and that every other rule of the file does.
+
+#### Scenario: An arm with no spec step may implement on griddle
+- **WHEN** `vibe` or `plan-mode` is scaffolded for a griddle task
+- **THEN** the work tree's `CLAUDE.md` says that a plain request may be implemented directly, with no spec first, after the section that tells the reader to work spec-first
+
+#### Scenario: A workflow command is still followed
+- **WHEN** `openspec` or `interlock` is scaffolded for a griddle task
+- **THEN** the same note says that a prompt which starts a workflow command is followed to that command's end

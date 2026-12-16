@@ -1,5 +1,170 @@
 # chronometer
 
+chronometer runs different Claude Code workflows on the same coding task, with nobody at the keyboard, and grades what each one produces. The main grade is a hidden test suite that the workflow never sees.
+
+## Results
+
+<!-- Figures come from docs/three-way-results.md sections 1 and 4 to 8. The small-task cost and time averages come from section 1 of its earlier revision (git show 7ea5898:docs/three-way-results.md); no T5 or T8 run was added since. Multiples are against vibe. -->
+
+> **Phase complete, 2026-12-16: 27 runs, 4 tasks.** Evidence: [`docs/three-way-results.md`](docs/three-way-results.md).
+
+**The plain prompt (vibe) was the only workflow to pass every hidden test on every task, and it was the cheapest. All four workflows wrote nearly the same design. With four tasks, no difference here is statistically significant.**
+
+### Correctness
+
+| Workflow | Runs passing all hidden tests | T5 (16 tests) | T8 (50 tests) | griddle-5 (485 tests) | griddle-6 (442 tests) | Integrity, griddle-5 / griddle-6 |
+|---|---:|---:|---:|---:|---:|---|
+| vibe (control) | **6 of 6** | 3 of 3 runs | **1 of 1 runs** | 485 | **442** | pass / fail |
+| plan-mode | 6 of 7 | 3 of 3 runs | **2 of 2 runs** | 485 | 436 | **pass / pass** |
+| openspec | 4 of 7 | 3 of 3 runs | 0 of 2 runs (47 each) | 485 | 436 | fail / pass |
+| interlock | 4 of 6 scored | 3 of 3 runs | 0 of 2 runs (47 each) | 485 | stalled (440, not scored) | fail / pass |
+
+Integrity fails when a run edits existing tests or the test setup. vibe (griddle-6) and interlock (griddle-5) both raised the frozen test timeouts. openspec's edits were harmless restructuring.
+
+### Cost and time
+
+| Workflow | Small tasks, average cost | Small tasks, average time | griddle-5 cost | griddle-5 time | griddle-6 cost | griddle-6 time |
+|---|---:|---:|---:|---:|---:|---:|
+| vibe (control) | **$0.85** | **3.0 min** | **$8.93** | 21.6 min | **$8.01** | **24.6 min** |
+| plan-mode | $0.97 (1.1×) | 3.5 min (1.2×) | $9.05 (1.0×) | **21.2 min** (1.0×) | $9.13 (1.1×) | 28.9 min (1.2×) |
+| openspec | $2.35 (2.8×) | 6.9 min (2.3×) | $19.29 (2.2×) | 54.4 min (2.5×) | $16.30 (2.0×) | 41.8 min (1.7×) |
+| interlock | $4.42 (5.2×) | 12.8 min (4.3×) | $10.89 (1.2×) | 41.6 min (1.9×) | $12.76 (1.6×), stalled | 47.4 min (1.9×), stalled |
+
+Small tasks are T5 and T8. vibe has one T8 run where the others have two, so the averages do not cover quite the same mix.
+
+## Code quality review
+
+**Same design, different edges.** Given a precise contract, all four workflows chose the same modules and patterns, and often the same names. The differences are in reuse, scope and tests.
+
+### Blind review scores
+
+Reviewers had the brief and the contract, but not the workflow names. griddle-6 had no blind review.
+
+| Workflow | Small tasks, average (/25) | Small tasks, range | griddle-5 code (/20) | griddle-5 tests (/15) | griddle-5 total (/35) |
+|---|---:|---:|---:|---:|---:|
+| vibe (control) | 20.8 | 18 to 24 | 16 | **15** | **31** |
+| plan-mode | **21.4** | 19 to 23 | 13 | 12 | 25 |
+| openspec | 19.8 | 18 to 22 | 12 | 14 | 26 |
+| interlock | 18.4 | 17 to 19 | **18** | 10 | 28 |
+
+### What the reviewers found on griddle-5
+
+| Area | vibe | plan-mode | openspec | interlock |
+|---|---|---|---|---|
+| Role types | derived from one table | **retyped by hand in six services** | derived | derived |
+| Hard-coded roles left | payments, grant, revoke | same | same | none |
+| Title length check | matches the database | **disagrees with the database on emoji** | matches | matches |
+| Changes beyond the brief | comments in route files | comments in route files, seed timestamps | **seed rewritten**, core `route.ts` edited | almost none |
+| New tests | full; compares migrated rows field by field | good; migrated rows not compared | full; two brittle tests | **no migration, wording or grant-payload test** |
+| Existing tests | extended | several renamed, with no new check | kept, new cases added beside them | **rewritten; admin cases lost** |
+
+Bold marks the main defects. None of the four departs from the contract.
+
+### What the reviewers found on the small tasks
+
+| Finding | Where |
+|---|---|
+| The receipt's layout helpers are copied instead of shared | T5: 4 of 12 runs (openspec 2, interlock 1, vibe 1) |
+| An exact contract detail is lost (`sku: null`, or an argument's shape) | T8: every openspec and interlock run |
+| The order time never reaches pricing, so happy hour cannot apply at the till. Possibly out of scope: the contract says the order book is "wired separately". | T8: one run each of plan-mode, openspec and interlock |
+
+### Code size
+
+| Workflow | Source lines, griddle-5 / griddle-6 | Comment share, griddle-5 / griddle-6 | Test cases, T5 / griddle-5 / griddle-6 |
+|---|---:|---:|---:|
+| vibe (control) | 309 / 764 | 30% / 27% | 31 / 66 / 94 |
+| plan-mode | 281 / 746 | 27% / 26% | 31 / 64 / 104 |
+| openspec | 304 / 728 | 25% / 30% | 47 / 71 / 124 |
+| interlock | 192 / 569 | 10% / 15% | 51 / 56 / 89 |
+
+### Model judge (/10)
+
+`claude-fable-5-2` scored each workflow's latest run per task, without seeing the brief or the contract. ✓ means "merge", △ "merge after changes", and † a run that fails hidden tests.
+
+| Workflow | T5 | T8 | griddle-5 | griddle-6 |
+|---|---:|---:|---:|---:|
+| vibe (control) | **8.7** ✓ | 7.9 ✓ | 8.0 ✓ | 5.8 △ |
+| plan-mode | 7.7 ✓ | 5.5 △ | 6.3 △ | 7.8 ✓ † |
+| openspec | 6.3 △ | **8.0** ✓ † | **8.1** ✓ | **8.0** ✓ † |
+| interlock | 7.6 △ | 7.2 △ † | 5.8 △ | not judged (stalled) |
+
+The judge would merge three of the four failing runs it saw. It also reverses the blind code review on griddle-5, where interlock came first and openspec last. Neither has been calibrated against human reviewers.
+
+## What stands out
+
+- **The spec workflows lose exact details.** The contract is rewritten as a spec, then as tasks, and the code follows the rewrite. This caused every openspec and interlock failure on T8, and at least one for each on griddle-6.
+- **interlock wrote the leanest griddle code and, on griddle-5, the weakest tests.** It has 22 to 38% fewer source lines than the others on the two griddle tasks.
+- **interlock's stall came from machine load.** Its final test run timed out under parallel load. The grader's own run of the same code passes the existing suite.
+- **The review scores do not rank the workflows.** Runs of the same workflow differ as much as the workflows do.
+
+## What was run
+
+```mermaid
+flowchart LR
+  T["Same task<br/>clean snapshot"] --> V["vibe"]
+  T --> P["plan-mode"]
+  T --> O["openspec"]
+  T --> I["interlock"]
+  V --> G["Same graders<br/>hidden tests, existing tests,<br/>integrity, scope"]
+  P --> G
+  O --> G
+  I --> G
+  G --> R["Quality review of the diff<br/>blind review, model judge"]
+```
+
+| Workflow | Steps |
+|---|---|
+| vibe | the task as a plain prompt |
+| plan-mode | plan, then implement the plan |
+| openspec 2.3.0 | explore, propose, apply |
+| interlock 1.26.0 | spec, resolve open questions, ship |
+
+| Task | Codebase | Request | Brief | Runs per workflow |
+|---|---|---|---:|---|
+| T5 | kettle, a coffee-shop till (Node.js) | low-stock warnings and a delivery sheet | 335 words | 3 |
+| T8 | kettle | stamp cards and a weekday happy hour | 508 words | 2 (vibe 1) |
+| griddle-5 | griddle, a private web app (TypeScript, Postgres) | move officer permissions to a new duty table | 1,305 words | 1 |
+| griddle-6 | griddle | run the app as a hosted test site | 2,370 words | 1 |
+
+## What was held constant
+
+| Variable | Control |
+|---|---|
+| Model | `claude-opus-5-5` at high effort, for every step the harness starts |
+| Claude Code | 2.1.337, checked on every run |
+| Prompt | the same brief, plus a contract naming what the hidden tests import |
+| Starting state | a clean snapshot, an empty Claude config, no memory and no MCP servers |
+| Human input | none: every workflow is told to take its own recommended answer and continue |
+| Workflow setup | fixed before the runs; the driver refuses an edited recipe within a phase |
+| Limits per step | the same for every workflow on a task, and raised before griddle-5 |
+
+**Validity checks**
+
+- **The tasks are solvable.** The reference solution has to pass the hidden tests before any run starts.
+- **The answer stays hidden.** Every run is audited, and one that reached the answer is not scored.
+- **The review is blind.** Reviewers saw diffs under random labels, without workflow names.
+- **The judge is consistent.** It scored every diff in two presentation orders, which differ by 0.39 points on average.
+
+**Known weaknesses**
+
+- **The author of this evaluation also wrote interlock.**
+- **The sample is small.** Four tasks with one to three runs each cannot give a p-value below 0.125.
+- **The plan shrank, for time.** It went from nine tasks with three runs each to four tasks with one, mostly after the first T5 and T8 results were in.
+- **griddle's own test suite times out under load.** That led to two integrity failures and interlock's stall.
+- **interlock was handicapped on T5 and T8.** The harness gave it no test profile, so it skipped its own verification step.
+- **interlock's effort is not fully controlled.** Its ship step starts Claude itself and keeps its own effort setting.
+- **The blind reviewers were Claude agents, not people.** On griddle-5 they saw diffs without the base code. On T5 they marked down some openspec and interlock comments that cite design documents they were not shown.
+
+## Environment and cleanup
+
+- **Isolated:** runs execute without permission prompts, so they use a throwaway user account that holds nothing else. The token is entered per session and never saved.
+- **After each run:** the work directory, the workflow's clone and the Claude config are deleted. The diff, transcripts and grades are kept.
+- **After a phase:** copy the results out, run `node bin/clean.mjs --state --yes`, then delete the account. [Section 6 of the operator guide](docs/operator-guide.md#6-clean-up-and-uninstall) has the steps.
+
+## Operator reference
+
+Everything below is for the person who runs a phase.
+
 A workflow eval harness. It runs eight Claude Code workflows (the arms) on the same kettle tasks, one headless run at a time, and grades what each run produced. It measures the process (time, tokens, list-price cost, friction) and the outcome (hidden tests, the existing suite, integrity, scope, conventions, static deltas and judged quality).
 
 This README is the reference for the operator who runs a phase. To set up a runner and run one, follow [`docs/operator-guide.md`](docs/operator-guide.md) from an empty account to a deleted one. The design lives in `openspec/changes/archive/2026-12-10-build-workflow-eval-harness/` (`design.md`); the current specs are in `openspec/specs/`.

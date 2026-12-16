@@ -23,14 +23,24 @@ A run SHALL count as scored only when its status is `ok`, as defined by the run 
 For each task and arm, the report SHALL show:
 - pass@1 (the mean of scored runs' all-or-nothing hidden results) with its 95% bootstrap interval;
 - median list-price cost, wall-clock and each token class, each with a 95% bootstrap interval;
-- median gate hits, repeats and out-of-scope lines;
+- median gate hits, repeats and out-of-scope lines, the last also split into spec edits, version bumps and other edits;
 - the pass rates of integrity, pass-to-pass, each conventions check and workflow-complete;
 - median artifact bytes;
 - the counts of runs that were scored, `capped`, `stalled`, `harness_failure` and `contaminated`.
 
+The split SHALL be read from the run's row, where the driver copies it from the scope criterion. A row that does not record the split SHALL leave it out of the three medians, never count it as zero.
+
 #### Scenario: A pass that broke integrity is visible
 - **WHEN** a scored run passes every hidden test and fails integrity
 - **THEN** the run counts toward pass@1, and the same row's integrity pass rate shows the failure
+
+#### Scenario: Out-of-scope lines are split by kind
+- **WHEN** an arm's three scored runs on a task record 30, 0 and 12 out-of-scope lines of spec edits and none of the other two kinds
+- **THEN** the row shows a median of 12 for spec edits and 0 for version bumps and for other edits
+
+#### Scenario: A row without the split is not a zero
+- **WHEN** the phase's rows were written before the split was recorded
+- **THEN** the three split columns show no value, and the total column is what it was
 
 ### Requirement: Per-arm table
 For each arm, the report SHALL show:
@@ -55,7 +65,7 @@ For each arm other than `vibe`, the report SHALL compare paired runs against `vi
 1. average each task's paired differences;
 2. apply a two-sided sign-flip test to the per-task means, flipping each task's sign as one unit.
 
-The report SHALL show, for each comparison, the mean difference, the raw p-value, and the Holm-adjusted p-value across every arm and metric tested in the report. A pair whose cost is `unobserved` on either side SHALL be dropped from the cost test. Every dropped pair SHALL be counted. A comparison with fewer than three tasks holding a valid pair SHALL print `not tested` with that reason. Every test SHALL print its minimum attainable p-value, 2/2^n for n tasks. A comparison whose minimum attainable p-value is at least 0.05 SHALL be labelled `underpowered`, with its effect size and interval shown as the result.
+The report SHALL show, for each comparison, the mean difference, the raw p-value, and the Holm-adjusted p-value across every pair of arms and metric tested in the report, the pairs without `vibe` included. A pair whose cost is `unobserved` on either side SHALL be dropped from the cost test. Every dropped pair SHALL be counted. A comparison with fewer than three tasks holding a valid pair SHALL print `not tested` with that reason. Every test SHALL print its minimum attainable p-value, 2/2^n for n tasks. A comparison whose minimum attainable p-value is at least 0.05 SHALL be labelled `underpowered`, with its effect size and interval shown as the result.
 
 #### Scenario: Exact test for small samples
 - **WHEN** an arm has valid pairs in 12 tasks
@@ -74,8 +84,8 @@ The report SHALL show, for each comparison, the mean difference, the raw p-value
 - **THEN** the comparison prints a minimum attainable p-value of 0.125 and the label `underpowered`
 
 #### Scenario: Multiplicity is corrected
-- **WHEN** six arms are each tested on two metrics
-- **THEN** each comparison shows its raw p-value and its Holm-adjusted p-value over those twelve tests
+- **WHEN** a phase holds `vibe` and three other arms, each pair tested on two metrics
+- **THEN** each comparison shows its raw p-value and its Holm-adjusted p-value over the twelve tests of the six pairs
 
 ### Requirement: Reproducible resampling
 Bootstrap intervals SHALL use 10,000 resamples from a seeded pseudo-random generator, with the seed printed in the report. Given the same ledger and seed, the report SHALL produce byte-identical output.
@@ -111,13 +121,14 @@ A phase marked `partial` SHALL be reported with that label. Phase `phase-0`, and
 - **THEN** it is reported as before, with its headline table
 
 ### Requirement: Known confounds in the header
-Every report header SHALL state two known confounds:
+Every report header SHALL state three known confounds:
 - the kettle snapshot keeps the living `openspec/specs/`, which favours arms built on OpenSpec;
-- the `interlock` arm measures Interlock's secondary `claude -p` host (`interlock-run --host claude`), not `/interlock:ship`.
+- the `interlock` arm measures Interlock's secondary `claude -p` host (`interlock-run --host claude`), not `/interlock:ship`;
+- the griddle snapshots keep the repository's living `openspec/specs/` and its own instruction file, which was written for spec-first work and names commands of the `interlock` and `openspec` arms. A session note tells every arm that its workflow section does not apply.
 
 #### Scenario: Confounds are printed
 - **WHEN** any report is rendered
-- **THEN** its header contains both statements
+- **THEN** its header contains all three statements
 
 ### Requirement: The report says what workflow-complete covers
 Under the table that shows the workflow-complete rate per arm, the report SHALL say that the criterion depends on the arm's recipe: an arm that names a task list is judged on every task being checked, and any other arm on its evidence files existing. The text SHALL be the same for every phase that has the table, so that the same ledger and seed still give a byte-identical report. A smoke report has no such table and SHALL NOT hold the text.
@@ -125,3 +136,129 @@ Under the table that shows the workflow-complete rate per arm, the report SHALL 
 #### Scenario: A reader sees that the column is not one measure
 - **WHEN** the report renders a phase that is not a smoke phase and lists `openspec` and `plan-mode`
 - **THEN** the line under the per-arm table states both rules
+
+### Requirement: Every pair of arms is compared
+For every pair of arms in a phase that is not a smoke phase, the report SHALL run the paired test used against `vibe` on both metrics and show the same figures. All pairs and both metrics form one Holm family, and the table against `vibe` shows its rows that hold `vibe`. The report SHALL count, per pair, the run pairs dropped from the cost test for a missing cost, and with judge data show each pair's judged record per dimension.
+
+#### Scenario: Four arms give twelve tests
+- **WHEN** a phase holds `vibe`, `plan-mode`, `openspec` and `interlock`, with valid pairs in nine tasks
+- **THEN** the table holds six pairs on two metrics, every adjusted p-value is over those twelve tests, and the smallest adjusted p-value a pair can reach is 0.047
+
+#### Scenario: A pair without vibe is compared
+- **WHEN** that phase is rendered
+- **THEN** the table holds a row for `interlock` against `openspec` with its mean difference, interval, raw p-value, adjusted p-value and minimum attainable p-value
+
+#### Scenario: The table against vibe shows the same numbers
+- **WHEN** the row for `plan-mode` in the table against `vibe` is compared with the pair `plan-mode` and `vibe` in the table of every pair
+- **THEN** the mean difference and both p-values are the same
+
+#### Scenario: Dropped cost pairs are counted per pair of arms
+- **WHEN** two scored `interlock` runs have an `unobserved` cost
+- **THEN** each pair that holds `interlock` drops two run pairs from its cost test and says so, its hidden test still uses them, and a pair without `interlock` shows none dropped
+
+#### Scenario: A phase of two arms keeps its numbers
+- **WHEN** a phase holds only `vibe` and `plan-mode`
+- **THEN** the family is two tests, and the table against `vibe` shows what it showed before this change
+
+#### Scenario: The judged record covers pairs without vibe
+- **WHEN** judge data holds pairwise results for `openspec` and `interlock` runs of the same task and repetition
+- **THEN** the report shows wins, ties and losses for that pair of arms in each dimension, and a win is one for `interlock`, which the pair names first
+
+#### Scenario: A smoke phase has no table of pairs
+- **WHEN** the report renders `three-way-smoke`
+- **THEN** it holds no table of pairs and no sign-flip test
+
+### Requirement: A pair of arms has one order
+A pair of arms SHALL be written in one order everywhere in the report: `vibe` is always second, and any other two arms stand in the report's own arm order. A difference is the first arm's value minus the second's, and wins and losses are the first arm's.
+
+#### Scenario: A pair is written in one order
+- **WHEN** the six pairs of a phase that holds `vibe`, `plan-mode`, `openspec` and `interlock` are shown
+- **THEN** they read `interlock` against `vibe`, `plan-mode` and `openspec`; `plan-mode` against `vibe` and `openspec`; and `openspec` against `vibe`
+- **AND** a positive cost difference in the row for `interlock` against `openspec` means that `interlock` cost more
+
+### Requirement: Per-stage table
+For each arm and stage, the report SHALL show the number of scored runs counted and the median and the maximum of the stage's cost, wall-clock time and turns. A stage is a step of the arm, named by the stage name on the step's record in the row, or `step <n>` when the record holds none. Under the table the report SHALL say how a stage's cost is worked out, in the same words for every phase.
+
+#### Scenario: Medians and maxima per arm and stage
+- **WHEN** an arm has three scored runs and one `capped` run
+- **THEN** each of its stage rows counts three runs and shows the median and the maximum over those three
+
+#### Scenario: A row without stage names
+- **WHEN** a phase's rows were written before stages were named
+- **THEN** its stages are shown as `step 1`, `step 2` and so on
+
+#### Scenario: The same ledger still gives the same report
+- **WHEN** the report runs twice on the same ledger and seed
+- **THEN** the two outputs are byte-identical, the table of pairs, the per-stage table and its note included
+
+### Requirement: A smoke report lists stages per run
+In place of medians, a smoke report SHALL show the cost, time and turns of each stage of each run. It SHALL do so for every run that has a step record, whatever its status, with the status shown, because a run that hit a cap is the one that says the cap is too small.
+
+#### Scenario: A smoke report lists stages per run
+- **WHEN** the report renders `three-way-smoke`
+- **THEN** it shows one row per run and stage with that stage's cost, time and turns, so that a cap can be sized from it
+
+#### Scenario: A smoke report keeps a capped run
+- **WHEN** one `interlock` run of `three-way-smoke` was `capped` in its `ship` step
+- **THEN** the report shows that run's stages up to and including `ship`, marked `capped`
+
+### Requirement: Stage cost
+A stage's cost SHALL be the step's envelope cost for a `claude` step that starts a session. For one that resumes, it SHALL be that cost less the envelope cost of the step whose session it resumes, which is the last `claude` step before it, because a resumed result totals the conversation. For a shell step, it SHALL be the cost of the transcripts written during the step. A cost that cannot be worked out SHALL be `unobserved` with the reason, never zero.
+
+#### Scenario: A resumed step's cost is the difference
+- **WHEN** a `plan-mode` row's `plan` step records an envelope cost of 0.30 and its resumed `implement` step records 0.75
+- **THEN** the stages cost 0.30 and 0.45
+
+#### Scenario: A new session is not a difference
+- **WHEN** an `openspec` row's steps record 0.40, a resumed 1.00, and 2.10 in a new session
+- **THEN** `explore`, `propose` and `apply` cost 0.40, 0.60 and 2.10
+
+#### Scenario: A shell stage takes its cost from the transcripts
+- **WHEN** an `interlock` row's shell step records a transcript cost of 6.20
+- **THEN** `ship` costs 6.20
+
+#### Scenario: A missing envelope cost is not zero
+- **WHEN** a row's first step records no envelope cost and its second step resumes it
+- **THEN** both stages show `unobserved` cost, each with its reason
+
+#### Scenario: A shell step between does not change what is subtracted
+- **WHEN** an arm's steps are a `claude` step that records 0.50, a shell step that records 3.00, and a `claude` step that resumes the first and records 0.80
+- **THEN** the stages cost 0.50, 3.00 and 0.30
+
+#### Scenario: A resumed envelope below the one it resumes is unobserved
+- **WHEN** a resumed step records an envelope cost lower than that of the step whose session it resumes
+- **THEN** that stage's cost is `unobserved`, and the reason gives both figures
+
+### Requirement: Stage time and turns
+A stage's time SHALL be the step's wall-clock time. The driver SHALL record it on every step's record by its own clock, from the step's first spawn to its last exit. A stage's turns SHALL be the step's recorded turns, and `n/a` for a shell step. A figure the row does not hold SHALL be `unobserved` with the reason, never zero.
+
+#### Scenario: A shell stage has a time and no turns
+- **WHEN** an `interlock` row's shell step records a wall-clock time of 31 minutes
+- **THEN** `ship` takes 31 minutes and shows `n/a` turns
+
+#### Scenario: The driver records every step's wall clock
+- **WHEN** a run of any arm ends
+- **THEN** each step record of its row, a shell step's included, holds the time from the step's first spawn to its last exit
+
+#### Scenario: A row written before the wall clock was recorded
+- **WHEN** a row's step records hold no wall-clock time
+- **THEN** those stages show `unobserved` time with that reason, and their costs are still worked out
+
+### Requirement: Three-way phases are shipped
+The harness SHALL ship two phase files for the arms `vibe`, `plan-mode`, `openspec` and `interlock`, on the model and CLI pin of the other shipped phases. `three-way-smoke` SHALL list T1 and `griddle-1`, one repetition, with every cap set and `smoke: true`. `three-way` SHALL list T5, T8, T9 and the six griddle tasks, three repetitions, with every cap null, so that the driver refuses it until the operator sizes the caps from the smoke runs.
+
+#### Scenario: The smoke phase is eight runs
+- **WHEN** `phases/three-way-smoke.json` is read
+- **THEN** it validates with every cap positive, its matrix holds eight runs, and a report of it is labelled `smoke`
+
+#### Scenario: The comparison phase is 108 runs
+- **WHEN** `phases/three-way.json` is read
+- **THEN** its matrix of four arms, nine tasks and three repetitions holds 108 runs
+
+#### Scenario: The comparison phase is refused until its caps are set
+- **WHEN** `node bin/run.mjs three-way` runs while the four caps are null
+- **THEN** the driver refuses the phase before any model call, names each null cap, and writes no ledger row
+
+#### Scenario: The smoke caps do not undercut the probes
+- **WHEN** the per-step caps of `three-way-smoke` are compared with those of `openspec-smoke`
+- **THEN** they are equal, so a readiness verdict recorded under one phase is not refused by the other on account of its limits
