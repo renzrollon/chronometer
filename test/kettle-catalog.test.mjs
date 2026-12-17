@@ -1324,11 +1324,12 @@ const allowedGlobs = id =>
 
 test('every task dir holds its four files, the shared test line, and a hash per hidden and oracle path', async () => {
   const { validateTaskDir } = await load('../lib/catalog.mjs')
-  // Kettle's ten, plus whatever griddle-<n> directories exist (three-way-comparison section 5); the loop below is kettle's.
-  assert.deepEqual(
-    readdirSync(join(ROOT, 'tasks'), { withFileTypes: true }).filter(e => e.isDirectory() && !/^griddle-\d+$/.test(e.name)).map(e => e.name).sort(),
-    [...TASK_IDS].sort()
-  )
+  // The detailed tasks are kettle's ten and griddle-1 to griddle-6; any other folder of tasks/ is an open task
+  // (task-catalog: The four open tasks). The loop below is kettle's ten.
+  const folders = readdirSync(join(ROOT, 'tasks'), { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name)
+  const isDetailed = name => TASK_IDS.includes(name) || /^griddle-[1-6]$/.test(name)
+  assert.deepEqual(folders.filter(name => isDetailed(name) && !name.startsWith('griddle-')).sort(), [...TASK_IDS].sort())
+  for (const name of folders.filter(name => !isDetailed(name))) assert.equal(readManifest(name).style, 'open', `${name} is neither a detailed task nor an open one`)
   for (const id of TASK_IDS) {
     for (const file of ['brief.md', 'contract.md', 'allowed.txt', 'task.json']) {
       assert.ok(existsSync(join(taskDir(id), file)), `${id}/${file}`)

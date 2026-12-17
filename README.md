@@ -125,6 +125,12 @@ flowchart LR
 | T8 | kettle | stamp cards and a weekday happy hour | 508 words | 2 (vibe 1) |
 | griddle-5 | griddle, a private web app (TypeScript, Postgres) | move officer permissions to a new duty table | 1,305 words | 1 |
 | griddle-6 | griddle | run the app as a hosted test site | 2,370 words | 1 |
+| T11 | kettle | low-stock warnings and a delivery sheet, asked as an owner would | open, up to 250 words | not run yet |
+| T12 | kettle | stamp cards and a weekday happy hour, asked as an owner would | open, up to 250 words | not run yet |
+| T13 | kettle | find and fix what is wrong in the finished till (the bug hunt) | open, up to 250 words | not run yet |
+| griddle-7 | griddle | a hosted test site behind a passphrase, with a reset that cannot drop real members | open, up to 250 words | not run yet |
+
+T11, T12, T13 and griddle-7 are open tasks: a short request in the owner's words, a note of names only, and hidden tests that count behaviours, not tests. T5, T8 and griddle-6 stay in the catalog, because the published rows carry those ids and a regrade loads the current task, so editing them in place would grade old runs with new tests. No open task has a result yet; [The open tasks](docs/operator-guide.md#the-open-tasks) says how to run them.
 
 ## What was held constant
 
@@ -263,7 +269,7 @@ Setup, the worked example, reading the results and cleanup are in [`docs/operato
 7. `node bin/judge.mjs <phase id>`, then `node bin/report.mjs <phase id>`.
 8. Copy `runs/`, `results/` and `probes/` out, then `node bin/clean.mjs --state --yes`.
 
-The three-way comparison of `vibe`, `plan-mode`, `openspec` and `interlock` (`phases/three-way-smoke.json`, then `phases/three-way.json`) is the closing section of the guide: [The three-way comparison](docs/operator-guide.md#the-three-way-comparison).
+The three-way comparison of `vibe`, `plan-mode`, `openspec` and `interlock` (`phases/three-way-smoke.json`, then `phases/three-way.json`) is a section of the guide: [The three-way comparison](docs/operator-guide.md#the-three-way-comparison). The four open tasks and their two phases, `open-tasks-pilot` and `open-tasks`, are the closing section: [The open tasks](docs/operator-guide.md#the-open-tasks).
 
 The plan-mode pair (`phases/plan-mode-smoke.json`, then `phases/plan-mode-vs-vibe.json`) is the worked example in the guide; its checks are in `docs/workflow-test-plan.md`.
 

@@ -80,9 +80,16 @@ describe('listTaskIds', () => {
     assert.deepEqual(listTaskIds(emptyRoot('none')), [])
   })
 
-  test('the shipped catalog is kettle\'s ten ids, plus whatever griddle-<n> directories exist', () => {
+  test('the shipped catalog is the detailed tasks, kettle\'s ten and griddle-1 to griddle-6, plus open tasks (task-catalog: The four open tasks)', () => {
     const shipped = listTaskIds(CODE_ROOT)
-    assert.deepEqual(shipped.filter(id => !/^griddle-\d+$/.test(id)), TASK_IDS)
+    const detailed = id => TASK_IDS.includes(id) || /^griddle-[1-6]$/.test(id)
+    assert.deepEqual(shipped.filter(detailed).filter(id => !/^griddle-/.test(id)), TASK_IDS)
+    assert.deepEqual(shipped.filter(id => /^griddle-[1-6]$/.test(id)), [1, 2, 3, 4, 5, 6].map(n => `griddle-${n}`))
+    // any other folder of tasks/ is an open task, counted in the catalog's size
+    for (const id of shipped.filter(id => !detailed(id))) {
+      const manifest = JSON.parse(readFileSync(join(CODE_ROOT, 'tasks', id, 'task.json'), 'utf8'))
+      assert.equal(manifest.style, 'open', `${id} is neither a detailed task nor an open one`)
+    }
   })
 })
 

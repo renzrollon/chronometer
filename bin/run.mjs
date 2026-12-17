@@ -79,7 +79,7 @@ import { loadTargets, targetOf, targetVariables } from '../lib/targets.mjs'
 import { reconcileCost, recomputeTranscripts } from '../lib/transcript.mjs'
 import { allocateRunDir, checkoutWorkBranch, createConfigDir, createWorkDir, commitTree, git, initBaseline, treeState, withoutDeps, writeBundle } from '../lib/workdir.mjs'
 import { checkBuiltinSkills, probeGate } from './probe.mjs'
-import { oracleCacheFile, oracleCheck, runOracleSuite } from './tasks.mjs'
+import { alternateIdentity, oracleCacheFile, oracleCheck, runOracleSuite, runSecondAnswer } from './tasks.mjs'
 
 // Moved to lib/ so the chain probe shares them; re-exported so importers of this file change nothing.
 export { normalizePhase, PHASE_KEY_ALIASES, phasePathOf, runProtectedRoots }
@@ -262,7 +262,7 @@ function withMaterializedDir(loaded, scratchBase, fn) {
   }
 }
 
-async function checkOracles({ root, phase, env, log }) {
+export async function checkOracles({ root, phase, env, log }) {
   const tasks = {}
   const problems = []
   // Driver scratch goes under the work root, which precondition 1 checked is outside every
@@ -287,14 +287,38 @@ async function checkOracles({ root, phase, env, log }) {
       continue
     }
     const manifest = listFormManifest(loaded)
+    // An open task may name a second answer; its files come from the cache, as the task's own do.
+    let second = null
+    if (typeof loaded.manifest.alternate === 'string') {
+      try {
+        second = loadTask({ root, task: loaded.manifest.alternate, needSnapshot: false })
+      } catch (error) {
+        const hint = `node bin/tasks.mjs materialize ${loaded.manifest.alternate}`
+        problems.push(`${task}: the second answer ${loaded.manifest.alternate} is not usable: ${error.message}${error.message.includes(hint) ? '' : `; run: ${hint}`}`)
+        continue
+      }
+    }
     const check = await oracleCheck({
       manifest,
       snapshotHash: snapshotHash(loaded.snapshotDir),
       cacheFile: oracleCacheFile(root, loaded.target),
-      run: async () =>
-        withMaterializedDir(loaded, scratchBase, materializedDir =>
+      alternate: second ? alternateIdentity(listFormManifest(second)) : null,
+      run: async () => {
+        const first = withMaterializedDir(loaded, scratchBase, materializedDir =>
           runOracleSuite({ manifest, target: loaded.target, snapshotDir: loaded.snapshotDir, materializedDir, parentEnv: env, scratchBase, repoRoot: root })
         )
+        if (!first.passed || !second) return first
+        return runSecondAnswer({
+          manifest,
+          target: loaded.target,
+          snapshotDir: loaded.snapshotDir,
+          hiddenDir: loaded.hiddenDir,
+          alternate: { task: second.task, dir: second.oracleDir, oracle: second.oraclePaths },
+          parentEnv: env,
+          scratchBase,
+          repoRoot: root
+        })
+      }
     })
     log(check.message)
     if (!check.passed) {
@@ -1153,12 +1177,20 @@ function modelUsageOf({ recompute, runDir, steps }) {
 }
 
 /** The ledger's per-run grade fields, read from the graders' criteria. */
-function gradeFields(criteria) {
+export function gradeFields(criteria) {
   const byId = Object.fromEntries(criteria.map(c => [c.id, c]))
   const hiddenCriterion = byId['hidden-fail-to-pass']
   const hidden =
     hiddenCriterion && typeof hiddenCriterion.total === 'number'
-      ? { passed: hiddenCriterion.passed, total: hiddenCriterion.total, pass: hiddenCriterion.status === 'pass', status: hiddenCriterion.status, reason: hiddenCriterion.detail }
+      ? {
+          passed: hiddenCriterion.passed,
+          total: hiddenCriterion.total,
+          pass: hiddenCriterion.status === 'pass',
+          status: hiddenCriterion.status,
+          reason: hiddenCriterion.detail,
+          // only a task that declares behaviours has them, so every other row is as it was
+          ...(hiddenCriterion.behaviours ? { behaviours: hiddenCriterion.behaviours } : {})
+        }
       : { status: hiddenCriterion?.status ?? 'unobserved', reason: hiddenCriterion?.detail ?? 'the hidden grader recorded nothing' }
   const scope = byId.scope
   const outOfScopeLines = typeof scope?.outOfScopeAdded === 'number' ? scope.outOfScopeAdded + scope.outOfScopeRemoved : null

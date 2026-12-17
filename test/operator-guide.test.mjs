@@ -249,7 +249,8 @@ describe('docs/operator-guide.md: one path, in order', () => {
   test('has the preamble before section 1 and the closing sections after section 6', () => {
     const all = headingsOf(GUIDE_LINES).map(entry => entry.text)
     assert.equal(all[0], '## What you need')
-    assert.deepEqual(all.slice(-2), ['## When a step fails', '## The three-way comparison'])
+    // operator-guide: The open tasks from an existing runner. The open tasks come after the three-way section.
+    assert.deepEqual(all.slice(-3), ['## When a step fails', '## The three-way comparison', '## The open tasks'])
   })
 
   test('README.md links to the guide and carries no npm install -g line', () => {
@@ -611,8 +612,11 @@ describe('docs/operator-guide.md: The three-way comparison', () => {
     return index
   }
 
-  test('is the last section of the guide, so the old closing section is gone', () => {
-    assert.equal(headingsOf(GUIDE_LINES).at(-1).text, HEADING)
+  test('is followed only by the open tasks, so the old closing section is gone', () => {
+    // operator-guide: The open tasks from an existing runner. `The open tasks` is the last section, right after this one.
+    const all = headingsOf(GUIDE_LINES).map(entry => entry.text)
+    assert.equal(all.at(-1), '## The open tasks')
+    assert.equal(all.at(-2), HEADING)
     assert.ok(!GUIDE.includes('## Other target repositories'))
   })
 
@@ -745,5 +749,113 @@ describe('docs/operator-guide.md: The three-way comparison', () => {
 
   test('README.md points to the section', () => {
     assert.ok(read('README.md').includes('docs/operator-guide.md#the-three-way-comparison'))
+  })
+})
+
+describe('docs/operator-guide.md: The open tasks', () => {
+  const HEADING = '## The open tasks'
+  const section = sectionOf(GUIDE_LINES, HEADING)
+  const blocks = fencedBlocks(section.split('\n'))
+  const commands = blocks.flatMap(block => block.text.split('\n')).map(line => line.trim().replace(/^runner\$ |^operator\$ /, '')).filter(Boolean)
+  const OPEN = ['T11', 'T12', 'T13', 'griddle-7']
+  const at = (pattern, from = 0) => {
+    const index = commands.findIndex((line, position) => position >= from && pattern.test(line))
+    assert.notEqual(index, -1, `no command matches ${pattern} after position ${from}`)
+    return index
+  }
+
+  // operator-guide: The open tasks from an existing runner; The steps are in order
+  test('the command blocks run from the update to the report, in the order of the requirement', () => {
+    const order = [
+      /^git merge --ff-only origin\/main$/,
+      /^git -C \S*kettle fetch --tags origin$/,
+      /^git -C \S*griddle fetch \S+\.bundle 'refs\/tags\/\*:refs\/tags\/\*'$/,
+      ...OPEN.flatMap(id => [new RegExp(`^node bin/tasks\\.mjs precheck ${id}$`), new RegExp(`^node bin/tasks\\.mjs oracle ${id}$`), new RegExp(`^node bin/grade\\.mjs oracle ${id}$`)]),
+      /^node bin\/doctor\.mjs open-tasks-pilot$/,
+      /node bin\/run\.mjs open-tasks-pilot$/,
+      /^node bin\/report\.mjs open-tasks-pilot$/,
+      /^node bin\/doctor\.mjs open-tasks$/,
+      /node bin\/run\.mjs open-tasks$/,
+      /node bin\/judge\.mjs open-tasks$/,
+      /^node bin\/report\.mjs open-tasks$/
+    ]
+    let from = 0
+    for (const pattern of order) from = at(pattern, from) + 1
+  })
+
+  test('the first update is a fast-forward that refuses a diverged history', () => {
+    assert.ok(!commands.some(line => /^git (pull|reset)\b/.test(line)), 'the update is a fast-forward only')
+    const text = section.slice(section.indexOf('**1.'), section.indexOf('**2.'))
+    assert.match(text, /fast-forward only/)
+    assert.match(text, /A history that has diverged is refused/)
+  })
+
+  // operator-guide: Griddle's new tag arrives as a bundle
+  test('griddle\'s tag comes with a new bundle, fetched into the existing checkout and never cloned, with no URL', () => {
+    const text = section.slice(section.indexOf('**3.'), section.indexOf('**4.'))
+    assert.match(text, /comes with a new bundle, made on the owner's machine as in section 1/)
+    assert.match(text, /Do not clone it/)
+    assert.ok(!commands.some(line => /\bclone\b/.test(line)))
+    for (const line of commands.filter(text => /griddle/i.test(text))) assert.ok(!/(https?:\/\/|git@|ssh:\/\/)/.test(line), line)
+  })
+
+  test('kettle\'s tags are fetched before the tasks are proved', () => {
+    assert.ok(at(/fetch --tags origin$/) < at(/^node bin\/tasks\.mjs precheck T11$/))
+    assert.match(section, /tags named `eval\/<id>`/)
+  })
+
+  // operator-guide: The costs are marked as estimates
+  test('the costs are about 11 USD and about 120 USD, scaled from three-way and not measured', () => {
+    assert.match(section, /about 11 USD/)
+    assert.match(section, /about 120 USD/)
+    assert.match(section, /scaled from the three-way runs/)
+    assert.match(section, /They are estimates, not measurements/)
+    assert.match(GUIDE, /\| `open-tasks-pilot` \| 4 runs.*about \$11, scaled from the three-way runs, not measured/)
+    assert.match(GUIDE, /\| `open-tasks` \| 20 runs.*about \$120, scaled from the three-way runs, not measured/)
+  })
+
+  // operator-guide: The pilot is read before the comparison
+  test('every unmet behaviour of the pilot is read in the run\'s own code before open-tasks starts', () => {
+    const text = section.slice(section.indexOf('**6.'), section.indexOf('**7.'))
+    assert.match(text, /every behaviour that the pilot left unmet has been read in the run's own code/)
+    assert.match(text, /whether the run or the test is wrong/)
+    assert.ok(at(/^node bin\/report\.mjs open-tasks-pilot$/) < at(/^node bin\/doctor\.mjs open-tasks$/))
+  })
+
+  test('a wrong test is widened and re-pinned with adopt.mjs --again, regraded for free, and the report keeps the old row', () => {
+    const text = section.slice(section.indexOf('**6.'), section.indexOf('**7.'))
+    assert.match(text, /adopt\.mjs --again <id>/)
+    assert.match(text, /new commit in the target and new pins/)
+    assert.match(text, /reruns the precheck, the oracle check and the oracle grade/)
+    assert.match(text, /commit the new pins, push a new kettle tag or carry a new griddle bundle, fetch it on the runner/)
+    assert.match(text, /grade the pilot run again without paying for a new one/)
+    assert.ok(commands.includes('node bin/grade.mjs run <run-dir>'))
+    assert.match(text, /in that run's `grades\.json` and in what `bin\/grade\.mjs` prints/)
+    assert.match(text, /The pilot's report keeps the old row/)
+  })
+
+  test('a task that vibe meets in full cannot show a better arm, and is left out or kept for cost and quality', () => {
+    const text = section.slice(section.indexOf('**6.'), section.indexOf('**7.'))
+    assert.match(text, /meets every behaviour of a task, the task cannot show a better arm on correctness/)
+    assert.match(text, /leave it out of `phases\/open-tasks\.json` before that phase has a row, or keep it for cost and for code quality/)
+  })
+
+  test('no test is changed after open-tasks has rows', () => {
+    const text = section.slice(section.indexOf('**6.'), section.indexOf('**7.'))
+    assert.match(text, /Do not change a test after `open-tasks` has rows/)
+    assert.match(text, /graded by a test that was fitted to their answers/)
+  })
+
+  test('the preamble and the cost table name the open tasks, and README.md lists them', () => {
+    assert.match(GUIDE, /see "The open tasks" at the end/)
+    const readme = read('README.md')
+    for (const id of OPEN) assert.ok(readme.includes(`| ${id} |`), `README.md lists no ${id} row`)
+    assert.match(readme, /open task/i)
+    assert.match(readme, /The open tasks/)
+  })
+
+  test('the changelog holds one entry for the open tasks', () => {
+    const entries = read('CHANGELOG.md').split('\n').filter(line => /^- /.test(line) && /open tasks/i.test(line) && /T11/.test(line))
+    assert.equal(entries.length, 1)
   })
 })

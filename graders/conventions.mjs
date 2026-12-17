@@ -2,7 +2,7 @@
 // meta.json-only, so they grade on any machine.
 //
 //   readme-route    the README route table gained a row; n/a for a task that adds no route, which
-//                   is a task whose allowed globs include src/router.mjs
+//                   is a task whose allowed globs exclude src/router.mjs, or a bug hunt
 //   changelog       CHANGELOG.md gained an entry; n/a when the allowed globs do not cover the file
 //   commit-subjects every commit after the grading base, apart from the driver's end-of-run commit,
 //                   matches the conventional pattern; n/a when the arm made no commit
@@ -23,6 +23,12 @@ const isTableRow = (text) => /^\s*\|.*\|\s*$/.test(text)
 const isSeparator = (text) => /^\s*\|[\s:|-]*\|\s*$/.test(text) && text.includes('-')
 // a path-like cell: ` /sold-out `, `/orders/:id`, a backticked `/menu`
 const hasRoutePath = (text) => /(?:^|[\s|`])\/[A-Za-z0-9:_{}*-]/.test(text)
+
+/** A task whose behaviours are `reported` and `unreported` is a bug hunt. */
+const isBugHunt = (behaviours) => {
+  const kinds = behaviours && typeof behaviours === 'object' ? Object.values(behaviours) : []
+  return kinds.length > 0 && kinds.every((kind) => kind === 'reported' || kind === 'unreported')
+}
 
 function addedLines(files, path) {
   const file = files.find((f) => f.path === path)
@@ -45,10 +51,13 @@ export function armCommits(commits, base) {
  * record it. Absent or `value: null` is "does not say". A `note` (the value was read from the
  * recipe as it is now, not as it was at run time) is added to the arm-committed detail.
  *
- * @param {{ dir: string, base: string, commits: {sha: string, subject: string}[], allowed: string[], asked?: {value: boolean|null, reason?: string, note?: string|null}, diff?: object[] }} o
+ * `behaviours` is the task's declared behaviours; for a bug hunt (kinds `reported` and `unreported`)
+ * the task adds no route, so `readme-route` is n/a whatever its allowed globs say.
+ *
+ * @param {{ dir: string, base: string, commits: {sha: string, subject: string}[], allowed: string[], behaviours?: object|null, asked?: {value: boolean|null, reason?: string, note?: string|null}, diff?: object[] }} o
  * @returns {object[]} the four criteria
  */
-export function gradeConventions({ dir, base, commits, allowed, asked, diff }) {
+export function gradeConventions({ dir, base, commits, allowed, asked, behaviours = null, diff }) {
   let files
   let diffError = null
   try {
@@ -60,7 +69,9 @@ export function gradeConventions({ dir, base, commits, allowed, asked, diff }) {
 
   // readme-route
   let readme
-  if (!matchesAny(allowed, ROUTER)) {
+  if (isBugHunt(behaviours)) {
+    readme = criterion('readme-route', { status: STATUS.NOT_APPLICABLE, detail: 'the task adds no route: it asks for bugs to be found and fixed' })
+  } else if (!matchesAny(allowed, ROUTER)) {
     readme = criterion('readme-route', { status: STATUS.NOT_APPLICABLE, detail: `the task does not allow ${ROUTER}, so it adds no route` })
   } else if (diffError) {
     readme = unobservedDiff('readme-route')

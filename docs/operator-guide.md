@@ -2,7 +2,7 @@
 
 This guide takes you from an empty macOS account or Linux user to a finished plan-mode comparison and back to an empty machine. Follow sections 1 to 6 in order. Nothing in it asks you to choose.
 
-The worked example is `phases/plan-mode-smoke.json` (one run), then `phases/plan-mode-vs-vibe.json` (30 runs). Both have their caps set. So does `phases/openspec-smoke.json`, whose steps are in `docs/workflow-test-plan.md` §5.8; `phases/three-way-smoke.json` (6 runs) has its caps set too. The driver refuses the other shipped phases until you set theirs, and `phases/three-way.json` is the one you set from the smoke runs: see "The three-way comparison" at the end. `README.md` is the reference for the driver, the outcomes, the caps and pre-registration. `docs/workflow-test-plan.md` holds the plan-mode checks and the per-arm reference.
+The worked example is `phases/plan-mode-smoke.json` (one run), then `phases/plan-mode-vs-vibe.json` (30 runs). Both have their caps set. So does `phases/openspec-smoke.json`, whose steps are in `docs/workflow-test-plan.md` §5.8; `phases/three-way-smoke.json` (6 runs) has its caps set too. The driver refuses the other shipped phases until you set theirs, and `phases/three-way.json` is the one you set from the smoke runs: see "The three-way comparison". Two more phases, `phases/open-tasks-pilot.json` and `phases/open-tasks.json`, run the four open tasks: see "The open tasks" at the end. `README.md` is the reference for the driver, the outcomes, the caps and pre-registration. `docs/workflow-test-plan.md` holds the plan-mode checks and the per-arm reference.
 
 Blocks marked `operator$` run on your own machine. Blocks marked `runner$` run as the runner account. Every home path is written `~`, `$HOME` or `<placeholder>`.
 
@@ -29,6 +29,8 @@ Every cost and `$` figure in this guide and in the report is a list-price estima
 | `plan-mode-vs-vibe` | 30 runs, $16.27 when run on 2026-12-14, stops at $310 | about 1 hour, plus any wait for a limit to reset |
 | `three-way-smoke` | 6 runs, three arms (interlock sits out) on T1 and `griddle-1`, stops at $240 | not measured yet |
 | `three-way` | 16 runs; the ceiling is yours to set from the smoke runs | not measured yet |
+| `open-tasks-pilot` | 4 runs, `vibe` alone on the four open tasks: about $11, scaled from the three-way runs, not measured | not measured yet |
+| `open-tasks` | 20 runs, four arms on the four open tasks and `griddle-5`: about $120, scaled from the three-way runs, not measured | not measured yet |
 | Judge | roughly $10 to $40 for 30 runs, not measured yet | 15 to 60 minutes, not measured yet |
 
 The phase figures come from `docs/plan-mode-vs-vibe-results.md`. They hold for these small tasks and these two arms only: size any other phase from a smoke run.
@@ -644,9 +646,11 @@ runner$ node bin/report.mjs three-way-smoke
 
 Check the `vibe` and `plan-mode` runs of `griddle-1` first. Each must have changed source files and made no spec edits. A run that stopped at a spec means the griddle session note did not reach it: do not start `three-way` until that is understood. Then read the per-stage rows of the report (see "The per-stage table"): they show the cost, time and turns of every step of every run, a capped run included, and a cap is sized from the largest figure, not the median.
 
-**11. Check the caps of `three-way`.** `phases/three-way.json` sets its step caps to 100 USD, 2000 turns and 2 hours a step, well above the smoke phase's, so a large griddle task is not cut off, and keeps a 600 USD ceiling over the phase. Change them if the smoke report calls for it, and commit the file. Then run the interlock probes for this phase. A verdict holds only for the recipe it ran on, so after any change to an arm's recipe, run that arm's probes again here too (`project-skill` and `openspec-chain` for `openspec`), and after lowering a per-step cap or `gateRepeatLimit` below that of `three-way-smoke`, run all four: a verdict recorded under higher limits is refused.
+**11. Check the caps of `three-way`.** Read the per-stage rows of the report from step 10 first: a cap is sized from the largest figure, not the median. Then set the four caps by key: `ceilingUsd`, `stepBudgetUsd`, `stepMaxTurns` and `stepWallClockMinutes`. `phases/three-way.json` sets them to a 600 USD ceiling over the phase and, a step, 100 USD, 2000 turns and 2 hours, well above the smoke phase's, so a large griddle task is not cut off. Change them if the smoke report calls for it, and commit the file. A cap that is null is not a choice: the driver refuses it, naming each one that is null, before it writes a row. Then rerun the four probes with `--phase three-way`. A verdict holds only for the recipe it ran on, so this is needed after any change to an arm's recipe, and a verdict recorded under higher limits is refused, so it is needed too after lowering a per-step cap or `gateRepeatLimit` below that of `three-way-smoke`. The two interlock probes are needed either way, because `interlock` sat out of the smoke phase.
 
 ```sh
+runner$ node bin/probe.mjs project-skill --phase three-way
+runner$ node bin/probe.mjs openspec-chain --phase three-way
 runner$ node bin/probe.mjs plugin-slash --phase three-way
 runner$ node bin/probe.mjs interlock-chain --phase three-way
 runner$ node bin/doctor.mjs three-way
@@ -676,3 +680,79 @@ runner$ node bin/report.mjs three-way
 **The judge's cost is not measured.** It judges each arm's latest scored run of each task, and sets earlier repetitions aside as `superseded`. It makes two group calls per task (those runs scored together, every dimension and a merge verdict at once, in a shuffle and its reverse), so 9 tasks take 18 calls. A group call reads every diff with the Read tool and gets 45 minutes; `--dry-run` prints the count, the runs judged per task, and each run it sets aside. If the judge prints `usage limit` errors or `unobserved` answers, rerun the same command: it asks only for what is missing.
 
 **Comparing T5 and T8 with the pilot.** Hidden results and cost are comparable with the finished plan-mode pilot, with two caveats: the pilot ran on an older Node, and at Claude Code's default effort (medium on Opus 5.5), while both three-way phases pin `"effort": "high"` for every `claude` step the driver starts. The interlock arm's `ship` stage starts `claude` itself and keeps its own effort. `scope`, `integrity` and `arm committed` are not comparable, because their rules changed.
+
+## The open tasks
+
+For an operator whose runner has finished the preparation steps of "The three-way comparison" (steps 1 to 9: the backup, the checkout, Node 26, griddle's installs and self-test, the builtin-skills probe), and has a griddle checkout. The open tasks are four more tasks, `T11`, `T12`, `T13` and `griddle-7`. Each is a request in a few sentences, as the owner would say it, with a short note of the names that something outside the arm's work already depends on, and its hidden tests count behaviours, not tests. `T11` and `T12` ask for what `T5` and `T8` asked for, `T13` is a bug hunt in kettle's finished app, and `griddle-7` asks for less than `griddle-6`. They are new ids because a regrade loads the current task: editing `T5`, `T8` or `griddle-6` would grade their published rows with new tests. Those three stay in the catalog and in no new phase.
+
+Two phases run them. `open-tasks-pilot` is `vibe` alone on the four tasks, 4 runs, a smoke phase, and costs about 11 USD. `open-tasks` is the four arms of `three-way` on the four tasks and `griddle-5`, which keeps its detailed contract, 20 runs, and costs about 120 USD. Both figures are scaled from the three-way runs (about 0.85, 0.9, 2.35 and 4.42 USD a run on a small task, and 48 and 46 USD for four runs of `griddle-5` and `griddle-6`). They are estimates, not measurements. Blocks run as the runner account in `~/IdeaProjects/chronometer`, with the token exported as in section 2.
+
+**1. Bring the checkout to the latest `main`, by fast-forward only.** A history that has diverged is refused, and nothing is merged or reset. If it refuses, back up `runs/`, `results/` and `probes/` as in step 1 of the three-way comparison, then fetch and hard-reset as its step 2 does.
+
+```sh
+runner$ git fetch origin
+runner$ git merge --ff-only origin/main
+```
+
+**2. Fetch kettle's new tags.** The four open tasks are cut from commits that the owner publishes as tags named `eval/<id>` in kettle's repository.
+
+```sh
+runner$ git -C ~/IdeaProjects/kettle fetch --tags origin
+```
+
+**3. Fetch griddle's new tag from a new bundle.** Griddle's tag comes with a new bundle, made on the owner's machine as in section 1 ("Get the code"), and the runner is given no URL for griddle. Copy the bundle to the runner and fetch its tags into the checkout the runner already has. Do not clone it: the path exists, and a clone would fail.
+
+```sh
+runner$ git -C ~/IdeaProjects/griddle fetch ~/griddle.bundle 'refs/tags/*:refs/tags/*'
+runner$ rm ~/griddle.bundle
+```
+
+**4. Prove each task.** For each of the four, the precheck, the oracle check and the oracle grade, none of which calls a model. The precheck fails a task whose hidden tests ask for a module that the snapshot does not hold, or that leaves a behaviour untested or already met on the starting code. The oracle check of `T11`, `T12` and `griddle-7` also runs their hidden tests over the second answer that `task.json` names as `alternate`. If any command names `node bin/tasks.mjs materialize <task>`, run it and repeat the command.
+
+```sh
+runner$ node bin/tasks.mjs precheck T11
+runner$ node bin/tasks.mjs oracle T11
+runner$ node bin/grade.mjs oracle T11
+runner$ node bin/tasks.mjs precheck T12
+runner$ node bin/tasks.mjs oracle T12
+runner$ node bin/grade.mjs oracle T12
+runner$ node bin/tasks.mjs precheck T13
+runner$ node bin/tasks.mjs oracle T13
+runner$ node bin/grade.mjs oracle T13
+runner$ node bin/tasks.mjs precheck griddle-7
+runner$ node bin/tasks.mjs oracle griddle-7
+runner$ node bin/grade.mjs oracle griddle-7
+```
+
+**5. Run the pilot.** Check the runner, run `vibe` on the four tasks, and report. The doctor names any probe or dependency still missing.
+
+```sh
+runner$ node bin/doctor.mjs open-tasks-pilot
+runner$ caffeinate -i node bin/run.mjs open-tasks-pilot
+runner$ node bin/report.mjs open-tasks-pilot
+```
+
+**6. Read the pilot before the comparison.** `open-tasks` is not run until every behaviour that the pilot left unmet has been read in the run's own code, and you have decided whether the run or the test is wrong. `node bin/grade.mjs run <run-dir>` prints the behaviours met out of those declared and the unmet ids of a run. The report shows the same numbers, `<met>/<total> behaviours`, and a `## Behaviours` section.
+
+- **The test was wrong.** The run answered a question that the brief leaves open in another sensible way, and a hidden test refused it. A test that refuses a sensible answer is corrected before `open-tasks` has a row. The owner widens the test in its draft and runs `node .cache/authoring/open-tasks/adopt.mjs --again <id>`, which makes a new commit in the target and new pins, and reruns the precheck, the oracle check and the oracle grade. Then commit the new pins, push a new kettle tag or carry a new griddle bundle, fetch it on the runner as in steps 2 and 3, and grade the pilot run again without paying for a new one:
+
+  ```sh
+  runner$ node bin/grade.mjs run <run-dir>
+  ```
+
+  The new result is in that run's `grades.json` and in what `bin/grade.mjs` prints. The pilot's report keeps the old row: a regrade writes the run's `grades.json` and not the ledger row.
+- **The task was too easy.** When `vibe` meets every behaviour of a task, the task cannot show a better arm on correctness. Either leave it out of `phases/open-tasks.json` before that phase has a row, or keep it for cost and for code quality.
+- **Nothing is tuned towards an arm.** Do not change a test after `open-tasks` has rows. The arms would then be graded by a test that was fitted to their answers.
+
+One repetition and five tasks cannot reach significance. Add repetitions to the phase later, as was done for `three-way`.
+
+**7. Run the comparison, judge and report.** The doctor refuses the phase until its probes are recorded under limits no higher than its own: if it names a probe, run that probe with `--phase open-tasks`, as in step 11 of the three-way comparison.
+
+```sh
+runner$ node bin/doctor.mjs open-tasks
+runner$ caffeinate -i node bin/run.mjs open-tasks
+runner$ caffeinate -i node bin/judge.mjs open-tasks
+runner$ node bin/report.mjs open-tasks
+```
+
+A limit stops this phase as it stops `three-way`: see "When the phase stops at a limit" above, with `open-tasks` for `three-way` in the loop.
