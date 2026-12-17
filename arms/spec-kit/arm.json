@@ -15,38 +15,59 @@
     "speckit-*"
   ],
   "bootstrapMarker": null,
-  "discover": {},
+  "probes": [
+    "project-skill",
+    "spec-kit-chain"
+  ],
+  "commits": false,
+  "discover": {
+    "change": {
+      "glob": "specs/*",
+      "lastSegment": true
+    }
+  },
   "evidence": [
     "specs/*/plan.md",
     "specs/*/tasks.md"
   ],
+  "taskList": "specs/*/tasks.md",
   "steps": [
     {
       "kind": "claude",
+      "stage": "specify",
       "prompt": "/speckit-specify {brief} Never ask questions. Record any ambiguity as an Assumption. Tests are required.",
       "flags": [],
       "resume": "none"
     },
     {
       "kind": "claude",
+      "stage": "plan",
       "prompt": "/speckit-plan Reuse the existing stack and test conventions. Never ask questions. Tests are required.",
       "flags": [],
       "resume": "none"
     },
     {
       "kind": "claude",
+      "stage": "tasks",
       "prompt": "/speckit-tasks Include test tasks. Never ask questions. Tests are required.",
       "flags": [],
       "resume": "none"
     },
     {
       "kind": "claude",
+      "stage": "implement",
       "prompt": "/speckit-implement Proceed despite unchecked checklists; do not ask. Tests are required.",
       "flags": [],
-      "resume": "none"
+      "resume": "none",
+      "repeatUntil": {
+        "tasksChecked": "specs/*/tasks.md",
+        "max": 3,
+        "continuePrompt": "No human is available. Take your own recommended answer, record it, and continue until every task is checked."
+      }
     },
     {
       "kind": "claude",
+      "stage": "converge",
       "prompt": "/speckit-converge Never ask questions. Tests are required.",
       "flags": [],
       "resume": "none",

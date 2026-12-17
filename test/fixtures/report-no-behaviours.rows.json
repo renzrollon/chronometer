@@ -1,0 +1,623 @@
+[
+ {
+  "runId": "T5-vibe-1",
+  "phase": "fixture",
+  "task": "T5",
+  "arm": "vibe",
+  "rep": 1,
+  "status": "ok",
+  "reason": null,
+  "hidden": {
+   "passed": 12,
+   "total": 12,
+   "pass": true,
+   "status": "pass",
+   "reason": "12/12 passed"
+  },
+  "cost": {
+   "usd": 0.87
+  },
+  "wallMs": 67311,
+  "tokens": {
+   "input": 100,
+   "output": 50,
+   "cacheRead": 1000,
+   "cacheCreation5m": 10,
+   "cacheCreation1h": 0
+  },
+  "gateHits": 1,
+  "repeats": 0,
+  "outOfScopeLines": 1,
+  "artifactBytes": 100,
+  "toolCalls": {
+   "Read": 5,
+   "Edit": 2
+  },
+  "subagents": 0,
+  "permissionDenials": 0,
+  "criteria": {
+   "integrity": "pass",
+   "scope": "pass",
+   "workflow-complete": "n/a",
+   "autonomy": "pass"
+  },
+  "static": [
+   {
+    "tool": "eslint",
+    "version": "10.12.0",
+    "base": 3,
+    "head": 4,
+    "delta": 1
+   }
+  ]
+ },
+ {
+  "runId": "T5-vibe-2",
+  "phase": "fixture",
+  "task": "T5",
+  "arm": "vibe",
+  "rep": 2,
+  "status": "ok",
+  "reason": null,
+  "hidden": {
+   "passed": 12,
+   "total": 12,
+   "pass": true,
+   "status": "pass",
+   "reason": "12/12 passed"
+  },
+  "cost": {
+   "usd": 1.24
+  },
+  "wallMs": 74622,
+  "tokens": {
+   "input": 200,
+   "output": 100,
+   "cacheRead": 2000,
+   "cacheCreation5m": 20,
+   "cacheCreation1h": 0
+  },
+  "gateHits": 0,
+  "repeats": 0,
+  "outOfScopeLines": 2,
+  "artifactBytes": 200,
+  "toolCalls": {
+   "Read": 6,
+   "Edit": 2
+  },
+  "subagents": 0,
+  "permissionDenials": 0,
+  "criteria": {
+   "integrity": "pass",
+   "scope": "pass",
+   "workflow-complete": "n/a",
+   "autonomy": "pass"
+  },
+  "static": [
+   {
+    "tool": "eslint",
+    "version": "10.12.0",
+    "base": 3,
+    "head": 5,
+    "delta": 2
+   }
+  ]
+ },
+ {
+  "runId": "T5-plan-mode-1",
+  "phase": "fixture",
+  "task": "T5",
+  "arm": "plan-mode",
+  "rep": 1,
+  "status": "ok",
+  "reason": null,
+  "hidden": {
+   "passed": 10,
+   "total": 12,
+   "pass": false,
+   "status": "fail",
+   "reason": "10/12 passed"
+  },
+  "cost": {
+   "usd": 1.6099999999999999
+  },
+  "wallMs": 81933,
+  "tokens": {
+   "input": 300,
+   "output": 150,
+   "cacheRead": 3000,
+   "cacheCreation5m": 30,
+   "cacheCreation1h": 0
+  },
+  "gateHits": 1,
+  "repeats": 0,
+  "outOfScopeLines": 3,
+  "artifactBytes": 300,
+  "toolCalls": {
+   "Read": 7,
+   "Edit": 2
+  },
+  "subagents": 0,
+  "permissionDenials": 0,
+  "criteria": {
+   "integrity": "pass",
+   "scope": "pass",
+   "workflow-complete": "n/a",
+   "autonomy": "pass"
+  },
+  "static": [
+   {
+    "tool": "eslint",
+    "version": "10.12.0",
+    "base": 3,
+    "head": 3,
+    "delta": 0
+   }
+  ]
+ },
+ {
+  "runId": "T5-plan-mode-2",
+  "phase": "fixture",
+  "task": "T5",
+  "arm": "plan-mode",
+  "rep": 2,
+  "status": "ok",
+  "reason": null,
+  "hidden": {
+   "passed": 12,
+   "total": 12,
+   "pass": true,
+   "status": "pass",
+   "reason": "12/12 passed"
+  },
+  "cost": {
+   "usd": 1.98
+  },
+  "wallMs": 89244,
+  "tokens": {
+   "input": 400,
+   "output": 200,
+   "cacheRead": 4000,
+   "cacheCreation5m": 40,
+   "cacheCreation1h": 0
+  },
+  "gateHits": 0,
+  "repeats": 0,
+  "outOfScopeLines": 4,
+  "artifactBytes": 400,
+  "toolCalls": {
+   "Read": 8,
+   "Edit": 2
+  },
+  "subagents": 0,
+  "permissionDenials": 0,
+  "criteria": {
+   "integrity": "pass",
+   "scope": "fail",
+   "workflow-complete": "n/a",
+   "autonomy": "pass"
+  },
+  "static": [
+   {
+    "tool": "eslint",
+    "version": "10.12.0",
+    "base": 3,
+    "head": 4,
+    "delta": 1
+   }
+  ]
+ },
+ {
+  "runId": "T5-openspec-1",
+  "phase": "fixture",
+  "task": "T5",
+  "arm": "openspec",
+  "rep": 1,
+  "status": "ok",
+  "reason": null,
+  "hidden": {
+   "status": "unobserved",
+   "reason": "the runner was not disposable"
+  },
+  "cost": {
+   "usd": 2.35
+  },
+  "wallMs": 96555,
+  "tokens": {
+   "input": 500,
+   "output": 250,
+   "cacheRead": 5000,
+   "cacheCreation5m": 50,
+   "cacheCreation1h": 0
+  },
+  "gateHits": 1,
+  "repeats": 0,
+  "outOfScopeLines": 5,
+  "artifactBytes": 500,
+  "toolCalls": {
+   "Read": 9,
+   "Edit": 2
+  },
+  "subagents": 1,
+  "permissionDenials": 0,
+  "criteria": {
+   "integrity": "pass",
+   "scope": "pass",
+   "workflow-complete": "n/a",
+   "autonomy": "pass"
+  },
+  "static": [
+   {
+    "tool": "eslint",
+    "version": "10.12.0",
+    "base": 3,
+    "head": 5,
+    "delta": 2
+   }
+  ]
+ },
+ {
+  "runId": "T5-openspec-2",
+  "phase": "fixture",
+  "task": "T5",
+  "arm": "openspec",
+  "rep": 2,
+  "status": "capped",
+  "reason": "turn cap",
+  "hidden": {
+   "passed": 6,
+   "total": 12,
+   "pass": false,
+   "status": "fail",
+   "reason": "6/12 passed"
+  },
+  "cost": {
+   "usd": 2.7199999999999998
+  },
+  "wallMs": 103866,
+  "tokens": {
+   "input": 600,
+   "output": 300,
+   "cacheRead": 6000,
+   "cacheCreation5m": 60,
+   "cacheCreation1h": 0
+  },
+  "gateHits": 0,
+  "repeats": 0,
+  "outOfScopeLines": 6,
+  "artifactBytes": 600,
+  "toolCalls": {
+   "Read": 10,
+   "Edit": 2
+  },
+  "subagents": 1,
+  "permissionDenials": 0,
+  "criteria": {
+   "integrity": "pass",
+   "scope": "pass",
+   "workflow-complete": "n/a",
+   "autonomy": "pass"
+  },
+  "static": [
+   {
+    "tool": "eslint",
+    "version": "10.12.0",
+    "base": 3,
+    "head": 3,
+    "delta": 0
+   }
+  ]
+ },
+ {
+  "runId": "griddle-5-vibe-1",
+  "phase": "fixture",
+  "task": "griddle-5",
+  "arm": "vibe",
+  "rep": 1,
+  "status": "ok",
+  "reason": null,
+  "hidden": {
+   "passed": 40,
+   "total": 40,
+   "pass": true,
+   "status": "pass",
+   "reason": "40/40 passed"
+  },
+  "cost": {
+   "usd": 3.09
+  },
+  "wallMs": 111177,
+  "tokens": {
+   "input": 700,
+   "output": 350,
+   "cacheRead": 7000,
+   "cacheCreation5m": 70,
+   "cacheCreation1h": 0
+  },
+  "gateHits": 1,
+  "repeats": 0,
+  "outOfScopeLines": 7,
+  "artifactBytes": 700,
+  "toolCalls": {
+   "Read": 11,
+   "Edit": 2
+  },
+  "subagents": 0,
+  "permissionDenials": 0,
+  "criteria": {
+   "integrity": "pass",
+   "scope": "pass",
+   "workflow-complete": "n/a",
+   "autonomy": "pass"
+  },
+  "static": [
+   {
+    "tool": "eslint",
+    "version": "10.12.0",
+    "base": 3,
+    "head": 4,
+    "delta": 1
+   }
+  ]
+ },
+ {
+  "runId": "griddle-5-vibe-2",
+  "phase": "fixture",
+  "task": "griddle-5",
+  "arm": "vibe",
+  "rep": 2,
+  "status": "ok",
+  "reason": null,
+  "hidden": {
+   "passed": 40,
+   "total": 40,
+   "pass": true,
+   "status": "pass",
+   "reason": "40/40 passed"
+  },
+  "cost": {
+   "usd": 3.46
+  },
+  "wallMs": 118488,
+  "tokens": {
+   "input": 800,
+   "output": 400,
+   "cacheRead": 8000,
+   "cacheCreation5m": 80,
+   "cacheCreation1h": 0
+  },
+  "gateHits": 0,
+  "repeats": 0,
+  "outOfScopeLines": 8,
+  "artifactBytes": 800,
+  "toolCalls": {
+   "Read": 12,
+   "Edit": 2
+  },
+  "subagents": 0,
+  "permissionDenials": 0,
+  "criteria": {
+   "integrity": "pass",
+   "scope": "fail",
+   "workflow-complete": "n/a",
+   "autonomy": "pass"
+  },
+  "static": [
+   {
+    "tool": "eslint",
+    "version": "10.12.0",
+    "base": 3,
+    "head": 5,
+    "delta": 2
+   }
+  ]
+ },
+ {
+  "runId": "griddle-5-plan-mode-1",
+  "phase": "fixture",
+  "task": "griddle-5",
+  "arm": "plan-mode",
+  "rep": 1,
+  "status": "ok",
+  "reason": null,
+  "hidden": {
+   "passed": 38,
+   "total": 40,
+   "pass": false,
+   "status": "fail",
+   "reason": "38/40 passed"
+  },
+  "cost": {
+   "usd": 3.83
+  },
+  "wallMs": 125799,
+  "tokens": {
+   "input": 900,
+   "output": 450,
+   "cacheRead": 9000,
+   "cacheCreation5m": 90,
+   "cacheCreation1h": 0
+  },
+  "gateHits": 1,
+  "repeats": 0,
+  "outOfScopeLines": 9,
+  "artifactBytes": 900,
+  "toolCalls": {
+   "Read": 13,
+   "Edit": 2
+  },
+  "subagents": 0,
+  "permissionDenials": 0,
+  "criteria": {
+   "integrity": "pass",
+   "scope": "pass",
+   "workflow-complete": "n/a",
+   "autonomy": "pass"
+  },
+  "static": [
+   {
+    "tool": "eslint",
+    "version": "10.12.0",
+    "base": 3,
+    "head": 3,
+    "delta": 0
+   }
+  ]
+ },
+ {
+  "runId": "griddle-5-plan-mode-2",
+  "phase": "fixture",
+  "task": "griddle-5",
+  "arm": "plan-mode",
+  "rep": 2,
+  "status": "ok",
+  "reason": null,
+  "hidden": {
+   "passed": 40,
+   "total": 40,
+   "pass": true,
+   "status": "pass",
+   "reason": "40/40 passed"
+  },
+  "cost": {
+   "usd": 4.2
+  },
+  "wallMs": 133110,
+  "tokens": {
+   "input": 1000,
+   "output": 500,
+   "cacheRead": 10000,
+   "cacheCreation5m": 100,
+   "cacheCreation1h": 0
+  },
+  "gateHits": 0,
+  "repeats": 0,
+  "outOfScopeLines": 10,
+  "artifactBytes": 1000,
+  "toolCalls": {
+   "Read": 14,
+   "Edit": 2
+  },
+  "subagents": 0,
+  "permissionDenials": 0,
+  "criteria": {
+   "integrity": "pass",
+   "scope": "pass",
+   "workflow-complete": "n/a",
+   "autonomy": "pass"
+  },
+  "static": [
+   {
+    "tool": "eslint",
+    "version": "10.12.0",
+    "base": 3,
+    "head": 4,
+    "delta": 1
+   }
+  ]
+ },
+ {
+  "runId": "griddle-5-openspec-1",
+  "phase": "fixture",
+  "task": "griddle-5",
+  "arm": "openspec",
+  "rep": 1,
+  "status": "ok",
+  "reason": null,
+  "hidden": {
+   "passed": 40,
+   "total": 40,
+   "pass": true,
+   "status": "pass",
+   "reason": "40/40 passed"
+  },
+  "cost": {
+   "usd": 4.57
+  },
+  "wallMs": 140421,
+  "tokens": {
+   "input": 1100,
+   "output": 550,
+   "cacheRead": 11000,
+   "cacheCreation5m": 110,
+   "cacheCreation1h": 0
+  },
+  "gateHits": 1,
+  "repeats": 0,
+  "outOfScopeLines": 11,
+  "artifactBytes": 1100,
+  "toolCalls": {
+   "Read": 15,
+   "Edit": 2
+  },
+  "subagents": 1,
+  "permissionDenials": 0,
+  "criteria": {
+   "integrity": "pass",
+   "scope": "pass",
+   "workflow-complete": "n/a",
+   "autonomy": "pass"
+  },
+  "static": [
+   {
+    "tool": "eslint",
+    "version": "10.12.0",
+    "base": 3,
+    "head": 5,
+    "delta": 2
+   }
+  ]
+ },
+ {
+  "runId": "griddle-5-openspec-2",
+  "phase": "fixture",
+  "task": "griddle-5",
+  "arm": "openspec",
+  "rep": 2,
+  "status": "ok",
+  "reason": null,
+  "hidden": {
+   "passed": 38,
+   "total": 40,
+   "pass": false,
+   "status": "fail",
+   "reason": "38/40 passed"
+  },
+  "cost": {
+   "usd": 4.9399999999999995
+  },
+  "wallMs": 147732,
+  "tokens": {
+   "input": 1200,
+   "output": 600,
+   "cacheRead": 12000,
+   "cacheCreation5m": 120,
+   "cacheCreation1h": 0
+  },
+  "gateHits": 0,
+  "repeats": 0,
+  "outOfScopeLines": 12,
+  "artifactBytes": 1200,
+  "toolCalls": {
+   "Read": 16,
+   "Edit": 2
+  },
+  "subagents": 1,
+  "permissionDenials": 0,
+  "criteria": {
+   "integrity": "pass",
+   "scope": "fail",
+   "workflow-complete": "n/a",
+   "autonomy": "pass"
+  },
+  "static": [
+   {
+    "tool": "eslint",
+    "version": "10.12.0",
+    "base": 3,
+    "head": 3,
+    "delta": 0
+   }
+  ]
+ }
+]

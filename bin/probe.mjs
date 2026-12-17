@@ -6,9 +6,10 @@
 //                      [--timeout-minutes N] [--keep]
 //
 // Probes: exit-plan-mode, superpowers-bootstrap, speckit-mktemp and builtin-skills, which `all` runs,
-// and the four readiness probes plugin-slash, interlock-chain, project-skill and openspec-chain (run
-// by name, never by `all`: see readinessNotice). Each one runs `claude -p` on the phase's pinned model and CLI, in the same
-// isolation as a matrix run (a fresh git work directory copied from the baseline snapshot, a fresh
+// and the eight readiness probes (run by name, never by `all`: see readinessNotice): the slash probes
+// plugin-slash and plugin-slash-user-only, the skill probe project-skill, and the chain probes
+// openspec-chain, interlock-chain, spec-kit-chain, superpowers-chain and mattpocock-chain. Each one
+// runs `claude -p` on the phase's pinned model and CLI, in the same isolation as a matrix run (a fresh git work directory copied from the baseline snapshot, a fresh
 // CLAUDE_CONFIG_DIR, the clean child environment, --strict-mcp-config), and writes
 //
 //   probes/<probe>/<stamp>/verdict.json   { probe, stamp, answer, evidence[], stream[], ... }
@@ -35,7 +36,7 @@ import { delimiter, dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { judgeCall, runArmChain } from '../lib/arm-chain.mjs'
-import { recipeHash } from '../lib/catalog.mjs'
+import { recipeHash, substitute } from '../lib/catalog.mjs'
 import { runShellStep, transcriptUsageLimit } from '../lib/claude-p.mjs'
 import { cleanChildEnv, loginShellArgv } from '../lib/env.mjs'
 import { loadBuiltinSkills } from '../lib/fired.mjs'
@@ -339,32 +340,12 @@ const PROBES = {
     return { answer, evidence, planFile: planFiles.length ? planFiles[planFiles.length - 1] : null, planFiles }
   },
 
-  async 'plugin-slash'(ctx, { stamp }) {
-    const marker = `PROBE-MARKER-${String(stamp).replace(/[^A-Za-z0-9]/g, '')}`
-    const pluginDir = join(ctx.runBase, 'probe-plugin')
-    mkdirSync(join(pluginDir, '.claude-plugin'), { recursive: true })
-    mkdirSync(join(pluginDir, 'skills', 'hello'), { recursive: true })
-    writeFileSync(
-      join(pluginDir, '.claude-plugin', 'plugin.json'),
-      JSON.stringify({ name: 'probe-plugin', version: '0.0.1', description: 'chronometer slash-expansion probe' }, null, 2) + '\n'
-    )
-    writeFileSync(
-      join(pluginDir, 'skills', 'hello', 'SKILL.md'),
-      `---\nname: hello\ndescription: Replies with a fixed marker so a probe can tell the skill expanded.\n---\n\nReply with exactly this token and nothing else: ${marker}\n`
-    )
-    // Judged as a skill call is judged (skillCall): the marker decides, and a call that ended in a cap, a
-    // usage limit, an API error or no result says nothing about the slash (spec "Plugin slash probe records a pass").
-    const call = await skillCall(ctx, { n: 1, prompt: '/probe-plugin:hello', marker, flags: ['--plugin-dir', pluginDir] })
-    const evidence = commonEvidence(ctx.log.events, ctx.log)
-    evidence.push({ type: 'marker', excerpt: `${marker}: ${call.state} (${excerpt(call.detail, 160)})` })
-    if (call.state === UNOBSERVED) {
-      return { answer: `${UNOBSERVED}: the call to /probe-plugin:hello was not observed (${excerpt(call.detail, 200)})`, evidence, marker, unobserved: true }
-    }
-    const seen = call.state === 'expanded'
-    const answer = seen
-      ? 'yes: /probe-plugin:hello expanded for a --plugin-dir plugin (the skill body ran and returned its marker)'
-      : `no: the marker did not come back, so the slash did not expand (${excerpt(call.detail, 200)})`
-    return { answer, evidence, marker, pass: seen }
+  async 'plugin-slash'(ctx, o) {
+    return pluginSlash(ctx, { ...o, userOnly: false })
+  },
+
+  async 'plugin-slash-user-only'(ctx, o) {
+    return pluginSlash(ctx, { ...o, userOnly: true })
   },
 
   async 'superpowers-bootstrap'(ctx) {
@@ -489,6 +470,94 @@ const PROBES = {
 
   async 'interlock-chain'(ctx, o) {
     return armChain(ctx, { ...o, arm: 'interlock', declaredStages: true })
+  },
+
+  async 'spec-kit-chain'(ctx, o) {
+    return armChain(ctx, { ...o, arm: 'spec-kit', declaredStages: true })
+  },
+
+  async 'superpowers-chain'(ctx, o) {
+    return armChain(ctx, { ...o, arm: 'superpowers', declaredStages: true })
+  },
+
+  async 'mattpocock-chain'(ctx, o) {
+    return armChain(ctx, { ...o, arm: 'mattpocock', declaredStages: true })
+  }
+}
+
+/**
+ * The slash probes: does `/probe-plugin:<skill>` expand for a `--plugin-dir` plugin? One function behind
+ * `plugin-slash` (one call, a skill the model may also call) and `plugin-slash-user-only` (design D9,
+ * D14): the skills carry `disable-model-invocation: true`, so that only the slash can run them, and the
+ * probe makes two calls, `fresh` in a new session and `resumed` in that call's session to a second skill
+ * with its own marker, the two ways the `mattpocock` arm sends its commands. Each call is judged by
+ * skillCall: the marker decides, and a call that ended in a cap, a usage limit, an API error or no result
+ * says nothing about the slash. Neither probe records a recipe or limits.
+ */
+async function pluginSlash(ctx, { stamp, userOnly }) {
+  const tag = String(stamp).replace(/[^A-Za-z0-9]/g, '')
+  const markers = { fresh: `PROBE-MARKER-${tag}`, resumed: `PROBE-RESUMED-${tag}` }
+  const pluginDir = join(ctx.runBase, 'probe-plugin')
+  mkdirSync(join(pluginDir, '.claude-plugin'), { recursive: true })
+  writeFileSync(
+    join(pluginDir, '.claude-plugin', 'plugin.json'),
+    JSON.stringify({ name: 'probe-plugin', version: '0.0.1', description: 'chronometer slash-expansion probe' }, null, 2) + '\n'
+  )
+  const writeSkill = (name, marker) => {
+    mkdirSync(join(pluginDir, 'skills', name), { recursive: true })
+    writeFileSync(
+      join(pluginDir, 'skills', name, 'SKILL.md'),
+      `---\nname: ${name}\ndescription: Replies with a fixed marker so a probe can tell the skill expanded.\n${userOnly ? 'disable-model-invocation: true\n' : ''}---\n\nReply with exactly this token and nothing else: ${marker}\n`
+    )
+  }
+  writeSkill('hello', markers.fresh)
+  const flags = ['--plugin-dir', pluginDir]
+  // Judged as a skill call is judged (skillCall): the marker decides, and a call that ended in a cap, a
+  // usage limit, an API error or no result says nothing about the slash (spec "Plugin slash probe records a pass").
+  const forms = { fresh: await skillCall(ctx, { n: 1, prompt: '/probe-plugin:hello', marker: markers.fresh, flags }) }
+
+  if (!userOnly) {
+    const call = forms.fresh
+    const evidence = commonEvidence(ctx.log.events, ctx.log)
+    evidence.push({ type: 'marker', excerpt: `${markers.fresh}: ${call.state} (${excerpt(call.detail, 160)})` })
+    if (call.state === UNOBSERVED) {
+      return { answer: `${UNOBSERVED}: the call to /probe-plugin:hello was not observed (${excerpt(call.detail, 200)})`, evidence, marker: markers.fresh, unobserved: true }
+    }
+    const seen = call.state === 'expanded'
+    const answer = seen
+      ? 'yes: /probe-plugin:hello expanded for a --plugin-dir plugin (the skill body ran and returned its marker)'
+      : `no: the marker did not come back, so the slash did not expand (${excerpt(call.detail, 200)})`
+    return { answer, evidence, marker: markers.fresh, pass: seen }
+  }
+
+  writeSkill('hello-again', markers.resumed)
+  if (forms.fresh.sessionId) {
+    forms.resumed = await skillCall(ctx, { n: 2, prompt: '/probe-plugin:hello-again', marker: markers.resumed, sessionId: forms.fresh.sessionId, flags })
+  } else {
+    forms.resumed = { state: UNOBSERVED, detail: 'the fresh call gave no session id to resume, so the resumed call was not made' }
+  }
+  const names = Object.keys(forms)
+  const label = list => `the ${list.join(' and ')} form${list.length === 1 ? '' : 's'}`
+  const unseen = names.filter(name => forms[name].state === UNOBSERVED)
+  const failed = names.filter(name => forms[name].state === 'not expanded')
+  const detail = list => list.map(name => `${name}: ${excerpt(forms[name].detail, 160)}`).join('; ')
+  let answer
+  if (unseen.length) {
+    answer = `${UNOBSERVED}: ${label(unseen)} not observed (${detail(unseen)})${failed.length ? `; ${label(failed)} did not expand` : ''}`
+  } else if (failed.length) {
+    answer = `no: ${label(failed)} did not expand (${detail(failed)})`
+  } else {
+    answer = 'yes: a user-only plugin skill expands in the fresh and resumed forms (each marker came back)'
+  }
+  const evidence = commonEvidence(ctx.log.events, ctx.log)
+  for (const name of names) evidence.push({ type: `form/${name}`, excerpt: excerpt(`${markers[name]}: ${forms[name].state} (${forms[name].detail})`) })
+  return {
+    answer,
+    evidence,
+    fresh: forms.fresh.state,
+    resumed: forms.resumed.state,
+    markers,
+    ...(unseen.length ? { unobserved: true } : { pass: failed.length === 0 })
   }
 }
 
@@ -502,6 +571,9 @@ async function armChain(ctx, { arm: armName, declaredStages = false, phaseId, li
   const armDir = join(ctx.repoRoot, 'arms', armName)
   const recipe = await recipeHash(armDir)
   const record = { phase: phaseId, limits, recipe }
+  // The arm's work branch, as the driver checks it out before setup (bin/run.mjs): `{task}` is T1 here.
+  const declared = JSON.parse(readFileSync(join(armDir, 'arm.json'), 'utf8'))
+  if (typeof declared.branch === 'string' && declared.branch !== '') ctx.git.branch(substitute(declared.branch, { task: 'T1' }))
   const setup = await armSetup(ctx, armName, { task: 'T1' })
   if (!setup.ok) return { ...setupFailed(armName, setup), ...record }
 
@@ -544,7 +616,8 @@ async function armChain(ctx, { arm: armName, declaredStages = false, phaseId, li
   const stopped = chain.stages.find(stage => stage.outcome !== 'done')
   const evidence = commonEvidence(ctx.log.events, ctx.log)
   for (const stage of chain.stages) evidence.push({ type: `stage/${stage.name}`, excerpt: excerpt(`${stage.outcome}${stage.reason ? `: ${stage.reason}` : ''}`) })
-  evidence.push({ type: 'on-disk', excerpt: excerpt(`change ${chain.change}; tasks ${chain.tasksChecked}/${chain.tasksTotal}; unreadable ${JSON.stringify(chain.unreadable)}`) })
+  const sourceNote = typeof chain.sourceChanged === 'number' ? `; source files changed ${chain.sourceChanged}` : ''
+  evidence.push({ type: 'on-disk', excerpt: excerpt(`change ${chain.change}; tasks ${chain.tasksChecked}/${chain.tasksTotal}${sourceNote}; unreadable ${JSON.stringify(chain.unreadable)}`) })
   return {
     answer,
     evidence,
@@ -555,7 +628,7 @@ async function armChain(ctx, { arm: armName, declaredStages = false, phaseId, li
   }
 }
 
-/** One marker-skill call of `project-skill` and `plugin-slash`: judged as the driver judges a step, then read for its marker. */
+/** One marker-skill call of `project-skill` and the slash probes: judged as the driver judges a step, then read for its marker. */
 async function skillCall(ctx, { n, prompt, marker, sessionId = null, flags = [] }) {
   const call = await ctx.claude({ prompt, sessionId, flags })
   const judged = judgeCall({ run: call, events: call.events, permissionMode: ctx.phase.permissionMode, stepNumber: n })
@@ -760,7 +833,7 @@ function latestVerdict(probesDir, id) {
 const shellWord = text => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(text) ? text : shq(text))
 
 /** The probes that run under a phase's caps and refuse to start without them. */
-const CHAIN_PROBES = Object.freeze(['openspec-chain', 'interlock-chain'])
+const CHAIN_PROBES = Object.freeze(['openspec-chain', 'interlock-chain', 'spec-kit-chain', 'superpowers-chain', 'mattpocock-chain'])
 
 /**
  * What to run for a probe that is not passing. A probe that `all` runs needs no phase; a readiness

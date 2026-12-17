@@ -92,7 +92,7 @@ The guide (§1 to §3) builds a runner that meets every row, and `node bin/docto
 | 7 | Auto-update off | `env.updates-off` | `echo $DISABLE_UPDATES` | `1` | a self-update mid-phase breaks the pin |
 | 8 | The token | `env.auth` | `echo ${CLAUDE_CODE_OAUTH_TOKEN:+set}` | `set` | `authVar`; the only variable that reaches a run (`lib/env.mjs` `cleanChildEnv`) |
 | 9 | The disposable marker | `env.disposable-marker` | `echo $CHRONOMETER_DISPOSABLE_RUNNER` | `1` | the driver refuses without it; it also gates the four graders that execute run code |
-| 10 | uv at the pin | `tool.uv` | `uv --version` | `0.12.24` exactly | `arms/spec-kit/setup.sh:47` fails on any other version |
+| 10 | uv at the pin | `tool.uv` | `uv --version` | `0.12.24` exactly | the version check in `arms/spec-kit/setup.sh` fails the setup on any other version |
 | 11 | jscpd, knip, eslint | `tool.jscpd`, `tool.knip`, `tool.eslint` | `--version` each | `5.4.0`, `6.40.0`, `10.12.0` | the static deltas; any other version records `unobserved` |
 | 12 | OpenSpec CLI | `tool.openspec` | `openspec --version` | `2.3.0` exactly | `pins.openspec` in `arms/interlock/arm.json` and `arms/openspec/arm.json`; `arms/interlock/setup.sh` and `arms/openspec/setup.sh` both fail on any other version, and on a Node older than 22.20.0, which row 4 alone does not catch |
 | 13 | Network | `net.api`, `net.github`, `net.pypi` | — | open egress from the runner account | the API for every arm; `github.com` for the interlock, mattpocock, pstack, superpowers and spec-kit clones; `pypi.org` and `files.pythonhosted.org` for spec-kit. Proxy variables are dropped from the child environment, so egress must be direct |
@@ -103,18 +103,24 @@ The guide (§1 to §3) builds a runner that meets every row, and `node bin/docto
 
 ## 3. Probes
 
-`node bin/probe.mjs all` runs four probes: every probe that is not a readiness probe (`exit-plan-mode`, `superpowers-bootstrap`, `speckit-mktemp` and `builtin-skills`), and then names the four readiness probes it did not run. `phase-0` refuses until all five arm probes have a verdict and none is `unobserved`, so clearing it takes `all` and then `plugin-slash` and `interlock-chain` by name, and every phase refuses without `probes/builtin-skills.json` recorded on the CLI pin. Exit code 0 is a verdict, even "no"; exit 2 is `unobserved`. Pass `--max-budget-usd 2 --max-turns 10` to the arm probes and to `all`; those caps are advice for the four that `all` runs. `builtin-skills` on its own needs only `--max-budget-usd 1 --max-turns 2`, as in the operator guide. Each readiness probe is run by name with `--phase`: `node bin/probe.mjs <id> --phase <phase>`. `project-skill` and `plugin-slash` take the cap flags (`plugin-slash` needs none), and `openspec-chain` and `interlock-chain` take the phase's caps, any of which a flag replaces; they refuse to start while a cap is unset and no flag sets it.
+`node bin/probe.mjs all` runs four probes: every probe that is not a readiness probe (`exit-plan-mode`, `superpowers-bootstrap`, `speckit-mktemp` and `builtin-skills`), and then names the eight readiness probes it did not run. `phase-0` refuses until all five arm probes have a verdict and none is `unobserved`. It lists the three packs too, so it also waits for the probes they declare: `project-skill` (spec-kit), `plugin-slash-user-only` (mattpocock) and the three pack chains `spec-kit-chain`, `superpowers-chain` and `mattpocock-chain`. Clearing it takes `all`, then `plugin-slash`, `interlock-chain`, `project-skill` and `plugin-slash-user-only` by name, then each of the three pack chains by name with `--max-budget-usd 10 --max-turns 200 --timeout-minutes 45`, the flags of the operator guide's "The packs comparison". Every phase refuses without `probes/builtin-skills.json` recorded on the CLI pin. Exit code 0 is a verdict, even "no"; exit 2 is `unobserved`. Pass `--max-budget-usd 2 --max-turns 10` to the arm probes and to `all`; those caps are advice for the four that `all` runs. `builtin-skills` on its own needs only `--max-budget-usd 1 --max-turns 2`, as in the operator guide. Each readiness probe is run by name with `--phase`: `node bin/probe.mjs <id> --phase <phase>`. `project-skill`, `plugin-slash` and `plugin-slash-user-only` take the cap flags and need none, and the five chain probes take the phase's caps, any of which a flag replaces; they refuse to start while a cap is unset and no flag sets it. No phase ceiling (`ceilingUsd`) applies to a probe: it adds up ledger rows, and a probe writes none.
 
 | Probe | Serves | Read this in `probes/<id>/<stamp>/verdict.json` | A "no" means |
 |---|---|---|---|
 | `builtin-skills` | every arm | `skills` count; the baseline the `fired` check subtracts | `unobserved` blocks every phase; rerun it |
 | `exit-plan-mode` | plan-mode | the `answer` (`denial:` / `no denial:` / `never called`), the `plan-files` evidence line, and "continued for N more assistant turns" | see "When a step fails" at the end of §1 |
-| `plugin-slash` | interlock, mattpocock, pstack | `answer` starts with `yes`, and `pass` is `true` (`unobserved` holds no `pass`: rerun it) | rewrite those arms' slash prompts as "Use the X skill: …" before their first phase-0 row |
-| `superpowers-bootstrap` | superpowers | `answer`; a "yes" from the bootstrap-text branch is a false positive (it matches `using-superpowers` in `system/init.skills`, which lists the skill whether or not the hook delivered it) | the arm's premise is in doubt; §5.6's marker fix still applies |
+| `plugin-slash` | interlock, superpowers, pstack | `answer` starts with `yes`, and `pass` is `true` (`unobserved` holds no `pass`: rerun it) | rewrite those arms' slash prompts as "Use the X skill: …" before their first phase-0 row. It asks about a skill the model may also call; mattpocock's commands only a user may call, which `plugin-slash-user-only` covers |
+| `superpowers-bootstrap` | superpowers | `answer`; a "yes" from the bootstrap-text branch is a false positive (it matches `using-superpowers` in `system/init.skills`, which lists the skill whether or not the hook delivered it) | the hook's delivery is in doubt. The arm declares no marker (§5.6), and `expectedPlugins` proves the load |
 | `speckit-mktemp` | spec-kit | `answer` and the evidence text; "no: Feature directory not found" is the probe's own confound (no `/speckit-specify` ran first), not a mktemp failure | only a `mktemp` / `permission denied` text is a real finding |
 | `interlock-chain` | interlock | the stage the chain stopped at (`spec`, `resolve` or `ship`), the change's name, the tasks checked out of the total, `phase`, `limits`, `recipe` and `pass` | the arm fails at that stage, or the change was written with a task left unchecked; `unobserved` means a stage was not observed, and the driver treats it as not passed |
-| `project-skill` | openspec | `plain`, `linked` and `resumed`, each `expanded`, `not expanded` or `unobserved`, and `pass` | a project skill does not expand under `-p` in that form (plain, linked from `.agents/skills/`, or in a resumed session), so the arm's slash prompts would not run; `unobserved` means a call ended in a cap, a usage limit or an API error, so rerun it |
+| `project-skill` | openspec, spec-kit | `plain`, `linked` and `resumed`, each `expanded`, `not expanded` or `unobserved`, and `pass` | a project skill does not expand under `-p` in that form (plain, linked from `.agents/skills/`, or in a resumed session), so the arm's slash prompts would not run; `unobserved` means a call ended in a cap, a usage limit or an API error, so rerun it |
 | `openspec-chain` | openspec | the stage the chain stopped at (`done`, `stalled`, `capped`, `denied`, `not fired`, `unobserved` or `not run`), the change's name, the tasks checked out of the total, `phase`, `limits` and `pass` | the arm fails at that stage, or the change was written with a task left unchecked; `unobserved` means a stage was not observed or the task list could not be read, and the doctor and the driver treat it as not passed. Expected cost is about one T1 run, which is unobserved until it is run; the worst case is 120 USD at the smoke phase's caps (3 stages, each 1 call and up to 3 resumes, at the 10 USD step budget) |
+| `plugin-slash-user-only` | mattpocock | `fresh` and `resumed`, each `expanded`, `not expanded` or `unobserved`, and `pass`, which is `true` only when both markers came back | its commands are user-only (`disable-model-invocation: true`) and would not run in that form, so the arm is taken out of both packs phase files (guide, "The packs comparison"); `unobserved` means a call ended in a cap, a usage limit or an API error, or the fresh call gave no session, so rerun it |
+| `spec-kit-chain` | spec-kit | the stage the chain stopped at (`specify`, `plan`, `tasks`, `implement` or `converge`), the feature's name (the last segment of `specs/*`), the tasks checked out of the total, `phase`, `limits`, `recipe` and `pass` | the arm fails at that stage, or a task is left unchecked; `unobserved` means a stage was not observed or setup failed (for instance `uv` is not at its pin). Worst case 200 USD at the flags above (5 steps, 20 calls at 10 USD); expected about one T1 run, unmeasured; `ceilingUsd` does not apply |
+| `superpowers-chain` | superpowers | the stage the chain stopped at (`plan` or `implement`), the work's name (the plan file), `sourceChanged` (files under the target's source paths that differ from the scaffold commit), `phase`, `limits`, `recipe` and `pass`; the arm declares no task list, so the task counts read `unobserved` | no plan was written, or a plan with no changed source; `unobserved` means a stage was not observed. Worst case 110 USD at the flags above (11 calls at 10 USD); expected about one T1 run, unmeasured; `ceilingUsd` does not apply |
+| `mattpocock-chain` | mattpocock | the stage the chain stopped at (`grill`, `spec`, `tickets` or `implement`), the work's name (the spec), the tickets' criteria checked out of the total, `phase`, `limits`, `recipe` and `pass` | the arm fails at that stage, or a ticket's criterion is left unticked; `unobserved` means a stage was not observed or the list could not be read. Worst case 160 USD at the flags above (16 calls at 10 USD); expected about one T1 run, unmeasured; `ceilingUsd` does not apply |
+
+A chain that ends `not fired` is no verdict on the arm's workflow: a missing plugin points at the arm's clone or setup, extra skills at the runner or the arm's `expectedSkills`. The guide says what to do for each answer.
 
 ## 4. Caps for the other arms
 
@@ -125,9 +131,11 @@ The plan-mode phase files carry their caps. For `phase-0` and the other arms, se
 | `stepBudgetUsd` | 10 | one Opus implementation turn on a kettle task rarely passes this |
 | `stepMaxTurns` | 200 | an implementation step that needs more is `capped`, which is a finding |
 | `stepWallClockMinutes` | 45 | bounds a hung CLI; the spec-kit `/speckit-implement` step is the longest |
-| `ceilingUsd` | 150 | 7 runs; spec-kit (5 steps) and superpowers (3 steps, each with 3 resumes) set the worst case |
+| `ceilingUsd` | 150 | 7 runs; the packs set the worst case: spec-kit (5 steps, up to 20 calls), mattpocock (4 steps, up to 16) and superpowers (2 steps, up to 11, because its plan step repeats up to 6 times). 150 is a chosen stop, below the 200 USD that one spec-kit run can reach by the formula below (20 calls × 10): the driver starts no run once 150 is spent, so the phase can pass it by the run that is in progress, and no further |
 
-Per run, the worst case is `steps × (1 + resumes) × stepBudgetUsd`, where resumes is `gateRepeatLimit` (3) for a gate step or `repeatUntil.max` (3) for a repeat step. Change step caps only under a new phase id (the recipe freeze is per phase).
+Per run, the worst case is `steps × (1 + resumes) × stepBudgetUsd`, where resumes is `gateRepeatLimit` (3) for a gate step or that step's own `repeatUntil.max` for a repeat step (3 for most, but 6 for superpowers' plan step). Change step caps only under a new phase id (the recipe freeze is per phase).
+
+The three pack chain probes run at `--max-budget-usd 10 --max-turns 200 --timeout-minutes 45`, which equal the three step caps above. A chain verdict recorded at those flags is therefore not refused by `phase-0`, nor by `packs-smoke` or `packs`, which allow more; a verdict recorded under higher limits is refused. The ceiling does not bound a probe.
 
 ## 5. Per-arm reference
 
@@ -210,25 +218,28 @@ After the run, also check:
 
 ### 5.4 mattpocock
 
-Recipe: `setup.sh` clones `mattpocock/skills` at `49dd158`, copies three seed docs to `docs/agents/`, and appends an "Agent skills" block to `CLAUDE.md`.
+Recipe: `setup.sh` clones `mattpocock/skills` at `49dd158`, copies three seed docs to `docs/agents/`, appends the ticket-closing section to `docs/agents/issue-tracker.md` and an "Agent skills" block to `CLAUDE.md`. The arm declares `commits: true` and the stages `grill`, `spec`, `tickets` and `implement`.
 
 Four steps follow, each with `--append-system-prompt` telling the skills to answer their own interview questions:
-1. `grill-with-docs`, repeated until `GLOSSARY.md` exists (max 3);
-2. `to-spec`, until `.scratch/*/spec.md` exists;
-3. `to-tickets`, until `.scratch/*/issues/*.md` exists;
-4. `implement-spec {specFile}` in a fresh session (gate rule only).
+1. `grill-with-docs`, repeated until the reply holds the line `Shared understanding reached` (max 3). The pack creates `GLOSSARY.md` lazily, so the file is no sign that the interview ended;
+2. `to-spec`, resumed, until `.scratch/*/spec.md` exists;
+3. `to-tickets`, resumed, until `.scratch/*/issues/*.md` exists;
+4. `implement {specFile} and every ticket in the issues folder beside it …` in a fresh session, repeated until every acceptance criterion of every ticket is ticked (`repeatUntil.tasksChecked`, max 3). It is `implement`, not `implement-spec`, which would give each ticket a worktree.
 
-Evidence: the spec and issues globs.
+Evidence: the spec and issues globs. Task list: `.scratch/*/issues/*.md`, read by its checkboxes and not by the status line.
+
+Assumptions the probes settle:
+- the three user-only commands expand under `-p`, in a new session and in a resumed one (`plugin-slash-user-only`);
+- the four stages run to resolved tickets, within the phase's caps, with no skill outside the built-ins and the pack's (`mattpocock-chain`).
 
 Assumptions with no probe:
-- `grill-with-docs` writes `GLOSSARY.md` at all. If it answers inline, the run is `stalled: repeat` after 3.
-- `to-spec` and `to-tickets` write exactly those paths.
-- `implement-spec` implements in place when told not to use worktrees.
-- The upstream skills marked `disable-model-invocation` still expand from a leading `/` under `-p`. `plugin-slash` tests a skill without that flag.
+- `grill-with-docs` reaches the closing line within 3 repeats;
+- `implement` ticks the criteria and sets the status as the tracker document asks, and `code-review` sees the committed diff (the arm commits before the review, a departure its `NOTES.md` names);
+- one session takes all the tickets, where the pack clears its context between them: a weaker mattpocock than the published one, which any write-up has to say.
 
 After the run:
-- `steps/1..3/turns.json` show how many repeats each predicate needed;
-- `evidence.json` lists one spec and at least one issue;
+- `steps/1..4/turns.json` show how many repeats each predicate needed;
+- `evidence.json` lists one spec and at least one ticket;
 - `audit.json` `autonomy` is `pass` (no worktree);
 - `steps/4/stream.jsonl` `system/init.session_id` differs from step 3's.
 
@@ -254,42 +265,39 @@ After the run, also check:
 
 ### 5.6 superpowers
 
-Recipe: the driver checks out `eval/<task>`. Then `setup.sh` clones `obra/superpowers` at `2ce8aa1` and requires `CHRONOMETER_TASK` (the driver passes it).
+Recipe: the driver checks out `eval/<task>`. Then `setup.sh` clones `obra/superpowers` at `2ce8aa1` and requires `CHRONOMETER_TASK` (the driver passes it). The arm declares `commits: true` and the stages `plan` and `implement`.
 
 Steps:
-1. `{brief}` (gate rule).
-2. "Use your recommendation and continue." on `--continue`, repeated until `docs/superpowers/plans/*.md` exists.
-3. "The plan at {planFile} is approved. Implement it now with subagent-driven development…", repeated until the result matches `Keeping branch|Keep the branch as-is`.
+1. `/superpowers:brainstorming {brief}`, repeated until `docs/superpowers/plans/*.md` exists (max 6; the continue prompt takes the recommendation and goes on to the written plan). The skill is called by name because, triggered by itself, brainstorming ends its first message with an offer to "just dive in".
+2. "The plan at {planFile} is approved. Implement it now with subagent-driven development…" on `--continue`, repeated until the result matches `Keeping branch` (max 3).
 
-Evidence: the plan glob.
+Evidence: the plan glob. The arm declares no task list: the plan's boxes are never ticked, so `workflow-complete` says only that the plan was written, as for `plan-mode`, and the hidden tests grade what was built.
 
-**Fix before its first run:** set `bootstrapMarker` to `null` in `arms/superpowers/arm.json`, and rely on `expectedPlugins`.
-- **Why:** the pinned `hooks/session-start` injects `using-superpowers` as `additionalContext`, so the model need not call the Skill tool, and the shipped marker (a `Skill` call naming `using-superpowers`) may never appear.
-- **Rejected alternative:** matching the hook text instead would need a driver change (`--include-hook-events`).
+`bootstrapMarker` is `null`; `expectedPlugins: ["superpowers"]` proves the plugin loaded. The pinned `hooks/session-start` injects `using-superpowers` as `additionalContext`, so the model need not call the Skill tool, and a `Skill` call marker would never appear. Probes: `plugin-slash` and `superpowers-chain`.
 
 Other risks:
+- Completion is decided by the reply, because nothing on disk says that the work is finished. A run can report `Keeping branch` with part of the plan undone, and `superpowers-chain` therefore also needs changed source.
 - Brainstorming asks one question per turn. Three question-ended turns with an unchanged tree exhaust the gate limit (`stalled: gate: limit 3 at step 1`).
-- Step 3's result pattern is case-sensitive, and never appears if the finishing skill's menu is skipped (`stalled: repeat`).
-- The skills default to worktrees, which the `autonomy` criterion records.
+- The skills default to worktrees, which the arm-specific block declines and the `autonomy` criterion records.
 
 After the run:
-- the gate count in `steps/1/turns.json`;
-- `steps/3/result.json` `result` text contains the menu line;
+- the repeat count in `steps/1/turns.json` and the gate count;
+- `steps/2/result.json` `result` text contains `Keeping branch`;
 - `audit.json` `autonomy`;
 - `evidence.json` lists one plan file.
 
 ### 5.7 spec-kit
 
-Recipe: `setup.sh` requires `uv` 0.12.24 and runs `uv tool run --from git+https://github.com/github/spec-kit@74be0a6 specify init --here --force --non-interactive --integration claude --script sh`. It then overwrites the constitution with one line.
+Recipe: `setup.sh` requires `uv` 0.12.24 and runs `uv tool run --from git+https://github.com/github/spec-kit@74be0a6 specify init --here --force --non-interactive --integration claude --script sh`. It then puts the mark of the task template's legend line in backticks, so the task counter does not read it as a task, and overwrites the constitution with one line. The arm declares `commits: false` and the stages `specify`, `plan`, `tasks`, `implement` and `converge`.
 
 Five fresh `-p` sessions follow:
 1. `/speckit-specify`
 2. `/speckit-plan`
 3. `/speckit-tasks`
-4. `/speckit-implement`
+4. `/speckit-implement`, repeated until every task of `specs/*/tasks.md` is checked (max 3; the continue prompt takes the recommended answer and continues)
 5. `/speckit-converge`, repeated until the result matches `Converged\s+\S+\s+the implementation satisfies` (max 3; the continue prompt re-runs implement).
 
-Evidence: `specs/*/plan.md` and `specs/*/tasks.md`.
+Evidence: `specs/*/plan.md` and `specs/*/tasks.md`. Task list: `specs/*/tasks.md`. Probes: `project-skill` and `spec-kit-chain`.
 
 Assumptions:
 - `specify init` accepts those flags at the pin. `speckit-mktemp` runs setup, so a failure there is `unobserved`.
@@ -297,11 +305,12 @@ Assumptions:
 - `setup-plan.sh` works under bypass (`speckit-mktemp`, confounded as in §3).
 - The rendered converge wording matches the regex. The pinned template's "✅ Converged — the implementation satisfies …" does.
 - `specify init --here --force` leaves kettle's `CLAUDE.md` intact.
+- The model writes `.specify/feature.json` in the specify step; if it does not, the plan step fails and `spec-kit-chain` says so.
 
 After the run:
 - `setup.log` for the `specify init` output;
 - the repeat count in `steps/5/turns.json` and the final `result` text;
-- the feature branch name in `meta.json` `branch` (tolerated, because HEAD is graded);
+- that no feature branch appears (the recipe installs no extension that creates one; `HEAD` is what is graded);
 - `diff.patch` is confined to the allowed globs plus `specs/**` and `.specify/**` (spec artifacts are not scope creep).
 
 ### 5.8 openspec
@@ -336,10 +345,10 @@ After the run:
 | plan-mode | ready after probes | the plan-file location and `ExitPlanMode` behaviour under `-p`; `exit-plan-mode` and §1 step 7 cover them |
 | vibe | ready after probes | nothing beyond the pins |
 | interlock | ready after the §5.3 marker fix | the shipped marker is hook context, not assistant text; `current-release-pins` made the fix and the marker is now `null` |
-| mattpocock | ready after probes | every upstream file path and slash assumption is unverified; failures are `stalled`, not silent |
+| mattpocock | ready after probes | its commands are user-only, in a new session and a resumed one; `plugin-slash-user-only` and `mattpocock-chain` cover them, and every upstream file path is unverified until the chain runs |
 | pstack | ready after probes | the `Read SKILL.md` marker is unverified; §5.5 says what to do if it fails |
-| superpowers | ready after the §5.6 marker fix | the hook injects the skill inline, so the Skill call may never happen |
-| spec-kit | ready after probes | `/speckit-*` expansion under `-p` is a project skill; `project-skill` covers that form |
+| superpowers | ready after probes | the arm declares no marker, because the hook injects the skill inline; `plugin-slash` and `superpowers-chain` cover the slash command and the chain to a plan and changed source |
+| spec-kit | ready after probes | `/speckit-*` expansion under `-p` is a project skill, and the five steps have to reach a fully checked task list; `project-skill` and `spec-kit-chain` cover them |
 | openspec | ready after probes | a project skill's slash prompt under `-p`, linked and resumed, and the chain to a fully checked task list; `project-skill` and `openspec-chain` cover them |
 
 Recipe changes are free until the first phase-0 row for that arm exists. After that, the freeze requires a new phase id.

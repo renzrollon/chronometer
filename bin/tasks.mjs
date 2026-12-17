@@ -24,6 +24,12 @@
 // imports of the hidden tests (lib/hidden-imports.mjs) and fails unless `contract.md` names every
 // module they import that the snapshot does not hold and every name the snapshot does not export.
 // It writes nothing to the oracle cache and prints counts and paths, never test text.
+// For an open task (style "open") the precheck also checks the tests themselves (task-catalog
+// "Open tasks are tested through existing entry points", "Behaviours are declared", "No behaviour is
+// met at the start"): the contract counts as empty, every declared behaviour must be tested and none
+// met on the snapshot, and a task about planted bugs must leave the snapshot's own suite green.
+// `oracle` of an open task that names an `alternate` also runs the hidden tests alone over that
+// task's oracle files (`runSecondAnswer`, the one function bin/run.mjs `checkOracles` calls too).
 //
 // The harness root is CHRONOMETER_ROOT when set, else this repository. Importing this module runs
 // nothing.
@@ -34,17 +40,19 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { listTaskIds, loadRules, validateCatalog } from '../lib/catalog.mjs'
+import { tallyBehaviours } from '../lib/behaviours.mjs'
+import { TASK_ID_PATTERN, listTaskIds, loadRules, validateCatalog } from '../lib/catalog.mjs'
 import { placeDeps } from '../lib/deps.mjs'
 import { gradingEnv } from '../lib/env.mjs'
 import { matchesAny } from '../lib/globs.mjs'
-import { checkContract, readImports } from '../lib/hidden-imports.mjs'
+import { exemptHiddenPaths } from '../lib/grade-run.mjs'
+import { checkContract, entryImportProblems, readImports } from '../lib/hidden-imports.mjs'
 import { materializeTask } from '../lib/materialize.mjs'
 import { adapterOf } from '../lib/runners/index.mjs'
 import { assertScratchRootOutside, protectedRoots, realish } from '../lib/scratch.mjs'
 import { shell } from '../lib/shell.mjs'
 import { buildArchiveSnapshot, snapshotHash } from '../lib/snapshot.mjs'
-import { CODE_ROOT, cacheDir, loadTargets, repoPath, snapshotOf, targetOf, testFilesIn } from '../lib/targets.mjs'
+import { CODE_ROOT, cacheDir, loadTargets, repoPath, runnerOf, snapshotOf, targetOf, testFilesIn } from '../lib/targets.mjs'
 import { argvCommand, assertRelativeInside, projectDirIn, relativeToProject } from '../graders/common.mjs'
 
 const TAIL_CHARS = 2000
@@ -61,8 +69,28 @@ export function oracleCacheFile(root, target) {
 
 const sha256 = text => createHash('sha256').update(text).digest('hex')
 
-/** Stable text for a manifest's identity: task, snapshot, commit and every listed path with its hash. */
-function manifestKey(manifest) {
+/**
+ * What the cache key takes from a task's `alternate`: its id, its oracle paths and their hashes.
+ * `manifest` is the alternate's task.json, in list form or in the map form of a split layout.
+ */
+export function alternateIdentity(manifest) {
+  const oracle = manifest?.oracle
+  const paths = Array.isArray(oracle) ? oracle : oracle && typeof oracle === 'object' ? Object.keys(oracle) : []
+  const hashOf = path => (Array.isArray(oracle) ? manifest.sha256?.[path] : oracle[path]) ?? null
+  const sorted = [...paths].sort()
+  return {
+    task: manifest?.task ?? null,
+    oracle: sorted,
+    sha256: Object.fromEntries(sorted.map(path => [path, hashOf(path)]))
+  }
+}
+
+/**
+ * Stable text for a manifest's identity: task, snapshot, commit and every listed path with its hash.
+ * The alternate's identity is added only when there is one, so the key of every task without one is
+ * the same string as before open tasks.
+ */
+function manifestKey(manifest, alternate = null) {
   const list = key => [...(Array.isArray(manifest[key]) ? manifest[key] : [])].sort()
   const hashes = manifest.sha256 && typeof manifest.sha256 === 'object' ? manifest.sha256 : {}
   const sortedHashes = Object.fromEntries(Object.keys(hashes).sort().map(path => [path, hashes[path]]))
@@ -72,7 +100,8 @@ function manifestKey(manifest) {
     commit: manifest.commit ?? null,
     hidden: list('hidden'),
     oracle: list('oracle'),
-    sha256: sortedHashes
+    sha256: sortedHashes,
+    ...(alternate ? { alternate } : {})
   })
 }
 
@@ -98,12 +127,13 @@ function writeCache(file, cache) {
  * `run()` is the actual suite run and returns `{ passed, output }`. The cache key hashes the
  * manifest (task.json's identity and every file hash) together with the snapshot hash, so any
  * change to either reruns it. Only a pass is recorded: a failed check is rerun every time.
+ * `alternate` is the identity of the second answer (`alternateIdentity`), when the task has one.
  *
  * @returns {Promise<{ passed: boolean, cached: boolean, message: string, output?: string }>}
  */
-export async function oracleCheck({ manifest, snapshotHash: snapshot, cacheFile, run }) {
+export async function oracleCheck({ manifest, snapshotHash: snapshot, cacheFile, run, alternate = null }) {
   const task = manifest?.task ?? 'task'
-  const key = sha256(`${manifestKey(manifest)}\n${snapshot}`)
+  const key = sha256(`${manifestKey(manifest, alternate)}\n${snapshot}`)
   const cache = cacheFile ? readCache(cacheFile) : {}
   const hit = cache[task]
   if (hit && hit.key === key && hit.passed === true) {
@@ -155,6 +185,25 @@ function tail(text) {
   return clean.length > TAIL_CHARS ? `...${clean.slice(-TAIL_CHARS)}` : clean
 }
 
+/** Remove the scratch directories a run made; one never made is null and skipped. */
+function removeScratch(...dirs) {
+  for (const dir of dirs) if (dir) rmSync(dir, { recursive: true, force: true })
+}
+
+/**
+ * The outcomes an adapter reads back from a run, or `{ error }` when its parser throws on what the
+ * runner wrote, so a caller reports a failed check instead of aborting. `leaves` is `tests` for an
+ * adapter that gives none.
+ */
+function parseOutcomes(adapter, args) {
+  try {
+    const { tests, leaves } = adapter.parse(args)
+    return { tests, leaves: leaves ?? tests }
+  } catch (error) {
+    return { error: `the runner's output could not be read: ${error.message}` }
+  }
+}
+
 /**
  * Overlay the oracle files and hidden tests on a copy of the snapshot, place the target's
  * dependency copy, and run the target's tests in its project directory: the hidden files plus every
@@ -170,9 +219,11 @@ export function runOracleSuite({ manifest, target, snapshotDir, materializedDir,
   const roots = protectedRoots({ repoRoot, env: parentEnv })
   assertScratchRootOutside(scratchBase, roots)
   mkdirSync(scratchBase, { recursive: true })
-  const dir = mkdtempSync(join(realish(scratchBase), 'chrono-oracle-'))
-  const reportDir = mkdtempSync(join(realish(scratchBase), 'chrono-oracle-report-'))
+  let dir = null
+  let reportDir = null
   try {
+    dir = mkdtempSync(join(realish(scratchBase), 'chrono-oracle-'))
+    reportDir = mkdtempSync(join(realish(scratchBase), 'chrono-oracle-report-'))
     assertScratchRootOutside(dir, roots)
     cpSync(snapshotDir, dir, { recursive: true, verbatimSymlinks: true })
     const hidden = (manifest.hidden ?? []).map(assertRelativeInside)
@@ -198,10 +249,12 @@ export function runOracleSuite({ manifest, target, snapshotDir, materializedDir,
     const depsDir = target.install ? join(dir, target.install.dir) : null
     const command = argvCommand(adapter.argv({ files, depsDir, reportFile, workers: target.workers }))
     const run = shell(command, { cwd: projectDir, env: gradingEnv({ parentEnv }) })
-    const { tests } = adapter.parse({ stdout: run.stdout, reportFile, files, projectDir })
-    const failures = tests.filter(t => !t.passed).map(t => t.name)
     const output = `${command}\nexit ${run.exitCode}${run.error ? ` (${run.error})` : ''}\n${tail(run.stdout)}\n${tail(run.stderr)}`
     if (run.error) return { passed: false, output }
+    const parsed = parseOutcomes(adapter, { stdout: run.stdout, reportFile, files, projectDir })
+    if (parsed.error) return { passed: false, output: `${parsed.error}\n${output}` }
+    const { tests } = parsed
+    const failures = tests.filter(t => !t.passed).map(t => t.name)
     if (tests.length === 0) return { passed: false, output: `no test outcome was reported\n${output}` }
     if (failures.length > 0 || run.exitCode !== 0) {
       const names = failures.length > 0 ? `failing tests: ${failures.join('; ')}\n` : ''
@@ -209,8 +262,7 @@ export function runOracleSuite({ manifest, target, snapshotDir, materializedDir,
     }
     return { passed: true, output: `${tests.length} tests passed` }
   } finally {
-    rmSync(dir, { recursive: true, force: true })
-    rmSync(reportDir, { recursive: true, force: true })
+    removeScratch(dir, reportDir)
   }
 }
 
@@ -219,7 +271,10 @@ export function runOracleSuite({ manifest, target, snapshotDir, materializedDir,
  * the dependency copy placed. `failed` counts failing tests and hidden files that could not load.
  * `error` is set when the run itself could not be made (a missing dependency entry, no outcome).
  *
- * @returns {{ failed: number, ran: number, error?: string }}
+ * `tests` holds every outcome, `{ name, passed }`; `leaves` holds them and the tests that did not
+ * run, as the adapter reads them, for the count of behaviours.
+ *
+ * @returns {{ failed: number, ran: number, tests?: { name: string, passed: boolean }[], leaves?: object[], error?: string }}
  */
 export function runPrecheckSuite({ manifest, target, snapshotDir, materializedDir, parentEnv = process.env, scratchBase = tmpdir(), repoRoot = CODE_ROOT }) {
   if (!target) throw new Error('runPrecheckSuite needs the task\'s target declaration')
@@ -227,9 +282,11 @@ export function runPrecheckSuite({ manifest, target, snapshotDir, materializedDi
   const roots = protectedRoots({ repoRoot, env: parentEnv })
   assertScratchRootOutside(scratchBase, roots)
   mkdirSync(scratchBase, { recursive: true })
-  const dir = mkdtempSync(join(realish(scratchBase), 'chrono-precheck-'))
-  const reportDir = mkdtempSync(join(realish(scratchBase), 'chrono-precheck-report-'))
+  let dir = null
+  let reportDir = null
   try {
+    dir = mkdtempSync(join(realish(scratchBase), 'chrono-precheck-'))
+    reportDir = mkdtempSync(join(realish(scratchBase), 'chrono-precheck-report-'))
     assertScratchRootOutside(dir, roots)
     cpSync(snapshotDir, dir, { recursive: true, verbatimSymlinks: true })
     const hidden = (manifest.hidden ?? []).map(assertRelativeInside)
@@ -252,13 +309,121 @@ export function runPrecheckSuite({ manifest, target, snapshotDir, materializedDi
     const depsDir = target.install ? join(dir, target.install.dir) : null
     const run = shell(argvCommand(adapter.argv({ files, depsDir, reportFile, workers: target.workers })), { cwd: projectDir, env: gradingEnv({ parentEnv }) })
     if (run.error) return { failed: 0, ran: 0, error: `the hidden tests could not be run (${run.error})` }
-    const { tests } = adapter.parse({ stdout: run.stdout, reportFile, files, projectDir })
+    const parsed = parseOutcomes(adapter, { stdout: run.stdout, reportFile, files, projectDir })
+    if (parsed.error) return { failed: 0, ran: 0, error: parsed.error }
+    const { tests, leaves } = parsed
     if (tests.length === 0) return { failed: 0, ran: 0, error: 'no hidden test outcome was reported' }
-    return { failed: tests.filter(t => !t.passed).length, ran: tests.length }
+    return { failed: tests.filter(t => !t.passed).length, ran: tests.length, tests, leaves }
   } finally {
-    rmSync(dir, { recursive: true, force: true })
-    rmSync(reportDir, { recursive: true, force: true })
+    removeScratch(dir, reportDir)
   }
+}
+
+/**
+ * Run test files on a copy of the snapshot with other files laid over it, through the target's
+ * runner in its project directory, the dependency copy placed. `overlays` is a list of
+ * `{ dir, paths, hint }`: files read from `dir`, later ones over earlier ones, `hint` the command
+ * that rebuilds a missing one. `files` is the checkout-relative list of test files to run.
+ *
+ * @returns {{ error: string } | { tests: { name: string, passed: boolean }[], command: string, exitCode: number|null, output: string }}
+ */
+function runFilesOnCopy({ label, task, target, snapshotDir, overlays, files, parentEnv, scratchBase, repoRoot }) {
+  const roots = protectedRoots({ repoRoot, env: parentEnv })
+  assertScratchRootOutside(scratchBase, roots)
+  mkdirSync(scratchBase, { recursive: true })
+  let dir = null
+  let reportDir = null
+  try {
+    dir = mkdtempSync(join(realish(scratchBase), `chrono-${label}-`))
+    reportDir = mkdtempSync(join(realish(scratchBase), `chrono-${label}-report-`))
+    assertScratchRootOutside(dir, roots)
+    cpSync(snapshotDir, dir, { recursive: true, verbatimSymlinks: true })
+    for (const { dir: from, paths, hint } of overlays) {
+      for (const file of paths.map(assertRelativeInside)) {
+        if (!existsSync(join(from, file))) return { error: `${file} is not materialized under ${from}; run: ${hint}` }
+        mkdirSync(dirname(join(dir, file)), { recursive: true })
+        cpSync(join(from, file), join(dir, file))
+      }
+    }
+    let projectDir
+    try {
+      projectDir = projectDirIn(dir, target)
+      placeDeps({ root: repoRoot, target, snapshotDir, treeDir: dir, command: `node bin/targets.mjs install ${target.name} --task ${task}`, env: parentEnv })
+    } catch (error) {
+      return { error: error.message }
+    }
+    const adapter = adapterOf(target)
+    const reportFile = join(reportDir, 'report.json')
+    const depsDir = target.install ? join(dir, target.install.dir) : null
+    const relative = files.map(file => relativeToProject(target, file))
+    const command = argvCommand(adapter.argv({ files: relative, depsDir, reportFile, workers: target.workers }))
+    const run = shell(command, { cwd: projectDir, env: gradingEnv({ parentEnv }) })
+    const output = `${command}\nexit ${run.exitCode}${run.error ? ` (${run.error})` : ''}\n${tail(run.stdout)}\n${tail(run.stderr)}`
+    if (run.error) return { error: output }
+    const parsed = parseOutcomes(adapter, { stdout: run.stdout, reportFile, files: relative, projectDir })
+    if (parsed.error) return { error: `${parsed.error}\n${output}` }
+    return { tests: parsed.tests, command, exitCode: run.exitCode, output }
+  } finally {
+    removeScratch(dir, reportDir)
+  }
+}
+
+/**
+ * The second answer of an open task (task-catalog "A second answer proves the tests are fair"): lay
+ * the oracle files of the task its `alternate` names over a copy of the snapshot, put the task's
+ * hidden tests over them, and run the hidden tests alone. Every one must pass. The alternate's own
+ * baseline tests are not run: it solves more than was asked, so some may differ.
+ *
+ * This is the one implementation; it materializes nothing. Each caller hands it the directories:
+ * `hiddenDir` holds the task's hidden files, `alternate.dir` the alternate's oracle files (`oracle`
+ * is their paths, `task` its id).
+ *
+ * @returns {{ passed: boolean, output: string }}
+ */
+export function runSecondAnswer({ manifest, target, snapshotDir, hiddenDir, alternate, parentEnv = process.env, scratchBase = tmpdir(), repoRoot = CODE_ROOT }) {
+  if (!target) throw new Error('runSecondAnswer needs the task\'s target declaration')
+  const task = manifest.task ?? manifest.id
+  const where = `on the second answer, from ${alternate.task}`
+  const hidden = (manifest.hidden ?? []).map(assertRelativeInside)
+  const ran = runFilesOnCopy({
+    label: 'second',
+    task,
+    target,
+    snapshotDir,
+    overlays: [
+      { dir: alternate.dir, paths: alternate.oracle ?? [], hint: `node bin/tasks.mjs materialize ${alternate.task}` },
+      { dir: hiddenDir, paths: hidden, hint: `node bin/tasks.mjs materialize ${task}` }
+    ],
+    files: hidden,
+    parentEnv,
+    scratchBase,
+    repoRoot
+  })
+  if (ran.error) return { passed: false, output: `${where}: ${ran.error}` }
+  if (ran.tests.length === 0) return { passed: false, output: `no test outcome was reported ${where}\n${ran.output}` }
+  const failures = ran.tests.filter(t => !t.passed).map(t => t.name)
+  if (failures.length > 0 || ran.exitCode !== 0) {
+    const names = failures.length > 0 ? `failing tests ${where}: ${failures.join('; ')}\n` : `the hidden tests failed ${where}\n`
+    return { passed: false, output: `${names}${ran.output}` }
+  }
+  return { passed: true, output: `${ran.tests.length} tests passed ${where}` }
+}
+
+/**
+ * Run the snapshot's own test files as they are, the hidden tests not laid over them. For a task
+ * about planted bugs none may fail, or the failing test would give a bug away.
+ *
+ * @returns {{ failed: number, ran: number, error?: string }}
+ */
+export function runSnapshotSuite({ manifest, target, snapshotDir, parentEnv = process.env, scratchBase = tmpdir(), repoRoot = CODE_ROOT }) {
+  if (!target) throw new Error('runSnapshotSuite needs the task\'s target declaration')
+  const task = manifest.task ?? manifest.id
+  const files = testFilesIn({ target, snapshotDir })
+  if (files.length === 0) return { failed: 0, ran: 0 }
+  const ran = runFilesOnCopy({ label: 'snapshot', task, target, snapshotDir, overlays: [], files, parentEnv, scratchBase, repoRoot })
+  if (ran.error) return { failed: 0, ran: 0, error: ran.error }
+  if (ran.tests.length === 0) return { failed: 0, ran: 0, error: 'no outcome was reported for the snapshot\'s own tests' }
+  return { failed: ran.tests.filter(t => !t.passed).length, ran: ran.tests.length }
 }
 
 const CODE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs']
@@ -267,34 +432,74 @@ const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/
 /**
  * What the contract leaves out of the hidden tests' imports (task-catalog "The precheck compares
  * the contract with the imports"). Messages begin `<task>: `; an empty list means nothing is missing.
+ * For an open task the contract counts as empty: only what the snapshot holds and the `entry` files
+ * may be imported, an `entry` file only by a dynamic `import()` with a literal path.
  */
 export function contractProblems({ task, manifest, target, snapshotDir, materializedDir, contract }) {
   const hidden = manifest.hidden ?? []
+  const open = manifest.style === 'open'
+  const entry = open && Array.isArray(manifest.entry) ? manifest.entry : []
   const imports = []
+  const asFile = path => join(snapshotDir, assertRelativeInside(path))
+  const held = path => existsSync(asFile(path)) && statSync(asFile(path)).isFile()
+  const extra = []
   for (const file of hidden) {
     const text = readFileSync(join(materializedDir, assertRelativeInside(file)), 'utf8')
-    for (const entry of readImports(text)) imports.push({ ...entry, file })
+    for (const item of readImports(text)) imports.push({ ...item, file })
+    if (open) extra.push(...entryImportProblems({ task, file, text, entry, held }))
   }
-  const asFile = path => join(snapshotDir, assertRelativeInside(path))
   const inGlobs = (globs, path) => matchesAny(globs, path) || CODE_EXTENSIONS.some(extension => matchesAny(globs, path + extension))
-  return checkContract({
-    task,
-    contract,
-    imports,
-    held: path => existsSync(asFile(path)) && statSync(asFile(path)).isFile(),
-    readHeld: path => {
-      try {
-        return readFileSync(asFile(path), 'utf8')
-      } catch {
-        return null
-      }
-    },
-    inSource: path => inGlobs(target.sourcePaths ?? [], path),
-    inTests: path => hidden.includes(path) || TEST_FILE.test(path) || matchesAny(target.testPaths ?? [], path)
-  })
+  return [
+    ...checkContract({
+      task,
+      contract,
+      imports,
+      held,
+      readHeld: path => {
+        try {
+          return readFileSync(asFile(path), 'utf8')
+        } catch {
+          return null
+        }
+      },
+      inSource: path => inGlobs(target.sourcePaths ?? [], path),
+      inTests: path => hidden.includes(path) || TEST_FILE.test(path) || matchesAny(target.testPaths ?? [], path),
+      open,
+      entry
+    }),
+    ...extra
+  ]
+}
+
+/**
+ * What the precheck finds wrong with an open task's tests themselves, from their outcomes on the
+ * snapshot: a behaviour no test carries, an id that is not declared, a test without an id, a
+ * behaviour already met, a test that did not run, a baseline file replaced on a runner that cannot
+ * tell files apart. It names ids and counts, never a test title. `tests` is the outcome of every
+ * hidden test on the snapshot, as the adapter's `leaves` give it.
+ *
+ * @returns {{ problems: string[], tally: object|null }}
+ */
+export function behaviourProblems({ task, manifest, target, snapshotDir, tests }) {
+  const problems = []
+  const exempt = exemptHiddenPaths({ hiddenPaths: manifest.hidden ?? [], snapshotDir })
+  if (exempt.length > 0 && runnerOf(target) !== 'vitest') {
+    problems.push(`${task}: the hidden file${exempt.length === 1 ? '' : 's'} ${exempt.join(', ')} ${exempt.length === 1 ? 'is' : 'are'} also held by the snapshot, and the ${runnerOf(target)} runner does not name a test by its file; only vitest does`)
+  }
+  const declared = manifest.behaviours
+  if (!declared || typeof declared !== 'object' || Object.keys(declared).length === 0) return { problems, tally: null }
+  const tally = tallyBehaviours({ declared, tests, exempt: exempt.map(path => relativeToProject(target, path)) })
+  if (tally.untested.length > 0) problems.push(`${task}: no hidden test carries ${tally.untested.join(', ')}; every declared behaviour needs a test`)
+  if (tally.undeclared.length > 0) problems.push(`${task}: hidden tests carry ${tally.undeclared.join(', ')}, which task.json does not declare`)
+  if (tally.untagged > 0) problems.push(`${task}: ${tally.untagged} hidden test${tally.untagged === 1 ? '' : 's'} carry no single behaviour id at the start of the title, or sit under a describe title that carries one`)
+  if (tally.notRun > 0) problems.push(`${task}: ${tally.notRun} hidden test${tally.notRun === 1 ? '' : 's'} did not run (skipped or todo); a test that does not run can never meet its behaviour`)
+  const met = Object.keys(declared).filter(id => !tally.unmet.includes(id))
+  if (met.length > 0) problems.push(`${task}: ${met.join(', ')} already met on the snapshot; a behaviour must fail before the work is done`)
+  return { problems, tally }
 }
 
 function readManifest(task, root) {
+  if (!TASK_ID_PATTERN.test(String(task ?? ''))) throw new Error(`${JSON.stringify(task)} is not a task id; use letters, digits, _ and -, starting with a letter or digit`)
   const manifest = JSON.parse(readFileSync(join(root, 'tasks', task, 'task.json'), 'utf8'))
   return { ...manifest, task: manifest.task ?? task }
 }
@@ -340,13 +545,26 @@ async function commandOracle({ arg, root, env, log, error }) {
       const manifest = readManifest(task, root)
       const target = targetOf(manifest, targets)
       const snapshot = await ensureSnapshot({ root, target, manifest, env })
+      const alternateManifest = typeof manifest.alternate === 'string' ? readManifest(manifest.alternate, root) : null
       const result = await oracleCheck({
         manifest,
         snapshotHash: snapshotHash(snapshot.dir),
         cacheFile: oracleCacheFile(root, target),
+        alternate: alternateManifest ? alternateIdentity(alternateManifest) : null,
         run: async () => {
           const { dir } = await materializeTask({ manifest, repo: repoPath(target, env), target, cacheDir: cacheDir(root, target) })
-          return runOracleSuite({ manifest, target, snapshotDir: snapshot.dir, materializedDir: dir, parentEnv: env, repoRoot: root })
+          const first = runOracleSuite({ manifest, target, snapshotDir: snapshot.dir, materializedDir: dir, parentEnv: env, repoRoot: root })
+          if (!first.passed || !alternateManifest) return first
+          const second = await materializeTask({ manifest: alternateManifest, repo: repoPath(target, env), target, cacheDir: cacheDir(root, target) })
+          return runSecondAnswer({
+            manifest,
+            target,
+            snapshotDir: snapshot.dir,
+            hiddenDir: dir,
+            alternate: { task: alternateManifest.task, dir: second.dir, oracle: alternateIdentity(alternateManifest).oracle },
+            parentEnv: env,
+            repoRoot: root
+          })
         }
       })
       log(result.message)
@@ -382,16 +600,39 @@ async function commandPrecheck({ arg, root, env, log, error }) {
       } else {
         log(`${task}: precheck: ${suite.failed} of ${suite.ran} hidden tests fail without the oracle files`)
       }
+      const open = manifest.style === 'open'
       let contract = ''
-      try {
-        contract = readFileSync(join(root, 'tasks', task, 'contract.md'), 'utf8')
-      } catch {
-        // a missing contract names nothing, so every import is reported below
+      if (!open) {
+        try {
+          contract = readFileSync(join(root, 'tasks', task, 'contract.md'), 'utf8')
+        } catch {
+          // a missing contract names nothing, so every import is reported below
+        }
       }
       const missing = contractProblems({ task, manifest, target, snapshotDir: snapshot.dir, materializedDir: dir, contract })
       for (const problem of missing) error(problem)
       if (missing.length > 0) ok = false
+      else if (open) log(`${task}: the hidden tests import only what the snapshot holds and the entry files, which they load inside a test`)
       else log(`${task}: contract.md names every module and export the hidden tests import that the snapshot lacks`)
+      if (open && !suite.error) {
+        const checked = behaviourProblems({ task, manifest, target, snapshotDir: snapshot.dir, tests: suite.leaves ?? suite.tests ?? [] })
+        for (const problem of checked.problems) error(problem)
+        if (checked.problems.length > 0) ok = false
+        else if (checked.tally) log(`${task}: precheck: ${checked.tally.total} behaviours declared, each tested and none met on the snapshot`)
+        const kinds = new Set(Object.values(manifest.behaviours ?? {}))
+        if (kinds.has('reported') || kinds.has('unreported')) {
+          const own = runSnapshotSuite({ manifest, target, snapshotDir: snapshot.dir, parentEnv: env, repoRoot: root })
+          if (own.error) {
+            ok = false
+            error(`${task}: precheck FAILED: ${own.error}`)
+          } else if (own.failed > 0) {
+            ok = false
+            error(`${task}: precheck FAILED: ${own.failed} of ${own.ran} tests of the snapshot fail; a failing test would give a planted bug away`)
+          } else {
+            log(`${task}: precheck: all ${own.ran} tests of the snapshot pass`)
+          }
+        }
+      }
       if (!ok) failed += 1
     } catch (problem) {
       failed += 1

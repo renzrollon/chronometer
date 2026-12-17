@@ -137,11 +137,28 @@ function scopeLines(entry) {
   return added === null || removed === null ? null : added + removed
 }
 
+/** The behaviour tally a ledger row records under `hidden.behaviours`, or null when it holds none. */
+function behavioursOf(value) {
+  if (!value || typeof value !== 'object') return null
+  const met = finite(value.met)
+  const total = finite(value.total)
+  if (met === null || total === null || total <= 0) return null
+  const kinds = {}
+  for (const [kind, entry] of Object.entries(value.kinds && typeof value.kinds === 'object' ? value.kinds : {})) {
+    const kindMet = finite(entry?.met)
+    const kindTotal = finite(entry?.total)
+    if (kindMet !== null && kindTotal !== null) kinds[kind] = { met: kindMet, total: kindTotal }
+  }
+  return { met, total, kinds, unmet: Array.isArray(value.unmet) ? value.unmet.filter(id => typeof id === 'string') : [] }
+}
+
 function toRun(row) {
   const hidden = row.hidden && typeof row.hidden === 'object' ? row.hidden : null
   const total = finite(hidden?.total)
   const passed = finite(hidden?.passed)
-  const fraction = total !== null && total > 0 && passed !== null ? passed / total : null
+  // A row that records behaviours is counted by them: the share met, not the share of tests passed.
+  const behaviours = behavioursOf(hidden?.behaviours)
+  const fraction = behaviours ? behaviours.met / behaviours.total : total !== null && total > 0 && passed !== null ? passed / total : null
   return {
     id: runIdOf(row),
     task: row.task,
@@ -151,7 +168,8 @@ function toRun(row) {
     reason: row.reason ?? null,
     pass: typeof hidden?.pass === 'boolean' ? hidden.pass : null,
     fraction,
-    fractionText: fraction === null ? 'unobserved' : `${passed}/${total}`,
+    fractionText: behaviours ? `${behaviours.met}/${behaviours.total} behaviours` : fraction === null ? 'unobserved' : `${passed}/${total}`,
+    behaviours,
     cost: finite(row.cost?.usd),
     wallMs: finite(row.wallMs),
     tokens: row.tokens && typeof row.tokens === 'object' ? row.tokens : {},
@@ -167,6 +185,83 @@ function toRun(row) {
     static: Array.isArray(row.static) ? row.static : [],
     steps: Array.isArray(row.steps) ? row.steps.filter(step => step && typeof step === 'object') : []
   }
+}
+
+/**
+ * The basis of the hidden fraction is the task's, not the row's: once any row of a task records
+ * behaviours, a row of that task that records none has no fraction to average with them, so it is
+ * `unobserved`, with the reason, rather than counted by test.
+ */
+function oneBasisPerTask(runs) {
+  const byBehaviour = new Set(runs.filter(run => run.behaviours).map(run => run.task))
+  return runs.map(run => {
+    if (run.behaviours || !byBehaviour.has(run.task) || run.fraction === null) return run
+    return { ...run, fraction: null, fractionText: 'unobserved: the row records no behaviour tally, and the task is counted by behaviour' }
+  })
+}
+
+// --- behaviours (design 11) -------------------------------------------------------
+
+/**
+ * Per task and arm, over the scored runs whose rows record behaviours: the mean number met out of
+ * those declared, the same for each kind, and how many of those runs left each id unmet. Empty when
+ * no row of the phase records any, so an old phase reports as it did.
+ */
+function behaviourStats(runs, arms, tasks) {
+  const rows = []
+  for (const task of tasks) {
+    for (const arm of arms) {
+      const scored = runs.filter(run => run.task === task && run.arm === arm && isScored(run.status))
+      const counted = scored.filter(run => run.behaviours)
+      if (counted.length === 0) continue
+      const total = Math.max(...counted.map(run => run.behaviours.total))
+      const kinds = []
+      for (const run of counted) for (const kind of Object.keys(run.behaviours.kinds)) if (!kinds.includes(kind)) kinds.push(kind)
+      const unmet = new Map()
+      for (const run of counted) for (const id of run.behaviours.unmet) unmet.set(id, (unmet.get(id) ?? 0) + 1)
+      rows.push({
+        task,
+        arm,
+        scored: scored.length,
+        counted: counted.length,
+        met: mean(counted.map(run => run.behaviours.met)),
+        total,
+        kinds: kinds.map(kind => {
+          const have = counted.filter(run => run.behaviours.kinds[kind])
+          return { kind, met: mean(have.map(run => run.behaviours.kinds[kind].met)), total: Math.max(...have.map(run => run.behaviours.kinds[kind].total)) }
+        }),
+        unmet: [...unmet.entries()].sort(([a], [b]) => naturalOrder(a, b)).map(([id, runsUnmet]) => ({ id, runs: runsUnmet }))
+      })
+    }
+  }
+  return rows
+}
+
+/** The `## Behaviours` section, or nothing when no row of the phase records behaviours. */
+function appendBehaviours(lines, label, runs, tasks, stats) {
+  if (!runs.some(run => run.behaviours)) return
+  lines.push('## Behaviours', '')
+  if (stats.length === 0) lines.push('No scored run records behaviours.', '')
+  else {
+    table(
+      lines,
+      'Behaviours met (mean over scored runs that record them)',
+      label,
+      ['Task', 'Arm', 'scored', 'counted', 'met', 'by kind', 'left unmet (runs of counted)'],
+      stats.map(r => [
+        r.task,
+        r.arm,
+        r.scored,
+        r.counted,
+        `${fmt(r.met, 1)} of ${r.total}`,
+        r.kinds.map(k => `${fmt(k.met, 1)} of ${k.total} ${k.kind}`).join(', '),
+        r.unmet.map(u => `${u.id} ${u.runs}/${r.counted}`).join(', ') || '–'
+      ])
+    )
+  }
+  const byBehaviour = tasks.filter(task => runs.some(run => run.task === task && run.behaviours))
+  const byTest = tasks.filter(task => !byBehaviour.includes(task))
+  lines.push(`Hidden pass fractions are counted by behaviour for ${byBehaviour.join(', ')} and by test for ${byTest.length ? byTest.join(', ') : 'no task'}.`, '')
 }
 
 // --- stages (design D21, D26) -----------------------------------------------------
@@ -593,7 +688,7 @@ function droppedLine(entries, nameOf) {
 const WORKFLOW_COMPLETE_NOTE =
   'workflow-complete depends on the arm\'s recipe: an arm that names a task list is judged on every task in it being checked, and any other arm on its evidence files existing.'
 
-function renderMarkdown({ phase, seed, smoke, label, runs, arms, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages }) {
+function renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours }) {
   const lines = []
   const phaseId = phase?.id ?? 'unknown'
   lines.push(`# Workflow eval report: ${phaseId}`, '')
@@ -616,6 +711,7 @@ function renderMarkdown({ phase, seed, smoke, label, runs, arms, perTask, perArm
       ['Run', 'Task', 'Arm', 'Rep', 'Status', 'Reason', 'Hidden', 'Cost (USD)', 'Wall (s)'],
       runs.map(run => [run.id, run.task, run.arm, run.rep, run.status, run.reason ?? '', run.fractionText, fmt(run.cost, 3), fmt(run.wallMs === null ? null : run.wallMs / 1000, 1)])
     )
+    appendBehaviours(lines, label, runs, tasks, behaviours)
     appendStages(lines, label, runs, arms, true, [])
     appendStatic(lines, label, statics, staticsByArm)
     return lines.join('\n') + '\n'
@@ -723,6 +819,8 @@ function renderMarkdown({ phase, seed, smoke, label, runs, arms, perTask, perArm
     perTask.map(r => [r.task, r.arm, r.scored, ...TOKEN_CLASSES.map(([key]) => fmtCI(r.tokens[key], 0))])
   )
 
+  appendBehaviours(lines, label, runs, tasks, behaviours)
+
   // Per-arm
   lines.push('## Per-arm', '')
   table(
@@ -823,7 +921,7 @@ function appendJudged(lines, label, judgedData) {
 export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = null }) {
   const smoke = phase?.id === 'phase-0' || phase?.smoke === true
   const label = phaseLabel(phase, smoke)
-  const runs = rows.map(toRun)
+  const runs = oneBasisPerTask(rows.map(toRun))
   const arms = orderArms(runs.map(run => run.arm))
   const tasks = [...new Set(runs.map(run => run.task))].sort(naturalOrder)
   const criteriaIds = criteriaIdsOf(runs)
@@ -843,11 +941,12 @@ export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = n
   const comparisons = pairs.filter(entry => entry.against === BASELINE_ARM)
   const judgedData = smoke ? null : buildJudged(judged, runs, arms)
   const stages = smoke ? [] : stageStats(runs, arms)
+  const behaviours = behaviourStats(runs, arms, tasks)
 
   const svg = {}
   for (const task of tasks) svg[task] = plotFor(task, runs.filter(run => run.task === task), judgedData, judged)
 
-  const markdown = renderMarkdown({ phase, seed, smoke, label, runs, arms, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages })
+  const markdown = renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours })
   const data = {
     phase: phase?.id ?? null,
     label: smoke ? 'smoke' : phase?.partial ? 'partial' : 'complete',
@@ -860,6 +959,7 @@ export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = n
     pairs,
     comparisons,
     stages,
+    ...(behaviours.length ? { behaviours } : {}),
     judged: judgedData
   }
   return { markdown, svg, data }

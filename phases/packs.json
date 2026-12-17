@@ -1,0 +1,27 @@
+{
+  "id": "packs",
+  "arms": [
+    "vibe",
+    "spec-kit",
+    "superpowers",
+    "mattpocock"
+  ],
+  "tasks": [
+    "T5",
+    "T8",
+    "griddle-5",
+    "griddle-6"
+  ],
+  "repetitions": 1,
+  "model": "claude-opus-5-5",
+  "effort": "high",
+  "cli": "2.1.337",
+  "permissionMode": "bypassPermissions",
+  "authVar": "CLAUDE_CODE_OAUTH_TOKEN",
+  "workRoot": "/tmp/chronometer-work",
+  "ceilingUsd": 600,
+  "stepBudgetUsd": 100,
+  "stepMaxTurns": 2000,
+  "stepWallClockMinutes": 120,
+  "gateRepeatLimit": 3
+}

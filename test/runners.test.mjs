@@ -38,6 +38,25 @@ const TAP = [
   '# fail 1'
 ].join('\n')
 
+// Real `node --test --test-reporter=tap` output (Node 22) of a describe 'B1: group' holding 'counts',
+// a skipped 'B2: later' and a describe 'inner' holding 'B4: deep', then a top-level 'B3: top'.
+const NESTED_TAP = [
+  'TAP version 13',
+  '# Subtest: B1: group',
+  '    # Subtest: counts',
+  '    ok 1 - counts',
+  '    # Subtest: B2: later',
+  '    ok 2 - B2: later # SKIP',
+  '    # Subtest: inner',
+  '        # Subtest: B4: deep',
+  '        ok 1 - B4: deep',
+  '    ok 3 - inner',
+  'ok 1 - B1: group',
+  '# Subtest: B3: top',
+  'ok 2 - B3: top',
+  '1..2'
+].join('\n')
+
 const threeTests = (dir) => ({
   testResults: [
     fileEntry(dir, 'test/a.test.ts', 'failed', [
@@ -77,8 +96,23 @@ describe('node-test adapter', () => {
   })
 
   it('parse yields no outcomes from unreadable output', () => {
-    assert.deepEqual(nodeTest.parse({ stdout: 'garbage' }), { tests: [], skipped: 0, todo: 0 })
-    assert.deepEqual(nodeTest.parse({}), { tests: [], skipped: 0, todo: 0 })
+    assert.deepEqual(nodeTest.parse({ stdout: 'garbage' }), { tests: [], leaves: [], skipped: 0, todo: 0 })
+    assert.deepEqual(nodeTest.parse({}), { tests: [], leaves: [], skipped: 0, todo: 0 })
+  })
+
+  it('leaves give each test its own title, its describe titles and whether it ran; tests stay as they were', () => {
+    const out = nodeTest.parse({ stdout: NESTED_TAP })
+    assert.deepEqual(out.tests, [
+      { name: 'counts', passed: true },
+      { name: 'B4: deep', passed: true },
+      { name: 'B3: top', passed: true }
+    ])
+    assert.deepEqual(out.leaves, [
+      { name: 'counts', title: 'counts', ancestors: ['B1: group'], passed: true, ran: true },
+      { name: 'B2: later', title: 'B2: later', ancestors: ['B1: group'], passed: false, ran: false },
+      { name: 'B4: deep', title: 'B4: deep', ancestors: ['B1: group', 'inner'], passed: true, ran: true },
+      { name: 'B3: top', title: 'B3: top', ancestors: [], passed: true, ran: true }
+    ])
   })
 
   it('counts reads printed counts', () => {
@@ -159,10 +193,11 @@ describe('vitest adapter', () => {
     })
     const out = vitest.parse({ reportFile, files: ['test/broken.test.ts'], projectDir })
     assert.deepEqual(out.tests, [{ name: 'test/broken.test.ts', passed: false }])
+    assert.deepEqual(out.leaves, [{ name: 'test/broken.test.ts', title: '', ancestors: [], passed: false, ran: true }])
   })
 
   it('an unreadable or missing report returns no outcomes', () => {
-    const empty = { tests: [], skipped: 0, todo: 0 }
+    const empty = { tests: [], leaves: [], skipped: 0, todo: 0 }
     const args = { files: ['test/a.test.ts'], projectDir: root }
     assert.deepEqual(vitest.parse({ ...args, reportFile: join(root, 'missing.json') }), empty)
     assert.deepEqual(vitest.parse({ ...args, reportFile: report('bad.json', '{not json') }), empty)
@@ -177,6 +212,24 @@ describe('vitest adapter', () => {
     const out = vitest.parse({ reportFile, files: ['test/a.test.ts'], projectDir })
     assert.equal(out.tests.length, 1)
     assert.equal(out.skipped, 1)
+  })
+
+  it('leaves keep the own title apart from the describe titles, and hold the tests that did not run', () => {
+    const projectDir = join(root, 'co5')
+    const reportFile = report('leaves.json', {
+      testResults: [fileEntry(projectDir, 'test/a.test.ts', 'passed', [
+        assertion('counts', 'passed', ['B1: group']),
+        assertion('B2: later', 'skipped'),
+        assertion('B3: soon', 'todo')
+      ])]
+    })
+    const out = vitest.parse({ reportFile, files: ['test/a.test.ts'], projectDir })
+    assert.deepEqual(out.tests, [{ name: 'test/a.test.ts > B1: group counts', passed: true }])
+    assert.deepEqual(out.leaves, [
+      { name: 'test/a.test.ts > B1: group counts', title: 'counts', ancestors: ['B1: group'], passed: true, ran: true },
+      { name: 'test/a.test.ts > B2: later', title: 'B2: later', ancestors: [], passed: false, ran: false },
+      { name: 'test/a.test.ts > B3: soon', title: 'B3: soon', ancestors: [], passed: false, ran: false }
+    ])
   })
 
   it('a file that was not requested is left out, even when its name starts with the requested one', () => {

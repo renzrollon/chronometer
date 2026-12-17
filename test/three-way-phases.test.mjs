@@ -1,5 +1,5 @@
-// Pins the two shipped three-way phases (change three-way-comparison; eval-report "Three-way phases
-// are shipped"; design D5, D22).
+// Pins the two shipped three-way phases (change three-way-comparison; eval-report "Three-way phases as
+// shipped"; design D5, D22).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'

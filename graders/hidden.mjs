@@ -9,6 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
+import { tallyBehaviours } from '../lib/behaviours.mjs'
 import { STATUS, criterion } from '../lib/criterion.mjs'
 import { gradingEnv } from '../lib/env.mjs'
 import { adapterOf } from '../lib/runners/index.mjs'
@@ -66,9 +67,15 @@ export function verdict(run, fields) {
  * target's runner. `dir` must be this grader's own checkout of HEAD: the copy destroys the arm's
  * version of any file it replaces (design D26).
  *
- * @param {{ dir: string, hiddenDir: string, hiddenPaths: string[], snapshotDir: string, target: object, oracle?: boolean, parentEnv?: object }} o
+ * `behaviours` is the task's declared behaviours ({ B1: 'stated', ... }); when it holds any, the
+ * criterion also carries `behaviours`, the tally of those a run met (lib/behaviours.mjs). `exempt`
+ * is the hidden paths, relative to the checkout, that the snapshot also holds: their tests still
+ * count for the status and the test counts, and the tally ignores them. A task that declares none
+ * gets a criterion exactly as before.
+ *
+ * @param {{ dir: string, hiddenDir: string, hiddenPaths: string[], snapshotDir: string, target: object, behaviours?: object|null, exempt?: string[], oracle?: boolean, parentEnv?: object }} o
  */
-export function gradeHiddenFailToPass({ dir, hiddenDir, hiddenPaths, snapshotDir, target, oracle = false, parentEnv = process.env }) {
+export function gradeHiddenFailToPass({ dir, hiddenDir, hiddenPaths, snapshotDir, target, behaviours = null, exempt = [], oracle = false, parentEnv = process.env }) {
   const id = 'hidden-fail-to-pass'
   const gate = executionGate({ oracle, parentEnv })
   if (!gate.allowed) return criterion(id, { status: STATUS.UNOBSERVED, detail: gate.reason })
@@ -88,6 +95,16 @@ export function gradeHiddenFailToPass({ dir, hiddenDir, hiddenPaths, snapshotDir
   const run = runTargetTests({ target, dir, files, parentEnv })
   const fields = outcomeFields(run)
   const { status, why } = verdict(run, fields)
+  let behaviourFields = {}
+  if (behaviours && typeof behaviours === 'object' && Object.keys(behaviours).length > 0) {
+    // `leaves` also holds the tests that did not run, so a skipped test leaves its behaviour unmet.
+    const { met, total, kinds, unmet } = tallyBehaviours({
+      declared: behaviours,
+      tests: run.leaves ?? run.tests,
+      exempt: exempt.map((path) => relativeToProject(target, path))
+    })
+    behaviourFields = { behaviours: { met, total, kinds, unmet } }
+  }
   return criterion(id, {
     status,
     command: run.command,
@@ -96,6 +113,7 @@ export function gradeHiddenFailToPass({ dir, hiddenDir, hiddenPaths, snapshotDir
     ...fields,
     // all-or-nothing is the criterion's own status; the fraction is the partial credit
     allOrNothing: status === STATUS.PASS ? 'pass' : 'fail',
-    skipped: run.skipped
+    skipped: run.skipped,
+    ...behaviourFields
   })
 }

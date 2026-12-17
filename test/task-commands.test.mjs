@@ -328,7 +328,9 @@ describe('validate', () => {
   test('prints the task count and the target count of the shipped catalog', async () => {
     const out = []
     assert.equal(await main(['validate'], { env: {}, log: line => out.push(line), error: line => out.push(line) }), 0, out.join('\n'))
-    const griddle = readdirSync(join(CODE_ROOT, 'tasks')).filter(name => /^griddle-\d+$/.test(name)).length
-    assert.deepEqual(out, [`catalog valid: ${10 + griddle} tasks, 2 targets`])
+    // kettle's ten, griddle-1 to griddle-6, and every other folder of tasks/ as an open task
+    const folders = readdirSync(join(CODE_ROOT, 'tasks'), { withFileTypes: true }).filter(entry => entry.isDirectory()).length
+    assert.equal(folders >= 16, true)
+    assert.deepEqual(out, [`catalog valid: ${folders} tasks, 2 targets`])
   })
 })

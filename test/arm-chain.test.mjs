@@ -656,3 +656,249 @@ test('a shell step without callShell is refused by name', async () => {
     /shell/
   )
 })
+
+// --- an arm with no task list, and the fired check after the first call (change add-pack-arms, task 1.1) ----
+// A fixture pack arm written here: two steps, a plugin it declares, a plan file it discovers and no task
+// list. The scripted callClaude writes plan and source files; nothing is spawned.
+
+const PACK_PLUGIN = 'fixpack'
+const PACK_SKILLS = ['fixpack-plan', 'fixpack-build']
+const PLAN = 'docs/plans/p.md'
+const PACK_TARGET = { name: 'plain', sourcePaths: ['src/**'] }
+
+const packArm = () => ({
+  name: 'fixpack',
+  load: { method: 'none' },
+  expectedPlugins: [PACK_PLUGIN],
+  expectedSkills: ['fixpack-*'],
+  bootstrapMarker: null,
+  commits: true,
+  discover: { planFile: { glob: 'docs/plans/*.md' } },
+  evidence: ['docs/plans/*.md'],
+  steps: [
+    {
+      kind: 'claude',
+      stage: 'plan',
+      flags: [],
+      resume: 'none',
+      prompt: '/fixpack:plan {brief}',
+      repeatUntil: { glob: 'docs/plans/*.md', max: 2, continuePrompt: 'Go on to the written plan.' }
+    },
+    { kind: 'claude', stage: 'implement', flags: [], resume: 'last', prompt: 'Implement the plan at {planFile}.' }
+  ]
+})
+
+/** A call's events with the pack's plugin and skills listed, and optionally an assistant text turn. */
+function packReply(text, { session = 'sess-pack', plugins = [PACK_PLUGIN], skills = [...BUILTIN, ...PACK_SKILLS], assistant, subtype, isError } = {}) {
+  const events = stream({ text, session, skills, subtype, isError })
+  events[0] = { ...events[0], plugins }
+  if (assistant) events.splice(1, 0, { type: 'assistant', message: { id: `m-${Math.random()}`, content: [{ type: 'text', text: assistant }] } })
+  return { run: WHOLE_RUN, events }
+}
+
+const writeFile = (workDir, path, text) => {
+  mkdirSync(dirname(join(workDir, path)), { recursive: true })
+  writeFileSync(join(workDir, path), text)
+}
+const writePlan = workDir => writeFile(workDir, PLAN, '# plan\n\n- [ ] one box nobody ticks\n')
+
+/**
+ * Run the fixture pack arm. `plan` and `implement` list each stage's calls in order, the last serving
+ * every later call. `mutate(arm)` edits the arm before the chain reads it.
+ */
+async function packChain({ plan, implement, mutate, target = PACK_TARGET } = {}) {
+  const armDir = join(tempDir(), 'fixpack')
+  mkdirSync(armDir, { recursive: true })
+  writeFileSync(join(armDir, 'CLAUDE.append.md'), 'Autonomy block.\n')
+  const arm = packArm()
+  mutate?.(arm)
+
+  const workDir = tempDir()
+  git(workDir, ['init', '--quiet', '--initial-branch=main'])
+  writeFile(workDir, 'README.md', 'base\n')
+  writeFile(workDir, 'src/existing.mjs', 'export const x = 1\n')
+  git(workDir, ['add', '-A'])
+  git(workDir, ['commit', '--quiet', '--no-verify', '--no-gpg-sign', '-m', 'baseline'])
+
+  const plans = {
+    plan: plan ?? [({ workDir: w }) => (writePlan(w), packReply('Plan written.'))],
+    implement: implement ?? [() => packReply('Implemented.')]
+  }
+  const used = {}
+  const calls = []
+  const callClaude = async call => {
+    const list = plans[call.stage]
+    const index = Math.min(used[call.stage] ?? 0, list.length - 1)
+    used[call.stage] = (used[call.stage] ?? 0) + 1
+    calls.push({ stage: call.stage, prompt: call.prompt, sessionId: call.sessionId })
+    return list[index]({ workDir, call })
+  }
+  const out = await runArmChain({
+    callClaude,
+    arm,
+    armDir,
+    armName: 'fixpack',
+    workDir,
+    cfgDir: tempDir(),
+    stageNames: 'declared',
+    target,
+    vars: { brief: 'BRIEF TEXT', task: 'T1', cfg: null },
+    builtinSkills: BUILTIN,
+    gateLimit: 3,
+    permissionMode: 'bypassPermissions'
+  })
+  return { out, calls, of: stage => calls.filter(c => c.stage === stage), workDir }
+}
+
+const commitAll = (workDir, subject) => {
+  git(workDir, ['add', '-A'])
+  git(workDir, ['commit', '--quiet', '--no-verify', '--no-gpg-sign', '-m', subject])
+}
+
+test('an arm with no task list passes with a committed source file, and the answer claims no task count', async () => {
+  const implement = [({ workDir }) => (writeFile(workDir, 'src/new.mjs', 'export const y = 2\n'), commitAll(workDir, 'build it'), packReply('Implemented.'))]
+  const { out } = await packChain({ implement })
+  assert.deepEqual(out.stages.map(s => [s.name, s.outcome]), [['plan', 'done'], ['implement', 'done']])
+  assert.equal(out.pass, true, out.answer)
+  assert.match(out.answer, /^yes/)
+  assert.equal(out.sourceChanged, 1)
+  assert.equal(out.tasksChecked, 'unobserved')
+  assert.equal(out.tasksTotal, 'unobserved')
+  assert.equal(out.unreadable.tasks, 'the arm declares no task list')
+  assert.doesNotMatch(out.answer, /\d+\/\d+|tasks/)
+  assert.ok(out.answer.includes(PLAN), 'the answer names the plan file')
+})
+
+test('an arm with no task list passes with an untracked source file that was never committed', async () => {
+  const implement = [({ workDir }) => (writeFile(workDir, 'src/loose.mjs', 'export const z = 3\n'), packReply('Implemented.'))]
+  const { out } = await packChain({ implement })
+  assert.equal(out.pass, true, out.answer)
+  assert.equal(out.sourceChanged, 1)
+})
+
+test('an arm with no task list counts staged, unstaged and committed source files, and not files outside the source paths', async () => {
+  const implement = [({ workDir }) => {
+    writeFile(workDir, 'src/existing.mjs', 'export const x = 2\n')
+    writeFile(workDir, 'src/staged.mjs', 'export const s = 1\n')
+    git(workDir, ['add', 'src/staged.mjs'])
+    writeFile(workDir, 'src/committed.mjs', 'export const c = 1\n')
+    git(workDir, ['add', 'src/committed.mjs'])
+    git(workDir, ['commit', '--quiet', '--no-verify', '--no-gpg-sign', '-m', 'part'])
+    writeFile(workDir, 'notes/outside.md', 'not source\n')
+    return packReply('Implemented.')
+  }]
+  const { out } = await packChain({ implement })
+  assert.equal(out.sourceChanged, 3)
+  assert.equal(out.pass, true)
+})
+
+test('an arm with no task list answers no, saying that no source file changed, when only the plan exists', async () => {
+  const { out } = await packChain()
+  assert.deepEqual(outcomes(out), ['done', 'done'])
+  assert.equal(out.pass, false)
+  assert.match(out.answer, /^no/)
+  assert.match(out.answer, /no source file changed/)
+  assert.equal(out.sourceChanged, 0)
+  assert.equal(out.tasksChecked, 'unobserved')
+})
+
+// M8: changedSource's git calls carry a timeout; a git that fails or is killed ends the probe unobserved, never thrown.
+test('an arm with no task list is unobserved, with the reason, when the changed source files cannot be listed', async () => {
+  // The scaffold commit is the diff's base: once its object is gone, `git diff <base>` fails while
+  // the calls on HEAD that the chain makes between steps still work.
+  const implement = [({ workDir }) => {
+    const base = git(workDir, ['log', '-1', '--format=%H', '--grep=^scaffold:'])
+    writeFile(workDir, 'src/new.mjs', 'export const y = 2\n')
+    commitAll(workDir, 'build it')
+    rmSync(join(workDir, '.git', 'objects', base.slice(0, 2), base.slice(2)), { force: true })
+    return packReply('Implemented.')
+  }]
+  const { out } = await packChain({ implement })
+  assert.equal(out.pass, undefined, out.answer)
+  assert.match(out.answer, /^unobserved: every stage is done, but the changed source files could not be listed: git diff/)
+  assert.equal(out.unreadable.source, out.unobserved)
+  assert.equal('sourceChanged' in out, false)
+})
+
+test('the work is named by discover.change when the arm declares it, else by the first declared token', async () => {
+  const named = await packChain({
+    mutate: arm => {
+      arm.discover = { planFile: arm.discover.planFile, change: { glob: 'docs/plans/*.md', lastSegment: true } }
+    }
+  })
+  assert.equal(named.out.change, 'p.md')
+  const byToken = await packChain()
+  assert.equal(byToken.out.change, PLAN)
+})
+
+test('an arm with a task list keeps its verdict fields: no sourceChanged, and the task counts are read', async () => {
+  const implement = [({ workDir }) => (writeFile(workDir, 'docs/plans/tasks.md', '- [x] a\n- [x] b\n'), packReply('Implemented.'))]
+  const { out } = await packChain({ implement, mutate: arm => { arm.taskList = 'docs/plans/tasks.md' } })
+  assert.equal('sourceChanged' in out, false)
+  assert.equal(out.tasksChecked, 2)
+  assert.equal(out.tasksTotal, 2)
+  assert.equal(out.pass, true)
+  assert.match(out.answer, /^yes: every stage is done and 2\/2 tasks of /)
+})
+
+test('an init without the plugin ends a first stage with an unmet repeat as not fired after one call, naming the plugin and not the predicate', async () => {
+  const plan = [() => packReply('I wrote nothing.', { plugins: [] })]
+  const { out, calls } = await packChain({ plan })
+  assert.deepEqual(outcomes(out), ['not fired', 'not run'])
+  assert.equal(calls.length, 1, 'no continue prompt was sent')
+  assert.match(out.stages[0].reason, /fixpack/)
+  assert.match(out.answer, /^no/)
+  assert.match(out.answer, /plan not fired/)
+  assert.match(out.answer, /fixpack/)
+  assert.doesNotMatch(out.answer, /repeat|unmet|docs\/plans/)
+  assert.equal(out.pass, false)
+})
+
+test('the same init on a call that is capped is still not fired', async () => {
+  const plan = [() => packReply('out of turns', { plugins: [], subtype: 'error_max_turns', isError: true })]
+  const { out, calls } = await packChain({ plan })
+  assert.equal(out.stages[0].outcome, 'not fired')
+  assert.match(out.answer, /fixpack/)
+  assert.equal(calls.length, 1)
+})
+
+test('with the plugin listed, a first stage repeats as before', async () => {
+  const plan = [
+    () => packReply('Which approach?'),
+    ({ workDir }) => (writePlan(workDir), packReply('Plan written.'))
+  ]
+  const { out, of, calls } = await packChain({ plan })
+  assert.equal(of('plan').length, 2)
+  assert.equal(of('plan')[1].prompt, 'Go on to the written plan.')
+  assert.equal(out.stages[0].outcome, 'done')
+  assert.equal(calls.length, 3)
+})
+
+test('a first stage that stalls on its repeat with the plugin listed is stalled, naming the predicate', async () => {
+  const plan = [() => packReply('Still thinking.')]
+  const { out, of } = await packChain({ plan })
+  assert.equal(of('plan').length, 3)
+  assert.equal(out.stages[0].outcome, 'stalled')
+  assert.match(out.stages[0].reason, /^repeat: docs\/plans\/\*\.md unmet after 2/)
+})
+
+const MARKER = { type: 'text', match: 'FIXPACK-BOOTSTRAP' }
+
+test('a first stage that stalls without the bootstrap marker is not fired, not stalled', async () => {
+  const plan = [() => packReply('Still thinking.', { assistant: 'Nothing special here.' })]
+  const { out, of } = await packChain({ plan, mutate: arm => { arm.bootstrapMarker = MARKER } })
+  assert.equal(of('plan').length, 3, 'the load part passed, so the repeats ran')
+  assert.equal(out.stages[0].outcome, 'not fired')
+  assert.match(out.stages[0].reason, /bootstrap marker/)
+  assert.match(out.answer, /bootstrap marker/)
+  assert.equal(out.pass, false)
+})
+
+test('a bootstrap marker that shows only in the second call of the first stage leaves it done', async () => {
+  const plan = [
+    () => packReply('Which approach?', { assistant: 'Thinking.' }),
+    ({ workDir }) => (writePlan(workDir), packReply('Plan written.', { assistant: 'FIXPACK-BOOTSTRAP loaded.' }))
+  ]
+  const { out } = await packChain({ plan, mutate: arm => { arm.bootstrapMarker = MARKER } })
+  assert.equal(out.stages[0].outcome, 'done')
+})

@@ -594,24 +594,21 @@ test('every arm except vibe declares workflow evidence', () => {
   }
 })
 
-test('superpowers has three steps: the brief, the plan loop and the {planFile} execution step', () => {
+test('superpowers has two steps: the brainstorming plan loop and the {planFile} implement step', () => {
   const arm = readArm('superpowers')
   assert.equal(arm.branch, 'eval/{task}')
   assert.equal(arm.discover.planFile.glob, 'docs/superpowers/plans/*.md')
-  assert.equal(arm.steps.length, 3)
-  const [brief, plan, execute] = arm.steps
-  assert.match(brief.prompt, /\{brief\}/)
-
-  assert.equal(plan.resume, 'continue')
+  assert.equal(arm.steps.length, 2)
+  const [plan, implement] = arm.steps
+  assert.match(plan.prompt, /^\/superpowers:brainstorming \{brief\}$/)
+  assert.equal(plan.resume, 'none')
   assert.equal(plan.repeatUntil.glob, 'docs/superpowers/plans/*.md')
-  assert.equal(plan.repeatUntil.max, 3)
-  assert.equal(plan.repeatUntil.continuePrompt, 'Use your recommendation and continue.')
+  assert.equal(plan.repeatUntil.max, 6)
 
-  assert.equal(execute.resume, 'continue')
-  assert.match(execute.prompt, /\{planFile\}/)
-  assert.equal(typeof execute.repeatUntil.resultPattern, 'string')
-  assert.equal(execute.repeatUntil.max, 3)
-  assert.equal(execute.repeatUntil.continuePrompt, 'Use your recommendation and continue.')
+  assert.equal(implement.resume, 'last')
+  assert.match(implement.prompt, /\{planFile\}/)
+  assert.equal(implement.repeatUntil.resultPattern, 'Keeping branch')
+  assert.equal(implement.repeatUntil.max, 3)
   assert.deepEqual(arm.evidence, ['docs/superpowers/plans/*.md'])
 })
 
@@ -1324,11 +1321,12 @@ const allowedGlobs = id =>
 
 test('every task dir holds its four files, the shared test line, and a hash per hidden and oracle path', async () => {
   const { validateTaskDir } = await load('../lib/catalog.mjs')
-  // Kettle's ten, plus whatever griddle-<n> directories exist (three-way-comparison section 5); the loop below is kettle's.
-  assert.deepEqual(
-    readdirSync(join(ROOT, 'tasks'), { withFileTypes: true }).filter(e => e.isDirectory() && !/^griddle-\d+$/.test(e.name)).map(e => e.name).sort(),
-    [...TASK_IDS].sort()
-  )
+  // The detailed tasks are kettle's ten and griddle-1 to griddle-6; any other folder of tasks/ is an open task
+  // (task-catalog: The four open tasks). The loop below is kettle's ten.
+  const folders = readdirSync(join(ROOT, 'tasks'), { withFileTypes: true }).filter(e => e.isDirectory()).map(e => e.name)
+  const isDetailed = name => TASK_IDS.includes(name) || /^griddle-[1-6]$/.test(name)
+  assert.deepEqual(folders.filter(name => isDetailed(name) && !name.startsWith('griddle-')).sort(), [...TASK_IDS].sort())
+  for (const name of folders.filter(name => !isDetailed(name))) assert.equal(readManifest(name).style, 'open', `${name} is neither a detailed task nor an open one`)
   for (const id of TASK_IDS) {
     for (const file of ['brief.md', 'contract.md', 'allowed.txt', 'task.json']) {
       assert.ok(existsSync(join(taskDir(id), file)), `${id}/${file}`)

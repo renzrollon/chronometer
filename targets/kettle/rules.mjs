@@ -4,7 +4,8 @@
 //
 //   TASK_SLICES, TASK_IDS, ROUTE_TASKS, TASK_SOURCE_COMMIT   the constants, moved from lib/catalog.mjs
 //   validateTask({ id, manifest, text, target }) -> string[]
-//     the checks on one parsed task.json that only kettle's tasks answer to. `text` holds the
+//     the checks on one parsed task.json that only kettle's tasks answer to; an open task
+//     (`style: open`) needs only the baseline or a base. `text` holds the
 //     `brief`, `contract` and `allowed` file bodies, each undefined when the file is missing.
 //     Every message begins `<id>: `.
 //   validateTasks({ tasks, target })           -> string[]
@@ -69,6 +70,11 @@ const sameSet = (a, b) => JSON.stringify([...a].sort()) === JSON.stringify([...b
 export function validateTask({ id, manifest, text = {} }) {
   const errors = []
   const add = message => errors.push(`${id}: ${message}`)
+  if (isObject(manifest) && manifest.style === 'open') {
+    // An open task is cut from the baseline or from a starting commit: no slice table, no source commit prefix.
+    if (manifest.snapshot !== 'baseline' && manifest.base === undefined) add('an open task starts from the snapshot "baseline" or from a "base" commit')
+    return errors
+  }
   const slice = TASK_SLICES[id]
   if (!slice) {
     add(`not one of ${TASK_IDS.join(', ')}`)
@@ -103,8 +109,9 @@ export function validateTask({ id, manifest, text = {} }) {
 }
 
 /** The kettle-only checks across tasks. `tasks` is every kettle task of the catalog. */
-export function validateTasks({ tasks = [] } = {}) {
+export function validateTasks({ tasks: all = [] } = {}) {
   const errors = []
+  const tasks = all.filter(task => TASK_IDS.includes(task.id)) // an open task, or a refused id, is no part of T1 to T10
   const byId = new Map(tasks.map(task => [task.id, task.manifest]))
   for (const id of TASK_IDS) if (!byId.has(id)) errors.push(`${id}: a kettle task is missing; kettle's catalog is ${TASK_IDS.join(', ')}`)
 

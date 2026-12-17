@@ -34,6 +34,7 @@ import { ROW_IDS } from '../bin/doctor.mjs'
 import { USAGE_LIMIT_EXIT } from '../bin/run.mjs'
 import { STATIC_TOOLS } from '../graders/static.mjs'
 import { TASK_SOURCE_COMMIT } from '../lib/catalog.mjs'
+import { READINESS_PROBE_IDS } from '../lib/probe-ids.mjs'
 import { BASELINE_COMMIT, BASELINE_TAG } from '../targets/kettle/snapshot.mjs'
 
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -249,7 +250,9 @@ describe('docs/operator-guide.md: one path, in order', () => {
   test('has the preamble before section 1 and the closing sections after section 6', () => {
     const all = headingsOf(GUIDE_LINES).map(entry => entry.text)
     assert.equal(all[0], '## What you need')
-    assert.deepEqual(all.slice(-2), ['## When a step fails', '## The three-way comparison'])
+    // operator-guide: Packs comparison from an existing runner. The packs comparison is the last section, after
+    // the three-way section and the open tasks.
+    assert.deepEqual(all.slice(-4), ['## When a step fails', '## The three-way comparison', '## The open tasks', '## The packs comparison'])
   })
 
   test('README.md links to the guide and carries no npm install -g line', () => {
@@ -611,8 +614,13 @@ describe('docs/operator-guide.md: The three-way comparison', () => {
     return index
   }
 
-  test('is the last section of the guide, so the old closing section is gone', () => {
-    assert.equal(headingsOf(GUIDE_LINES).at(-1).text, HEADING)
+  test('is followed only by the open tasks and the packs comparison, so the old closing section is gone', () => {
+    // operator-guide: Packs comparison from an existing runner. `The packs comparison` is the last section, after
+    // `The open tasks`, which follows this one.
+    const all = headingsOf(GUIDE_LINES).map(entry => entry.text)
+    assert.equal(all.at(-1), '## The packs comparison')
+    assert.equal(all.at(-2), '## The open tasks')
+    assert.equal(all.at(-3), HEADING)
     assert.ok(!GUIDE.includes('## Other target repositories'))
   })
 
@@ -745,5 +753,373 @@ describe('docs/operator-guide.md: The three-way comparison', () => {
 
   test('README.md points to the section', () => {
     assert.ok(read('README.md').includes('docs/operator-guide.md#the-three-way-comparison'))
+  })
+})
+
+describe('docs/operator-guide.md: The open tasks', () => {
+  const HEADING = '## The open tasks'
+  const section = sectionOf(GUIDE_LINES, HEADING)
+  const blocks = fencedBlocks(section.split('\n'))
+  const commands = blocks.flatMap(block => block.text.split('\n')).map(line => line.trim().replace(/^runner\$ |^operator\$ /, '')).filter(Boolean)
+  const OPEN = ['T11', 'T12', 'T13', 'griddle-7']
+  const at = (pattern, from = 0) => {
+    const index = commands.findIndex((line, position) => position >= from && pattern.test(line))
+    assert.notEqual(index, -1, `no command matches ${pattern} after position ${from}`)
+    return index
+  }
+
+  // operator-guide: The open tasks from an existing runner; The steps are in order
+  test('the command blocks run from the update to the report, in the order of the requirement', () => {
+    const order = [
+      /^git merge --ff-only origin\/main$/,
+      /^git -C \S*kettle fetch --tags origin$/,
+      /^git -C \S*griddle fetch \S+\.bundle 'refs\/tags\/\*:refs\/tags\/\*'$/,
+      ...OPEN.flatMap(id => [new RegExp(`^node bin/tasks\\.mjs precheck ${id}$`), new RegExp(`^node bin/tasks\\.mjs oracle ${id}$`), new RegExp(`^node bin/grade\\.mjs oracle ${id}$`)]),
+      /^node bin\/doctor\.mjs open-tasks-pilot$/,
+      /node bin\/run\.mjs open-tasks-pilot$/,
+      /^node bin\/report\.mjs open-tasks-pilot$/,
+      /^node bin\/doctor\.mjs open-tasks$/,
+      /node bin\/run\.mjs open-tasks$/,
+      /node bin\/judge\.mjs open-tasks$/,
+      /^node bin\/report\.mjs open-tasks$/
+    ]
+    let from = 0
+    for (const pattern of order) from = at(pattern, from) + 1
+  })
+
+  test('the first update is a fast-forward that refuses a diverged history', () => {
+    assert.ok(!commands.some(line => /^git (pull|reset)\b/.test(line)), 'the update is a fast-forward only')
+    const text = section.slice(section.indexOf('**1.'), section.indexOf('**2.'))
+    assert.match(text, /fast-forward only/)
+    assert.match(text, /A history that has diverged is refused/)
+  })
+
+  // operator-guide: Griddle's new tag arrives as a bundle
+  test('griddle\'s tag comes with a new bundle, fetched into the existing checkout and never cloned, with no URL', () => {
+    const text = section.slice(section.indexOf('**3.'), section.indexOf('**4.'))
+    assert.match(text, /comes with a new bundle, made on the owner's machine as in section 1/)
+    assert.match(text, /Do not clone it/)
+    assert.ok(!commands.some(line => /\bclone\b/.test(line)))
+    for (const line of commands.filter(text => /griddle/i.test(text))) assert.ok(!/(https?:\/\/|git@|ssh:\/\/)/.test(line), line)
+  })
+
+  test('kettle\'s tags are fetched before the tasks are proved', () => {
+    assert.ok(at(/fetch --tags origin$/) < at(/^node bin\/tasks\.mjs precheck T11$/))
+    assert.match(section, /tags named `eval\/<id>`/)
+  })
+
+  // operator-guide: The costs are marked as estimates
+  test('the costs are about 11 USD and about 120 USD, scaled from three-way and not measured', () => {
+    assert.match(section, /about 11 USD/)
+    assert.match(section, /about 120 USD/)
+    assert.match(section, /scaled from the three-way runs/)
+    assert.match(section, /They are estimates, not measurements/)
+    assert.match(GUIDE, /\| `open-tasks-pilot` \| 4 runs.*about \$11, scaled from the three-way runs, not measured/)
+    assert.match(GUIDE, /\| `open-tasks` \| 20 runs.*about \$120, scaled from the three-way runs, not measured/)
+  })
+
+  // operator-guide: The pilot is read before the comparison
+  test('every unmet behaviour of the pilot is read in the run\'s own code before open-tasks starts', () => {
+    const text = section.slice(section.indexOf('**6.'), section.indexOf('**7.'))
+    assert.match(text, /every behaviour that the pilot left unmet has been read in the run's own code/)
+    assert.match(text, /whether the run or the test is wrong/)
+    assert.ok(at(/^node bin\/report\.mjs open-tasks-pilot$/) < at(/^node bin\/doctor\.mjs open-tasks$/))
+  })
+
+  test('a wrong test is widened and re-pinned with adopt.mjs --again, regraded for free, and the report keeps the old row', () => {
+    const text = section.slice(section.indexOf('**6.'), section.indexOf('**7.'))
+    assert.match(text, /adopt\.mjs --again <id>/)
+    assert.match(text, /new commit in the target and new pins/)
+    assert.match(text, /reruns the precheck, the oracle check and the oracle grade/)
+    assert.match(text, /commit the new pins, push a new kettle tag or carry a new griddle bundle, fetch it on the runner/)
+    assert.match(text, /grade the pilot run again without paying for a new one/)
+    assert.ok(commands.includes('node bin/grade.mjs run <run-dir>'))
+    assert.match(text, /in that run's `grades\.json` and in what `bin\/grade\.mjs` prints/)
+    assert.match(text, /The pilot's report keeps the old row/)
+  })
+
+  test('a task that vibe meets in full cannot show a better arm, and is left out or kept for cost and quality', () => {
+    const text = section.slice(section.indexOf('**6.'), section.indexOf('**7.'))
+    assert.match(text, /meets every behaviour of a task, the task cannot show a better arm on correctness/)
+    assert.match(text, /leave it out of `phases\/open-tasks\.json` before that phase has a row, or keep it for cost and for code quality/)
+  })
+
+  test('no test is changed after open-tasks has rows', () => {
+    const text = section.slice(section.indexOf('**6.'), section.indexOf('**7.'))
+    assert.match(text, /Do not change a test after `open-tasks` has rows/)
+    assert.match(text, /graded by a test that was fitted to their answers/)
+  })
+
+  test('the preamble and the cost table name the open tasks, and README.md lists them', () => {
+    assert.match(GUIDE, /see "The open tasks" at the end/)
+    const readme = read('README.md')
+    for (const id of OPEN) assert.ok(readme.includes(`| ${id} |`), `README.md lists no ${id} row`)
+    assert.match(readme, /open task/i)
+    assert.match(readme, /The open tasks/)
+  })
+
+  test('the changelog holds one entry for the open tasks', () => {
+    const entries = read('CHANGELOG.md').split('\n').filter(line => /^- /.test(line) && /open tasks/i.test(line) && /T11/.test(line))
+    assert.equal(entries.length, 1)
+  })
+})
+
+// --- the packs comparison and the readiness probes ---------------------------------------------
+
+const NUMBER_WORDS = Object.freeze({ one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 })
+
+/** Each "<number> readiness probes" in a text whose number is not `count`, as `{ line, text }`. */
+export function wrongProbeCounts(text, count) {
+  const hits = []
+  text.split('\n').forEach((line, index) => {
+    for (const match of line.matchAll(/\b(one|two|three|four|five|six|seven|eight|nine|ten|\d+) readiness probes\b/gi)) {
+      const said = NUMBER_WORDS[match[1].toLowerCase()] ?? Number(match[1])
+      if (said !== count) hits.push({ line: index + 1, text: match[0] })
+    }
+  })
+  return hits
+}
+
+/** The ids of `ids` that a text does not name in backticks. */
+export function unnamedProbes(text, ids) {
+  return ids.filter(id => !text.includes(`\`${id}\``))
+}
+
+/** The readiness probes the arms of a phase declare, without repeats, in the order of the arms. */
+function declaredProbes(phaseId) {
+  const found = []
+  for (const arm of readJson('phases', `${phaseId}.json`).arms) {
+    const file = join('arms', arm, 'arm.json')
+    if (!existsSync(join(REPO, file))) continue
+    for (const id of readJson('arms', arm, 'arm.json').probes ?? []) if (!found.includes(id)) found.push(id)
+  }
+  return found
+}
+
+describe('docs/operator-guide.md: the readiness probes are counted by the code', () => {
+  // phase-zero-probes: Readiness probes are run by name. `all` names every readiness probe, and the documents count them.
+  test('README.md and docs/workflow-test-plan.md say no number of readiness probes but the code\'s', () => {
+    assert.equal(READINESS_PROBE_IDS.length, 8)
+    for (const [file, text] of DOCS.filter(([name]) => name !== 'docs/operator-guide.md')) {
+      assert.deepEqual(wrongProbeCounts(text, READINESS_PROBE_IDS.length), [], `${file} counts the readiness probes wrongly`)
+    }
+    assert.match(read('README.md'), /prints the eight readiness probes it did not run/)
+    assert.match(read('docs', 'workflow-test-plan.md'), /names the eight readiness probes it did not run/)
+  })
+
+  test('the counter fails four, and any number but the code\'s', () => {
+    assert.equal(wrongProbeCounts('`all` prints the four readiness probes it did not run', 8).length, 1)
+    assert.equal(wrongProbeCounts('names Seven readiness probes', 8).length, 1)
+    assert.equal(wrongProbeCounts('prints 9 readiness probes', 8).length, 1)
+    assert.deepEqual(wrongProbeCounts('prints the eight readiness probes; the four probes that are not readiness probes', 8), [])
+  })
+
+  // phase-zero-probes: Declared probes gate every phase that lists the arm. What phase-0 needs is what its arms declare.
+  test('each sentence on what phase-0 needs names every probe that an arm of phases/phase-0.json declares', () => {
+    const wanted = declaredProbes('phase-0')
+    for (const id of ['project-skill', 'plugin-slash-user-only', 'spec-kit-chain', 'superpowers-chain', 'mattpocock-chain', 'plugin-slash', 'interlock-chain']) {
+      assert.ok(wanted.includes(id), `phase-0 no longer declares ${id}: update this test`)
+    }
+    const guideLine = sectionOf(GUIDE_LINES, HEADINGS[3]).split('\n').find(line => line.includes('`phase-0` lists the three packs'))
+    assert.ok(guideLine, 'section 4 has no sentence on what phase-0 needs')
+    const readmeLine = read('README.md').split('\n').find(line => line.startsWith('3. `node bin/probe.mjs all`'))
+    assert.ok(readmeLine, 'README.md run order has no step 3')
+    const planLine = read('docs', 'workflow-test-plan.md').split('\n').find(line => line.startsWith('`node bin/probe.mjs all` runs four probes'))
+    assert.ok(planLine, 'the test plan has no §3 opening paragraph')
+    for (const [name, line] of [['the guide section 4', guideLine], ['README.md step 3', readmeLine], ['the test plan §3', planLine]]) {
+      assert.deepEqual(unnamedProbes(line, wanted), [], `${name} leaves out a probe that phase-0 needs`)
+    }
+  })
+
+  test('the coverage check fails a sentence that leaves a probe out', () => {
+    const wanted = declaredProbes('phase-0')
+    assert.deepEqual(unnamedProbes('`phase-0` needs `plugin-slash` and `interlock-chain`', wanted).includes('mattpocock-chain'), true)
+    assert.deepEqual(unnamedProbes(wanted.map(id => `\`${id}\``).join(' '), wanted), [])
+  })
+
+  test('the guide section 4 says the chains take the flags of the packs comparison', () => {
+    const line = sectionOf(GUIDE_LINES, HEADINGS[3]).split('\n').find(text => text.includes('`phase-0` lists the three packs'))
+    assert.match(line, /Run each by name with `--phase phase-0`, the chains with the cap flags of "The packs comparison"/)
+  })
+
+  test('the test plan counts the pack chains, their worst cases and the ceiling that does not apply to a probe', () => {
+    const plan = read('docs', 'workflow-test-plan.md')
+    const row = id => plan.split('\n').find(line => line.startsWith(`| \`${id}\` |`))
+    for (const [id, worst] of [['spec-kit-chain', '200 USD'], ['superpowers-chain', '110 USD'], ['mattpocock-chain', '160 USD']]) {
+      assert.ok(row(id), `no §3 row for ${id}`)
+      assert.ok(row(id).includes(`Worst case ${worst}`), `${id} row has no worst case of ${worst}`)
+      assert.match(row(id), /`ceilingUsd` does not apply/)
+    }
+    assert.ok(row('plugin-slash-user-only'))
+    assert.match(row('plugin-slash'), /interlock, superpowers, pstack/)
+    assert.match(row('project-skill'), /openspec, spec-kit/)
+    assert.ok(!/§5\.6's marker fix still applies/.test(row('superpowers-bootstrap')))
+    assert.match(row('superpowers-bootstrap'), /declares no marker/)
+    assert.match(plan, /equal the three step caps above/)
+    assert.match(plan, /not refused by `phase-0`/)
+    assert.match(plan, /superpowers \(2 steps, up to 11/)
+    assert.match(plan, /that step's own `repeatUntil\.max`/)
+    assert.ok(!plan.includes('setup.sh:47'), 'the uv row cites a line number')
+  })
+})
+
+describe('docs/operator-guide.md: The packs comparison', () => {
+  const HEADING = '## The packs comparison'
+  const section = sectionOf(GUIDE_LINES, HEADING)
+  const blocks = fencedBlocks(section.split('\n'))
+  const commands = blocks.flatMap(block => block.text.split('\n')).map(line => line.trim().replace(/^runner\$ |^operator\$ /, '')).filter(Boolean)
+  const FLAGS = '--max-budget-usd 10 --max-turns 200 --timeout-minutes 45'
+  const at = (pattern, from = 0) => {
+    const index = commands.findIndex((line, position) => position >= from && pattern.test(line))
+    assert.notEqual(index, -1, `no command matches ${pattern} after position ${from}`)
+    return index
+  }
+  // The text of a step: from its bold lead to the next bold lead.
+  const stepText = lead => {
+    const start = section.indexOf(lead)
+    assert.notEqual(start, -1, `the section has no "${lead}"`)
+    const next = section.indexOf('\n**', start + lead.length)
+    return section.slice(start, next === -1 ? undefined : next)
+  }
+
+  // operator-guide: Packs comparison from an existing runner; The steps are in order
+  test('the command blocks run from the doctor to the report, the chains with the cap flags', () => {
+    const order = [
+      /^node bin\/doctor\.mjs packs-smoke$/,
+      /^node bin\/probe\.mjs project-skill --phase packs-smoke$/,
+      /^node bin\/probe\.mjs plugin-slash --phase packs-smoke$/,
+      /^node bin\/probe\.mjs plugin-slash-user-only --phase packs-smoke$/,
+      new RegExp(`^node bin/probe\\.mjs spec-kit-chain --phase packs-smoke ${FLAGS}$`),
+      new RegExp(`^node bin/probe\\.mjs superpowers-chain --phase packs-smoke ${FLAGS}$`),
+      new RegExp(`^node bin/probe\\.mjs mattpocock-chain --phase packs-smoke ${FLAGS}$`),
+      /node bin\/run\.mjs packs-smoke$/,
+      /^node bin\/doctor\.mjs packs$/,
+      /node bin\/run\.mjs packs$/,
+      /node bin\/judge\.mjs packs$/,
+      /^node bin\/report\.mjs packs$/
+    ]
+    let from = 0
+    for (const pattern of order) from = at(pattern, from) + 1
+    // The three single-call probes take no cap flag.
+    for (const line of commands.filter(text => /probe\.mjs (project-skill|plugin-slash)/.test(text))) assert.ok(!line.includes('--max-'), line)
+  })
+
+  test('is the last section of the guide, after the open tasks', () => {
+    assert.equal(headingsOf(GUIDE_LINES).at(-1).text, HEADING)
+  })
+
+  // operator-guide: The section says what it builds on
+  test('names the three-way steps that come first, the backup among them, and uv at its pin', () => {
+    const intro = section.slice(0, section.indexOf('**1.'))
+    assert.match(intro, /preparation steps of "The three-way comparison": steps 1 to 7/)
+    assert.match(intro, /backup of `runs\/`, `results\/` and `probes\/` \(step 1, before anything else\)/)
+    assert.match(intro, /spec-kit also needs `uv` at its pin, 0\.12\.24/)
+    assert.ok(collectPins().some(pin => pin.value === '0.12.24' && pin.near === 'uv'), 'uv is no longer pinned at 0.12.24')
+  })
+
+  test('the two phases are named with their runs and caps, and the caps are called a choice', () => {
+    const intro = section.slice(0, section.indexOf('**1.'))
+    assert.match(intro, /`packs-smoke` is the three packs on T1 and `griddle-1`, 6 runs/)
+    assert.match(intro, /30 USD, 400 turns and 90 minutes, a gate limit of 3 and a ceiling of 240 USD/)
+    assert.match(intro, /`packs` is `vibe` and the three packs on T5, T8, `griddle-5` and `griddle-6`, 16 runs/)
+    assert.match(intro, /100 USD, 2000 turns and 120 minutes/)
+    assert.match(intro, /The caps are a choice, not a measurement/)
+  })
+
+  // operator-guide: The probe step states what the chains may cost
+  test('each chain has a worst case at the flags, no ceiling bounds a probe, and the expected cost is one T1 run, unmeasured', () => {
+    const text = stepText('**What the chains may cost.**')
+    assert.match(text, /no phase ceiling bounds a probe/)
+    assert.match(text, /`spec-kit-chain` 200 USD/)
+    assert.match(text, /`superpowers-chain` 110 USD/)
+    assert.match(text, /`mattpocock-chain` 160 USD/)
+    assert.match(text, /number of calls times 10 USD/)
+    assert.match(text, /about one T1 run, and it is unmeasured/)
+  })
+
+  test('the doctor\'s and the driver\'s printed chain command is not to be run, because it carries no cap flag', () => {
+    const text = stepText('**Run the three chains with the commands above')
+    assert.match(text, /not with the one that the doctor or the driver prints/)
+    assert.match(text, /carries no cap flag/)
+    assert.match(text, /smoke phase's caps/)
+    assert.match(text, /600, 330 and 480 USD/)
+  })
+
+  // operator-guide: An arm that cannot finish is taken out
+  test('a no from a chain takes the arm out of both packs phase files, commits, and notes it in NOTES.md', () => {
+    const text = stepText('**2. Read each answer.**')
+    assert.match(text, /`no` from a chain,\*\* at a stage that is neither `not fired` nor `capped`: take the arm out of `phases\/packs-smoke\.json` and `phases\/packs\.json`, commit, and note the answer in the arm's `NOTES\.md`/)
+    assert.match(text, /For `superpowers-chain`, that means taking `superpowers` out of both/)
+    assert.match(text, /before either phase has a row/)
+  })
+
+  test('a no from a single-call probe takes the arm out, and rewriting the prompts is a recipe change that reruns every probe', () => {
+    const text = stepText('**2. Read each answer.**')
+    assert.match(text, /`plugin-slash-user-only` answering `no` on its resumed form says that `mattpocock`'s commands would not run in that form: take `mattpocock` out of both phase files, commit, and note the answer in its `NOTES\.md`/)
+    assert.match(text, /Rewriting the arm's prompts instead is a recipe change of its own, after which every probe of the arm is run again/)
+  })
+
+  test('unobserved is rerun, and the arm is not judged by it', () => {
+    const text = stepText('**2. Read each answer.**')
+    assert.match(text, /\*\*`unobserved`:\*\*[^\n]*Rerun the probe\. The arm is not judged by it/)
+  })
+
+  test('a cap is raised by flag up to the smoke cap, then in the phase file up to the cap of packs, with the worst case worked out first', () => {
+    const text = stepText('**2. Read each answer.**')
+    const cap = text.split('\n').find(line => line.startsWith('- **A cap:**'))
+    assert.ok(cap, 'no line on a cap')
+    assert.match(cap, /Raise that cap's flag, to no more than the same cap of `packs-smoke` \(30 USD, 400 turns, 90 minutes\), and rerun the probe/)
+    assert.match(cap, /Work out the chain's worst case at the raised cap before each rerun, because the cost grows with it/)
+    assert.match(cap, /raise the cap in `phases\/packs-smoke\.json`, to no more than the same cap of `packs`, before that phase has a row, and commit the file first/)
+    assert.match(cap, /At the cap of `packs` the worst case of `spec-kit-chain` is 2000 USD/)
+    assert.match(cap, /A chain still capped at the cap of `packs` takes the arm out, as a `no` does/)
+  })
+
+  // operator-guide: The arm did not fire
+  test('not fired is no verdict on the workflow: a missing plugin points at the clone and the setup, extra skills at the runner or expectedSkills', () => {
+    const text = stepText('**2. Read each answer.**')
+    const fired = text.split('\n').find(line => line.startsWith('- **`not fired`:**'))
+    assert.ok(fired, 'no line on not fired')
+    assert.match(fired, /no verdict on the arm's workflow, so the arm is not taken out on it/)
+    assert.match(fired, /For a missing plugin, check the arm's clone and the setup's output/)
+    assert.match(fired, /For extra skills, find where they came from: the runner's own skills, or a pattern missing from the arm's `expectedSkills`, which is a recipe fix of its own/)
+    assert.match(fired, /Then rerun the probe/)
+  })
+
+  // operator-guide: A pack fails in the smoke phase
+  test('a smoke run that did not end ok is read before packs, and the arm is taken out of packs alone or fixed and smoked again in a new phase file', () => {
+    const text = stepText('**3. Run the smoke phase and read it.**')
+    assert.match(text, /`audit\.json` `autonomy`/)
+    assert.match(text, /repeat counts in `steps\/<n>\/turns\.json`/)
+    assert.match(text, /`setup\.log`/)
+    assert.match(text, /did not end `ok`, read that run before `packs`/)
+    assert.match(text, /take the arm out of `phases\/packs\.json` alone, which has no row yet, and note why in its `NOTES\.md`/)
+    assert.match(text, /fix its recipe or cap, rerun its probes when the recipe changed, and smoke it again in a new phase file of its own, because `packs-smoke` already has rows/)
+  })
+
+  // operator-guide: The packs results are read through vibe
+  test('a pack is set beside an arm of three-way by each one\'s difference from vibe, and no p-value covers the pair', () => {
+    const text = stepText('**Reading the packs beside the three-way arms.**')
+    assert.match(text, /compares arms within one phase only, and each phase has its own `vibe` runs/)
+    assert.match(text, /by each one's difference from `vibe` in its own phase/)
+    assert.match(text, /Check first that the two sets of `vibe` runs agree/)
+    assert.match(text, /No p-value covers such a pair/)
+  })
+
+  test('README.md links to the section, and points to its probes first', () => {
+    const readme = read('README.md')
+    assert.ok(readme.includes('docs/operator-guide.md#the-packs-comparison'))
+    assert.match(readme, /Its probes come first/)
+  })
+
+  test('docs/eli5.md names the packs comparison and says that its probes come first', () => {
+    const eli5 = read('docs', 'eli5.md')
+    assert.match(eli5, /packs comparison/i)
+    assert.match(eli5, /its probes come first/)
+  })
+
+  test('the changelog holds one entry for the packs comparison', () => {
+    const entries = read('CHANGELOG.md').split('\n').filter(line => /^- /.test(line) && /packs comparison/i.test(line) && /`The packs comparison`/.test(line))
+    assert.equal(entries.length, 1)
   })
 })

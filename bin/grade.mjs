@@ -53,10 +53,21 @@ function summarize(criteria) {
   return criteria.map((c) => `${c.id}=${c.status}`).join(' ')
 }
 
+/** The behaviours line of a graded task that declares them: met out of declared, and the unmet ids; null otherwise. */
+function behavioursLine(criteria) {
+  const tally = criteria.find((c) => c.id === 'hidden-fail-to-pass')?.behaviours
+  if (!tally) return null
+  const kinds = Object.entries(tally.kinds ?? {}).map(([kind, k]) => `${kind} ${k.met}/${k.total}`).join(', ')
+  const unmet = tally.unmet.length > 0 ? `unmet ${tally.unmet.join(' ')}` : 'none unmet'
+  return `behaviours met ${tally.met}/${tally.total}${kinds ? ` (${kinds})` : ''}; ${unmet}`
+}
+
 function gradeOne({ root, runDir, task, workRoot, loadedByTask, log }) {
   if (!loadedByTask.has(task)) loadedByTask.set(task, loadTask({ root, task }))
   const result = gradeStoredRun({ root, runDir, task, workRoot, loaded: loadedByTask.get(task) })
   log(`${runDir}: ${summarize(result.criteria)}`)
+  const behaviours = behavioursLine(result.criteria)
+  if (behaviours) log(`  ${behaviours}`)
   return result
 }
 
@@ -129,6 +140,8 @@ function commandOracle({ root, args, env, log }) {
     }
     if (outcome.ok) {
       log(`${task}: oracle grade passes (${summarize(outcome.criteria.filter((c) => c.status !== 'unobserved'))})`)
+      const behaviours = behavioursLine(outcome.criteria)
+      if (behaviours) log(`  ${behaviours}`)
     } else {
       bad += 1
       log(`${task}: oracle grade FAILS`)

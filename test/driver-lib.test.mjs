@@ -170,3 +170,15 @@ test('bin/run.mjs still exports the four names its importers use', async () => {
   assert.equal(run.phasePathOf, phase.phasePathOf)
   assert.equal(run.runProtectedRoots, scratchLib.runProtectedRoots)
 })
+
+test('git kills a call that outlives timeoutMs and says so', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'chrono-git-timeout-'))
+  try {
+    git(dir, ['init', '--quiet'])
+    const started = Date.now()
+    assert.throws(() => git(dir, ['-c', 'alias.hang=!sleep 3', 'hang'], { timeoutMs: 300 }), /did not finish within 300 ms/)
+    assert.ok(Date.now() - started < 2500, 'the call was not cut short')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

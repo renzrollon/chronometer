@@ -31,14 +31,17 @@ const missingSnapshot = () => {
 }
 const NODE_MAJOR = 26
 
-describe('the shipped catalog holds sixteen tasks', () => {
-  const ids = listTaskIds(CODE_ROOT)
+describe('the shipped catalog holds sixteen detailed tasks', () => {
+  // Any other folder of tasks/ is an open task (task-catalog: The four open tasks), counted in the catalog's size.
+  const all = listTaskIds(CODE_ROOT)
+  const ids = all.filter(id => manifest(id).style !== 'open')
   const byTarget = name => ids.filter(id => manifest(id).target === name)
 
-  test('sixteen ids, ten of kettle and six of griddle', () => {
+  test('sixteen detailed ids, ten of kettle and six of griddle, and every other folder is open', () => {
     assert.equal(ids.length, 16, ids.join(', '))
     assert.equal(byTarget('kettle').length, 10)
     assert.deepEqual(byTarget('griddle'), GRIDDLE_IDS)
+    for (const id of all.filter(id => !ids.includes(id))) assert.equal(manifest(id).style, 'open', id)
   })
 
   test('the six griddle tasks name a 40 digit starting commit and a source commit', () => {
