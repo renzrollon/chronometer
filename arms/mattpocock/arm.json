@@ -14,6 +14,11 @@
     "mattpocock-skills:*"
   ],
   "bootstrapMarker": null,
+  "probes": [
+    "plugin-slash-user-only",
+    "mattpocock-chain"
+  ],
+  "commits": true,
   "discover": {
     "specFile": {
       "glob": ".scratch/*/spec.md"
@@ -23,9 +28,11 @@
     ".scratch/*/spec.md",
     ".scratch/*/issues/*.md"
   ],
+  "taskList": ".scratch/*/issues/*.md",
   "steps": [
     {
       "kind": "claude",
+      "stage": "grill",
       "prompt": "/mattpocock-skills:grill-with-docs {brief}",
       "flags": [
         "--append-system-prompt",
@@ -33,13 +40,14 @@
       ],
       "resume": "none",
       "repeatUntil": {
-        "glob": "GLOSSARY.md",
+        "resultPattern": "Shared understanding reached",
         "max": 3,
-        "continuePrompt": "Use your recommended answers and continue."
+        "continuePrompt": "Yes to every recommended answer. Go on with the next round. When nothing is left open, reply with the line: Shared understanding reached."
       }
     },
     {
       "kind": "claude",
+      "stage": "spec",
       "prompt": "/mattpocock-skills:to-spec",
       "flags": [
         "--append-system-prompt",
@@ -54,6 +62,7 @@
     },
     {
       "kind": "claude",
+      "stage": "tickets",
       "prompt": "/mattpocock-skills:to-tickets",
       "flags": [
         "--append-system-prompt",
@@ -68,12 +77,18 @@
     },
     {
       "kind": "claude",
-      "prompt": "/mattpocock-skills:implement-spec {specFile}",
+      "stage": "implement",
+      "prompt": "/mattpocock-skills:implement {specFile} and every ticket in the issues folder beside it, blockers first. Resolve each ticket the way the issue tracker closes work.",
       "flags": [
         "--append-system-prompt",
         "No human is available in this session and nobody will answer a question. Where a skill tells you to interview, quiz, grill or check with the user, answer each question yourself with your own recommended answer, state it in one line, and continue. Do not end a reply with a question."
       ],
-      "resume": "none"
+      "resume": "none",
+      "repeatUntil": {
+        "tasksChecked": ".scratch/*/issues/*.md",
+        "max": 3,
+        "continuePrompt": "No human is available. Take your own recommended answer, record it, and continue until every ticket is resolved the way the issue tracker closes work."
+      }
     }
   ]
 }

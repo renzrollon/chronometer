@@ -285,7 +285,7 @@ Expected: both commands exit without an error and `probes/builtin-skills.json` e
 runner$ node bin/doctor.mjs phases/plan-mode-smoke.json
 ```
 
-In the printed verdict, `answer` starts with `denial:` or `no denial:`, and the evidence includes a `plan-files` line that names a `plans/….md` file. Any other answer: see "When a step fails". (`node bin/probe.mjs all` runs the four probes that are not readiness probes and is needed only for `phase-0`; `phase-0` also needs `plugin-slash` and `interlock-chain`, each run by name with `--phase phase-0`.)
+In the printed verdict, `answer` starts with `denial:` or `no denial:`, and the evidence includes a `plan-files` line that names a `plans/….md` file. Any other answer: see "When a step fails". (`node bin/probe.mjs all` runs the four probes that are not readiness probes and is needed only for `phase-0`. `phase-0` lists the three packs, so it also needs the probes they declare, not only `plugin-slash` and `interlock-chain`: `project-skill`, `plugin-slash-user-only`, `spec-kit-chain`, `superpowers-chain` and `mattpocock-chain`. Run each by name with `--phase phase-0`, the chains with the cap flags of "The packs comparison".)
 
 **Smoke phase.** One plan-mode run on T1. On macOS wrap the command in `caffeinate -i` so the machine stays awake; on Linux it is optional.
 
@@ -756,3 +756,57 @@ runner$ node bin/report.mjs open-tasks
 ```
 
 A limit stops this phase as it stops `three-way`: see "When the phase stops at a limit" above, with `open-tasks` for `three-way` in the loop.
+
+## The packs comparison
+
+For an operator whose runner has finished the preparation steps of "The three-way comparison": steps 1 to 7, which are the backup of `runs/`, `results/` and `probes/` (step 1, before anything else), the update of the checkout, griddle and Node 26, griddle's installs, its self-test, the proof of the tasks and the `builtin-skills` probe. spec-kit also needs `uv` at its pin, 0.12.24: its `setup.sh` refuses any other version, and the doctor's `tool.uv` row names it. The packs comparison runs the three pack arms, `spec-kit`, `superpowers` and `mattpocock`, each through its pack's own documented flow, and sets them against `vibe`. Blocks run as the runner account in `~/IdeaProjects/chronometer`, with the token exported as in section 2.
+
+Two phases run it, and neither adds an arm to `three-way`, so the published three-way rows stay as they are. `packs-smoke` is the three packs on T1 and `griddle-1`, 6 runs, one repetition, with per-step caps of 30 USD, 400 turns and 90 minutes, a gate limit of 3 and a ceiling of 240 USD. `packs` is `vibe` and the three packs on T5, T8, `griddle-5` and `griddle-6`, 16 runs, one repetition, with per-step caps of 100 USD, 2000 turns and 120 minutes, a gate limit of 3 and a ceiling of 600 USD. The caps are a choice, not a measurement: set them again from the smoke report before `packs` has a row, as step 11 of the three-way comparison does.
+
+**1. Check the runner, and run the probes.** The doctor names every probe still missing. Three probes ask one question of one arm's commands: `project-skill` for `spec-kit`, `plugin-slash` for `superpowers` and `plugin-slash-user-only` for `mattpocock`, whose commands only a user may call and which it sends both in a new session and in a resumed one. Each makes a few short calls and takes no cap flag. Each of the three chains runs its arm's whole declared flow on T1's brief, so it is a paid run; give it the three cap flags below.
+
+```sh
+runner$ node bin/doctor.mjs packs-smoke
+runner$ node bin/probe.mjs project-skill --phase packs-smoke
+runner$ node bin/probe.mjs plugin-slash --phase packs-smoke
+runner$ node bin/probe.mjs plugin-slash-user-only --phase packs-smoke
+runner$ node bin/probe.mjs spec-kit-chain --phase packs-smoke --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+runner$ node bin/probe.mjs superpowers-chain --phase packs-smoke --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+runner$ node bin/probe.mjs mattpocock-chain --phase packs-smoke --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+```
+
+**What the chains may cost.** Each chain runs under the caps its command gives, the three of `three-way-smoke`, and no phase ceiling bounds a probe: `ceilingUsd` adds up ledger rows, and a probe writes none. The step budget goes to every call, repeats and gate resumes included, so the worst case is the chain's number of calls times 10 USD: `spec-kit-chain` 200 USD (5 steps, 20 calls), `superpowers-chain` 110 USD (11 calls) and `mattpocock-chain` 160 USD (16 calls). The expected cost of each is about one T1 run, and it is unmeasured: the small-task average in the README is 2.35 USD for a whole `openspec` run and 4.42 USD for `interlock`. A verdict recorded under these flags is accepted by `packs-smoke` and by `packs`, because both allow at least as much on every cap.
+
+**Run the three chains with the commands above, not with the one that the doctor or the driver prints.** That command carries no cap flag, so it would run the chain at the smoke phase's caps of 30 USD, 400 turns and 90 minutes, and its worst case is 600, 330 and 480 USD.
+
+**2. Read each answer.** The answer is the `answer` field of `probes/<probe>/<stamp>/verdict.json`.
+
+- **`yes`:** go on.
+- **`no` from a single-call probe.** `project-skill` or `plugin-slash` says that the arm's slash commands would not run, so take the arm out of `phases/packs-smoke.json` and `phases/packs.json`, commit, and note the answer in the arm's `NOTES.md`. `plugin-slash-user-only` answering `no` on its resumed form says that `mattpocock`'s commands would not run in that form: take `mattpocock` out of both phase files, commit, and note the answer in its `NOTES.md`. Rewriting the arm's prompts instead is a recipe change of its own, after which every probe of the arm is run again.
+- **`no` from a chain,** at a stage that is neither `not fired` nor `capped`: take the arm out of `phases/packs-smoke.json` and `phases/packs.json`, commit, and note the answer in the arm's `NOTES.md`. For `superpowers-chain`, that means taking `superpowers` out of both. Do this before either phase has a row. The answer names the stage and the reason: a `repeat:` reason is a step that ended its repeats unfinished, and a plan with no changed source is a `no` too.
+- **`unobserved`:** a stage or a call was not observed, or the setup failed. Rerun the probe. The arm is not judged by it, and no phase accepts it.
+- **A cap:** the answer names the cap that stopped the chain. Raise that cap's flag, to no more than the same cap of `packs-smoke` (30 USD, 400 turns, 90 minutes), and rerun the probe. Work out the chain's worst case at the raised cap before each rerun, because the cost grows with it: the number of calls times the step budget, 600 USD for `spec-kit-chain` at 30 USD. Past that, raise the cap in `phases/packs-smoke.json`, to no more than the same cap of `packs`, before that phase has a row, and commit the file first. At the cap of `packs` the worst case of `spec-kit-chain` is 2000 USD. A chain still capped at the cap of `packs` takes the arm out, as a `no` does.
+- **`not fired`:** no verdict on the arm's workflow, so the arm is not taken out on it. For a missing plugin, check the arm's clone and the setup's output. For extra skills, find where they came from: the runner's own skills, or a pattern missing from the arm's `expectedSkills`, which is a recipe fix of its own. Then rerun the probe.
+
+**3. Run the smoke phase and read it.**
+
+```sh
+runner$ caffeinate -i node bin/run.mjs packs-smoke
+runner$ node bin/summary.mjs packs-smoke
+runner$ node bin/report.mjs packs-smoke
+```
+
+For each arm's runs, check `audit.json` `autonomy` (no worktree: a pack's skills may default to one, and the arm's pre-answer declines it), the repeat counts in `steps/<n>/turns.json`, and, for spec-kit, `setup.log` for the `specify init` output. When an arm's run on a task did not end `ok`, read that run before `packs`, and then take the arm out of `phases/packs.json` alone, which has no row yet, and note why in its `NOTES.md`; or fix its recipe or cap, rerun its probes when the recipe changed, and smoke it again in a new phase file of its own, because `packs-smoke` already has rows.
+
+**4. Run the comparison, judge and report.** The doctor refuses `packs` until its probes are recorded under limits no higher than its own: if it names a probe, run that probe with `--phase packs`.
+
+```sh
+runner$ node bin/doctor.mjs packs
+runner$ caffeinate -i node bin/run.mjs packs
+runner$ caffeinate -i node bin/judge.mjs packs
+runner$ node bin/report.mjs packs
+```
+
+A limit stops this phase as it stops `three-way`: see "When the phase stops at a limit" in the three-way section, with `packs` for `three-way` in the loop.
+
+**Reading the packs beside the three-way arms.** The report compares arms within one phase only, and each phase has its own `vibe` runs. A pack is set beside an arm of `three-way`, `openspec` for one, by each one's difference from `vibe` in its own phase. Check first that the two sets of `vibe` runs agree on the same task. No p-value covers such a pair, so it is a comparison of two differences and not a test.

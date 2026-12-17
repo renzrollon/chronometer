@@ -6,7 +6,8 @@
 # /setup-matt-pocock-skills is interactive, so this script does what its README section 4 does for
 # the answers the plan fixes: local-markdown tracker (A), default triage labels (B, the `triage`
 # skill ships with the plugin) and single-context domain docs (C). It copies the skill's own seed
-# templates from the pinned clone and adds the `## Agent skills` block to CLAUDE.md.
+# templates from the pinned clone, appends the ticket-closing section to the tracker document, and
+# adds the `## Agent skills` block to CLAUDE.md.
 # The clone lives beside the work directory: $CHRONOMETER_ARM_DIR, else <work directory>.arm.
 set -eu
 
@@ -69,6 +70,16 @@ mkdir -p docs/agents
 cp "$SEEDS/issue-tracker-local.md" docs/agents/issue-tracker.md
 cp "$SEEDS/domain.md" docs/agents/domain.md
 cp "$SEEDS/triage-labels.md" docs/agents/triage-labels.md
+
+# The pack says a ticket is resolved "the way the issue tracker closes work", and its local-markdown
+# tracker document does not say how. The tracker document is where a repository states that, so the
+# closing rule goes there (design 5). Completeness and the implement repeat read the checkboxes.
+cat >> docs/agents/issue-tracker.md <<'MD'
+
+## When a skill says to resolve or close a ticket
+
+Write every acceptance criterion of a ticket as a checkbox (`- [ ]`), at least one per ticket. Tick each criterion that holds (`- [x]`), then set the ticket's `**Status:**` line to `resolved`. Leave a criterion that does not hold unticked.
+MD
 
 cat >> CLAUDE.md <<'MD'
 

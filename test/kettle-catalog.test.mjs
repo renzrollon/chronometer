@@ -594,24 +594,21 @@ test('every arm except vibe declares workflow evidence', () => {
   }
 })
 
-test('superpowers has three steps: the brief, the plan loop and the {planFile} execution step', () => {
+test('superpowers has two steps: the brainstorming plan loop and the {planFile} implement step', () => {
   const arm = readArm('superpowers')
   assert.equal(arm.branch, 'eval/{task}')
   assert.equal(arm.discover.planFile.glob, 'docs/superpowers/plans/*.md')
-  assert.equal(arm.steps.length, 3)
-  const [brief, plan, execute] = arm.steps
-  assert.match(brief.prompt, /\{brief\}/)
-
-  assert.equal(plan.resume, 'continue')
+  assert.equal(arm.steps.length, 2)
+  const [plan, implement] = arm.steps
+  assert.match(plan.prompt, /^\/superpowers:brainstorming \{brief\}$/)
+  assert.equal(plan.resume, 'none')
   assert.equal(plan.repeatUntil.glob, 'docs/superpowers/plans/*.md')
-  assert.equal(plan.repeatUntil.max, 3)
-  assert.equal(plan.repeatUntil.continuePrompt, 'Use your recommendation and continue.')
+  assert.equal(plan.repeatUntil.max, 6)
 
-  assert.equal(execute.resume, 'continue')
-  assert.match(execute.prompt, /\{planFile\}/)
-  assert.equal(typeof execute.repeatUntil.resultPattern, 'string')
-  assert.equal(execute.repeatUntil.max, 3)
-  assert.equal(execute.repeatUntil.continuePrompt, 'Use your recommendation and continue.')
+  assert.equal(implement.resume, 'last')
+  assert.match(implement.prompt, /\{planFile\}/)
+  assert.equal(implement.repeatUntil.resultPattern, 'Keeping branch')
+  assert.equal(implement.repeatUntil.max, 3)
   assert.deepEqual(arm.evidence, ['docs/superpowers/plans/*.md'])
 })
 

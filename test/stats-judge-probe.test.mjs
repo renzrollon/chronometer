@@ -1584,6 +1584,7 @@ const RESULT = (text, extra = {}) => ({
 });
 
 const PROBE_IDS = ['exit-plan-mode', 'plugin-slash', 'superpowers-bootstrap', 'speckit-mktemp', 'interlock-chain'];
+const READINESS = ['plugin-slash', 'plugin-slash-user-only', 'project-skill', 'openspec-chain', 'interlock-chain', 'spec-kit-chain', 'superpowers-chain', 'mattpocock-chain'];
 
 describe('probes', () => {
   let probe;
@@ -1838,14 +1839,20 @@ describe('probes', () => {
       assert.deepEqual(probe.probesFor('interlock-chain'), ['interlock-chain']);
       assert.deepEqual(probe.probesFor('project-skill'), ['project-skill']);
       assert.deepEqual(probe.probesFor('openspec-chain'), ['openspec-chain']);
+      for (const id of ['plugin-slash-user-only', 'spec-kit-chain', 'superpowers-chain', 'mattpocock-chain']) {
+        assert.deepEqual(probe.probesFor(id), [id], `${id} is a probe a command can name`);
+        assert.equal(probe.ALL_PROBES.includes(id), false, `${id} is a readiness probe, so \`all\` does not run it`);
+      }
+      assert.deepEqual(probe.probesFor('all'), FOUR, 'all is still the four');
       assert.throws(() => probe.probesFor('nope'), /nope/);
     });
 
-    it('names the four readiness probes, each with the command that runs it for a phase', () => {
+    it('names the eight readiness probes, each with the command that runs it for a phase', () => {
       const lines = probe.readinessNotice();
-      assert.ok(Array.isArray(lines) && lines.length >= 5);
+      assert.ok(Array.isArray(lines) && lines.length >= 9);
       const text = lines.join('\n');
-      for (const id of ['plugin-slash', 'interlock-chain', 'project-skill', 'openspec-chain']) {
+      assert.match(lines[0], /\(8 readiness probes/);
+      for (const id of READINESS) {
         assert.match(text, new RegExp(`node bin/probe\\.mjs ${id} --phase`));
       }
     });
@@ -2237,11 +2244,247 @@ describe('probes', () => {
   });
 
   // -------------------------------------------------------------------------------------------
+  // plugin-slash-user-only (change add-pack-arms, task 1.1; spec phase-zero-probes "User-only slash verdict")
+  // -------------------------------------------------------------------------------------------
+
+  describe('the slash probes and their marker skills', () => {
+    const TAG = '20261022T120000Z';
+    const FRESH = `PROBE-MARKER-${TAG}`;
+    const RESUMED = `PROBE-RESUMED-${TAG}`;
+    const turn = (text, { session = 'sess-fresh', ...extra } = {}) => ({
+      events: [INIT({ session_id: session, plugins: [{ name: 'probe-plugin' }] }), RESULT(text, { session_id: session, ...extra })],
+    });
+    const run = async (id, entries, extra = {}) => {
+      scenario({ calls: entries });
+      const opts = options(extra);
+      const outcome = await probe.runProbe(id, opts);
+      return { outcome, opts, verdict: JSON.parse(fs.readFileSync(outcome.verdictPath, 'utf8')) };
+    };
+    /** The marker skills the probe left in its kept scratch directory, by skill name. */
+    const markerSkills = (scratchRoot) => {
+      const found = {};
+      const visit = (dir) => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) visit(full);
+          else if (entry.name === 'SKILL.md' && full.includes(`${path.sep}probe-plugin${path.sep}skills${path.sep}`)) {
+            found[path.basename(path.dirname(full))] = fs.readFileSync(full, 'utf8');
+          }
+        }
+      };
+      visit(scratchRoot);
+      return found;
+    };
+
+    it('writes the flag into both user-only marker skills and into neither of the plain probe', async () => {
+      const userOnly = await run('plugin-slash-user-only', [turn(FRESH), turn(RESUMED)], { keep: true });
+      const skills = markerSkills(userOnly.opts.scratchRoot);
+      assert.deepEqual(Object.keys(skills).sort(), ['hello', 'hello-again']);
+      for (const [name, text] of Object.entries(skills)) assert.match(text, /^disable-model-invocation: true$/m, `${name} is user-only`);
+      assert.ok(skills.hello.includes(FRESH) && skills['hello-again'].includes(RESUMED), 'each skill has its own marker');
+
+      const plain = await run('plugin-slash', [turn(FRESH)], { keep: true });
+      const plainSkills = markerSkills(plain.opts.scratchRoot);
+      assert.deepEqual(Object.keys(plainSkills), ['hello']);
+      assert.doesNotMatch(plainSkills.hello, /disable-model-invocation/);
+    });
+
+    it('makes one call for plugin-slash and two for plugin-slash-user-only, the second resumed in the first one\'s session', async () => {
+      const plain = await run('plugin-slash', [turn(FRESH)]);
+      assert.equal(calls().length, 1);
+      assert.equal(plain.verdict.pass, true);
+      assert.equal(Object.hasOwn(plain.verdict, 'fresh'), false, 'the plain verdict does not vouch for the user-only probe');
+
+      await run('plugin-slash-user-only', [turn(FRESH, { session: 'sess-fresh' }), turn(RESUMED, { session: 'sess-fresh' })]);
+      const [fresh, resumed] = calls();
+      assert.equal(calls().length, 2);
+      assert.equal(fresh.args.at(-1), '/probe-plugin:hello');
+      assert.equal(resumed.args.at(-1), '/probe-plugin:hello-again');
+      assert.ok(!fresh.args.includes('--resume') && !fresh.args.includes('--continue'), 'a new session');
+      assert.equal(resumed.args[resumed.args.indexOf('--resume') + 1], 'sess-fresh');
+      for (const c of [fresh, resumed]) assert.equal(c.args[c.args.indexOf('--plugin-dir') + 1].endsWith('probe-plugin'), true, 'the plugin dir on both calls');
+    });
+
+    it('is yes, with both forms expanded and pass true, when both markers come back; no recipe and no limits', async () => {
+      const { outcome, verdict } = await run('plugin-slash-user-only', [turn(FRESH), turn(RESUMED)]);
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^yes\b/);
+      assert.deepEqual([verdict.fresh, verdict.resumed], ['expanded', 'expanded']);
+      assert.equal(verdict.pass, true);
+      assert.equal(Object.hasOwn(verdict, 'recipe'), false);
+      assert.equal(Object.hasOwn(verdict, 'limits'), false);
+    });
+
+    it('is no, naming the resumed form, with pass false and exit 0, when only the resumed marker is missing', async () => {
+      const { outcome, verdict } = await run('plugin-slash-user-only', [turn(FRESH), turn('Unknown skill: probe-plugin:hello-again')]);
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^no\b/);
+      assert.match(verdict.answer, /resumed/);
+      assert.doesNotMatch(verdict.answer, /fresh/);
+      assert.equal(verdict.resumed, 'not expanded');
+      assert.equal(verdict.pass, false);
+    });
+
+    it('is unobserved, with no pass and a non-zero exit, when the resumed call ends in a cap', async () => {
+      const { outcome, verdict } = await run('plugin-slash-user-only', [turn(FRESH), turn('', { subtype: 'error_max_turns' })]);
+      assert.equal(outcome.exitCode, 2);
+      assert.match(verdict.answer, /^unobserved\b[\s\S]*resumed/);
+      assert.equal(verdict.fresh, 'expanded');
+      assert.equal(verdict.resumed, 'unobserved');
+      assert.equal(Object.hasOwn(verdict, 'pass'), false);
+    });
+
+    it('is unobserved, and makes no second call, when the fresh call gives no session to resume', async () => {
+      const noId = { events: [INIT({ session_id: undefined }), RESULT(FRESH, { session_id: undefined })] };
+      const { outcome, verdict } = await run('plugin-slash-user-only', [noId, turn(RESUMED)]);
+      assert.equal(calls().length, 1);
+      assert.equal(outcome.exitCode, 2);
+      assert.match(verdict.answer, /^unobserved\b[\s\S]*resumed/);
+      assert.equal(verdict.resumed, 'unobserved');
+      assert.equal(Object.hasOwn(verdict, 'pass'), false);
+    });
+  });
+
+  // -------------------------------------------------------------------------------------------
+  // the pack chain probes (change add-pack-arms, task 1.1; spec phase-zero-probes "Pack chain probes")
+  // -------------------------------------------------------------------------------------------
+
+  describe('the pack chain probes', () => {
+    const PLAN_FILE = 'docs/superpowers/plans/p.md';
+    const packArm = (name, extra = {}) => ({
+      name,
+      load: { method: 'none' },
+      expectedPlugins: [],
+      expectedSkills: ['fixpack-*'],
+      bootstrapMarker: null,
+      commits: true,
+      discover: { planFile: { glob: 'docs/superpowers/plans/*.md' } },
+      evidence: ['docs/superpowers/plans/*.md'],
+      steps: [
+        { kind: 'claude', stage: 'plan', flags: [], resume: 'none', prompt: '/fixpack:plan {brief}' },
+        { kind: 'claude', stage: 'implement', flags: [], resume: 'last', prompt: 'Implement {planFile}.' },
+      ],
+      ...extra,
+    });
+    const packCall = (text, { session = 'sess-p', writes } = {}) => ({
+      writes,
+      events: [INIT({ session_id: session, skills: ['update-config', 'fixpack-plan'] }), RESULT(text, { session_id: session })],
+    });
+    const WHOLE_PACK = () => [packCall('Plan written.', { writes: { [PLAN_FILE]: '# plan\n' } }), packCall('Implemented.', { writes: { 'src/new.mjs': 'export const n = 1;\n' } })];
+
+    /** A harness root whose `arms/<name>` is the fixture arm; setup.sh records the branch it ran on. */
+    function packFixture(name, { arm = packArm(name), phase = {} } = {}) {
+      const root = tmp('chrono-root-');
+      const armDir = path.join(root, 'arms', name);
+      fs.mkdirSync(armDir, { recursive: true });
+      fs.writeFileSync(path.join(armDir, 'arm.json'), JSON.stringify(arm));
+      fs.writeFileSync(path.join(armDir, 'CLAUDE.append.md'), 'Autonomy block.\n');
+      const branchFile = path.join(root, 'setup-branch.txt');
+      fs.writeFileSync(path.join(armDir, 'setup.sh'), `#!/bin/sh\nset -eu\ngit rev-parse --abbrev-ref HEAD > '${branchFile}'\n`, { mode: 0o755 });
+      fs.mkdirSync(path.join(root, 'tasks', 'T1'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'tasks', 'T1', 'brief.md'), 'Build the thing.\n');
+      fs.writeFileSync(path.join(root, 'tasks', 'T1', 'contract.md'), 'Export it as thing.\n');
+      const config = {
+        id: 'chain-fixture', arms: [name], tasks: ['T1'], repetitions: 1, model: 'claude-opus-5-5', cli: '2.1.337',
+        permissionMode: 'bypassPermissions', authVar: 'CLAUDE_CODE_OAUTH_TOKEN', workRoot: '/tmp/chronometer-work', ceilingUsd: 30,
+        ...PHASE_LIMITS, ...phase,
+      };
+      fs.mkdirSync(path.join(root, 'phases'), { recursive: true });
+      fs.writeFileSync(path.join(root, 'phases', 'chain-fixture.json'), JSON.stringify(config));
+      return { root, config, branchFile };
+    }
+
+    async function packChain(id, { fixture, entries = WHOLE_PACK(), extra = {} }) {
+      scenario({ calls: entries });
+      const base = options();
+      const opts = { ...base, repoRoot: fixture.root, phaseFile: path.join(fixture.root, 'phases', 'chain-fixture.json'), ...extra };
+      fs.writeFileSync(path.join(opts.probesDir, 'builtin-skills.json'), JSON.stringify({ cli: '2.1.337', skills: ['update-config'] }));
+      const outcome = await probe.runProbe(id, opts);
+      return { outcome, opts, verdict: JSON.parse(fs.readFileSync(outcome.verdictPath, 'utf8')) };
+    }
+
+    const PACKS = [['spec-kit-chain', 'spec-kit'], ['superpowers-chain', 'superpowers'], ['mattpocock-chain', 'mattpocock']];
+
+    it('runs each pack arm\'s declared stages and records the stages by their declared names, the work, the source count and the recipe', async () => {
+      for (const [id, name] of PACKS) {
+        const fixture = packFixture(name);
+        const { outcome, verdict } = await packChain(id, { fixture });
+        assert.equal(outcome.exitCode, 0, id);
+        assert.match(verdict.answer, /^yes\b/, id);
+        assert.equal(verdict.pass, true);
+        assert.deepEqual(verdict.stages.map((s) => [s.name, s.outcome]), [['plan', 'done'], ['implement', 'done']]);
+        assert.equal(verdict.change, PLAN_FILE);
+        assert.equal(verdict.sourceChanged, 1);
+        assert.equal(verdict.tasksChecked, 'unobserved');
+        assert.equal(verdict.phase, 'chain-fixture');
+        assert.equal(verdict.recipe, await (await load('lib/catalog.mjs')).recipeHash(path.join(fixture.root, 'arms', name)));
+      }
+    });
+
+    it('answers no, saying that no source file changed, when the plan is the only change; the probe exits 0', async () => {
+      const entries = [packCall('Plan written.', { writes: { [PLAN_FILE]: '# plan\n' } }), packCall('Done.')];
+      const { outcome, verdict } = await packChain('superpowers-chain', { fixture: packFixture('superpowers'), entries });
+      assert.equal(outcome.exitCode, 0);
+      assert.match(verdict.answer, /^no\b[\s\S]*no source file changed/);
+      assert.equal(verdict.pass, false);
+      assert.equal(verdict.sourceChanged, 0);
+    });
+
+    it('checks out the arm\'s work branch, with T1 as its task, before setup.sh runs; an arm without one stays on main', async () => {
+      const withBranch = packFixture('superpowers', { arm: packArm('superpowers', { branch: 'eval/{task}' }) });
+      await packChain('superpowers-chain', { fixture: withBranch });
+      assert.equal(fs.readFileSync(withBranch.branchFile, 'utf8').trim(), 'eval/T1');
+
+      const without = packFixture('spec-kit');
+      await packChain('spec-kit-chain', { fixture: without });
+      assert.equal(fs.readFileSync(without.branchFile, 'utf8').trim(), 'main');
+    });
+
+    it('is not fired after one call, naming the plugin, when the first call lists no plugin the arm declares', async () => {
+      const fixture = packFixture('superpowers', { arm: packArm('superpowers', { expectedPlugins: ['superpowers'] }) });
+      const { verdict } = await packChain('superpowers-chain', { fixture, entries: [packCall('I wrote nothing.')] });
+      assert.equal(calls().length, 1);
+      assert.match(verdict.answer, /^no\b[\s\S]*plan not fired[\s\S]*superpowers/);
+      assert.deepEqual(verdict.stages.map((s) => s.outcome), ['not fired', 'not run']);
+    });
+
+    it('is refused before any spawn, naming the caps and --phase, with no verdict written, when the phase sets none and no flag does', async () => {
+      for (const [id, name] of PACKS) {
+        const fixture = packFixture(name, { phase: { stepBudgetUsd: null, stepMaxTurns: null, stepWallClockMinutes: null } });
+        scenario({ calls: WHOLE_PACK() });
+        const base = options();
+        const opts = { ...base, repoRoot: fixture.root, phaseFile: path.join(fixture.root, 'phases', 'chain-fixture.json') };
+        await assert.rejects(() => probe.runProbe(id, opts), (error) => {
+          for (const word of ['stepBudgetUsd', 'stepMaxTurns', 'stepWallClockMinutes', '--phase']) assert.ok(error.message.includes(word), `${id} names ${word}`);
+          return true;
+        });
+        assert.deepEqual(calls(), []);
+        assert.equal(fs.existsSync(path.join(opts.probesDir, id)), false, 'no verdict directory');
+      }
+    });
+
+    it('records the three cap flags in limits when they are below the phase\'s, and neither probeGate nor a higher phase refuses it for them', async () => {
+      const fixture = packFixture('superpowers');
+      const { verdict, opts } = await packChain('superpowers-chain', { fixture, extra: { maxBudgetUsd: 3, maxTurns: 9, timeoutMinutes: 2 } });
+      assert.deepEqual(verdict.limits, { stepBudgetUsd: 3, stepMaxTurns: 9, stepWallClockMinutes: 2, gateRepeatLimit: 2 });
+      for (const c of calls()) {
+        assert.equal(c.args[c.args.indexOf('--max-budget-usd') + 1], '3');
+        assert.equal(c.args[c.args.indexOf('--max-turns') + 1], '9');
+      }
+      for (const config of [fixture.config, { ...fixture.config, id: 'higher', stepBudgetUsd: 100, stepMaxTurns: 2000, stepWallClockMinutes: 120 }]) {
+        assert.doesNotThrow(() =>
+          probe.probeGate({ probesDir: opts.probesDir, phase: config.id, config, arms: [{ name: 'superpowers', probes: ['superpowers-chain'], recipe: verdict.recipe }] }),
+        );
+      }
+    });
+  });
+
+  // -------------------------------------------------------------------------------------------
   // `all`, and what a probe's setup receives
   // -------------------------------------------------------------------------------------------
 
   describe('the all command and the target variables', () => {
-    it('runs four probes, writes no readiness verdict, and names the four readiness probes with their commands', async () => {
+    it('runs four probes, writes no readiness verdict, and names the eight readiness probes with their commands', async () => {
       scenario({ events: [INIT(), RESULT('ok')] });
       const opts = options();
       const { root } = chainFixture();
@@ -2260,13 +2503,13 @@ describe('probes', () => {
       assert.ok(code === 0 || code === 2, `exit ${code}`);
       const written = fs.readdirSync(opts.probesDir).filter((name) => fs.statSync(path.join(opts.probesDir, name)).isDirectory()).sort();
       assert.deepEqual(written, ['builtin-skills', 'exit-plan-mode', 'speckit-mktemp', 'superpowers-bootstrap']);
-      for (const id of ['plugin-slash', 'interlock-chain', 'project-skill', 'openspec-chain']) {
+      for (const id of READINESS) {
         assert.equal(fs.existsSync(path.join(opts.probesDir, id)), false, `${id} was not run`);
         assert.ok(lines.some((line) => line.includes(`node bin/probe.mjs ${id} --phase`)), `names ${id}`);
       }
     });
 
-    it('prints a usage text that says all runs four probes and names the four readiness probes', async () => {
+    it('prints a usage text that says all runs four probes and names the eight readiness probes', async () => {
       const errors = [];
       const original = console.error;
       console.error = (...args) => errors.push(args.join(' '));
@@ -2278,7 +2521,7 @@ describe('probes', () => {
       const text = errors.join('\n');
       assert.match(text, /all runs the 4 probes/);
       assert.doesNotMatch(text, /\bsix\b/);
-      for (const id of ['plugin-slash', 'interlock-chain', 'project-skill', 'openspec-chain']) assert.ok(text.includes(id), `usage names ${id}`);
+      for (const id of READINESS) assert.ok(text.includes(id), `usage names ${id}`);
     });
 
     it('is not contradicted by any document: none says that all runs six probes', () => {

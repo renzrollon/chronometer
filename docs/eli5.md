@@ -25,7 +25,7 @@ Each arm gets the same job on the same practice app, and every result is graded 
   - Afterwards, a separate Claude "judge" scores code quality without knowing which arm wrote the code.
 - **The output** is one scoreboard that compares every arm with plain vibe.
 
-A group of runs is called a **phase**, and each phase is a file in `phases/`. One comparison is ready to run: **plan-mode against vibe**, 30 runs (`phases/plan-mode-vs-vibe.json`). The other phases won't start until someone gives them budgets (their caps are empty on purpose).
+A group of runs is called a **phase**, and each phase is a file in `phases/`. One comparison is ready to run: **plan-mode against vibe**, 30 runs (`phases/plan-mode-vs-vibe.json`). The packs comparison (spec-kit, superpowers and mattpocock against vibe) is the next one in line, and its probes come first: test runs that show each of the three can finish a small job, which the operator guide's last section describes. The other phases won't start until someone gives them budgets (their caps are empty on purpose).
 
 ## 1. Set up a new machine
 

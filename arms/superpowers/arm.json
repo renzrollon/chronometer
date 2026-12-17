@@ -16,11 +16,12 @@
   "expectedSkills": [
     "superpowers:*"
   ],
-  "bootstrapMarker": {
-    "type": "tool_use",
-    "tool": "Skill",
-    "match": "using-superpowers"
-  },
+  "bootstrapMarker": null,
+  "probes": [
+    "plugin-slash",
+    "superpowers-chain"
+  ],
+  "commits": true,
   "branch": "eval/{task}",
   "discover": {
     "planFile": {
@@ -33,30 +34,26 @@
   "steps": [
     {
       "kind": "claude",
-      "prompt": "{brief}",
+      "stage": "plan",
+      "prompt": "/superpowers:brainstorming {brief}",
       "flags": [],
-      "resume": "none"
-    },
-    {
-      "kind": "claude",
-      "prompt": "Use your recommendation and continue.",
-      "flags": [],
-      "resume": "continue",
+      "resume": "none",
       "repeatUntil": {
         "glob": "docs/superpowers/plans/*.md",
-        "max": 3,
-        "continuePrompt": "Use your recommendation and continue."
+        "max": 6,
+        "continuePrompt": "Use your recommendation for this and every later question, and continue to the written plan."
       }
     },
     {
       "kind": "claude",
+      "stage": "implement",
       "prompt": "The plan at {planFile} is approved. Implement it now with subagent-driven development, the execution method already chosen.",
       "flags": [],
-      "resume": "continue",
+      "resume": "last",
       "repeatUntil": {
-        "resultPattern": "Keeping branch|Keep the branch as-is",
+        "resultPattern": "Keeping branch",
         "max": 3,
-        "continuePrompt": "Use your recommendation and continue."
+        "continuePrompt": "No human is available. Take your own recommended answer, record it, and continue until every task of the plan is done. Then finish the branch with option 3 and report it in the skill's words: \"Keeping branch\" and the branch's name."
       }
     }
   ]
