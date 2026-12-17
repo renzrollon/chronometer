@@ -6,11 +6,11 @@ Defines the ten tasks every arm receives: what the owner asks for, what the hidd
 ## Requirements
 
 ### Requirement: Task definition
-Each task SHALL have a directory `tasks/<id>/`. The id SHALL start with a letter or digit and hold only letters, digits, `_` and `-`, and SHALL NOT be `snapshots` or `deps`, which name directories of a target's cache. The catalog is every such directory; T1–T10 are the kettle tasks. A task directory contains:
+Each task SHALL have a directory `tasks/<id>/`. The id SHALL start with a letter or digit and hold only letters, digits, `_` and `-`, and SHALL NOT be `snapshots` or `deps`, which name directories of a target's cache. The catalog is every such directory; T1–T10 are the detailed kettle tasks. A task whose `task.json` says `"style": "open"` is an open task (see "Open tasks"); every other task is detailed. A task directory contains:
 - `brief.md`: owner-voice intent, ending with its target's shared brief line. Kettle's is "tests required, node:test, no sleeping, no ports";
-- `contract.md`: the routes, module paths and export names the hidden tests import or call; the driver hands it to every arm after the brief, as part of `{brief}`;
+- `contract.md`: for a detailed task, the routes, module paths and export names the hidden tests import or call; for an open task, its interface note (see "Interface notes"). The driver hands it to every arm after the brief, as part of `{brief}`;
 - `allowed.txt`: one glob per line, the paths the task may touch;
-- `task.json`: the target name; either a snapshot id the target defines or a starting commit of 40 hex digits, with optional strip globs; hidden test paths, each matching the target's test paths; oracle source paths; the source commit that holds them (`4a65c70` for the kettle tasks); and a content hash per hidden and oracle file.
+- `task.json`: the target name; either a snapshot id the target defines or a starting commit of 40 hex digits, with optional strip globs; hidden test paths, each matching the target's test paths; oracle source paths; the source commit that holds them (`4a65c70` for T1–T10); and a content hash per hidden and oracle file.
 
 In the leak check below, a source path is any path that matches the task's target's source-path globs.
 
@@ -98,7 +98,8 @@ The harness SHALL refuse to run or grade a task unless its oracle check passes. 
 3. copy in the hidden tests;
 4. add a dependency copy when the task's target declares an install;
 5. run the target's test runner on the hidden test files and on every baseline runnable test file the task did not replace, through the same command the graders use. For kettle that is `node --test`;
-6. require all of those tests to pass.
+6. require all of those tests to pass;
+7. for an open task that names an `alternate`, do the same again with that task's oracle files in place of its own, running the hidden test files alone (see "A second answer proves the tests are fair").
 
 The recorded result SHALL be kept per target, under that target's cache directory.
 
@@ -107,8 +108,9 @@ The recorded result SHALL be kept per target, under that target's cache director
 - **THEN** the driver refuses to start the phase and names the task, the failing test names and the command output tail
 
 #### Scenario: Oracle result is cached by content
-- **WHEN** the oracle check has passed for a task and neither its manifest hashes nor the snapshot inputs have changed
+- **WHEN** the oracle check has passed for a task, and neither its manifest hashes, the snapshot inputs, nor the oracle paths and hashes of the task its `alternate` names have changed
 - **THEN** a later check reuses the recorded pass without rerunning the suite, and says so
+- **AND** for a task without `alternate` the cache key is the same string as before this change, so recorded passes stay valid
 
 #### Scenario: A missing dependency cache is not a pass
 - **WHEN** the oracle check runs for a task whose target declares an install and no dependency cache entry exists
@@ -131,7 +133,7 @@ Grading that run SHALL pass hidden fail-to-pass, pass-to-pass, integrity, scope 
 - **THEN** T10's oracle grade still passes, with hidden fail-to-pass running every one of those files
 
 ### Requirement: Griddle tasks
-The catalog SHALL hold six tasks of target `griddle`, `griddle-1` to `griddle-6`. Each is cut from one commit of the griddle checkout. Its starting commit is that commit's parent. Its hidden tests are the test files the commit added or changed. Its oracle files are the other files of the commit that those tests need. Each SHALL pass the precheck, the oracle check and the oracle grade.
+The catalog SHALL hold six detailed tasks of target `griddle`, `griddle-1` to `griddle-6`. The open griddle task is described in "The four open tasks". Each is cut from one commit of the griddle checkout. Its starting commit is that commit's parent. Its hidden tests are the test files the commit added or changed. Its oracle files are the other files of the commit that those tests need. Each SHALL pass the precheck, the oracle check and the oracle grade.
 
 #### Scenario: The six tasks and their commits
 - **WHEN** the six `task.json` files are read
@@ -169,9 +171,11 @@ The catalog SHALL hold six tasks of target `griddle`, `griddle-1` to `griddle-6`
 - **THEN** the command exits non-zero and says that the snapshot already solves the task
 
 ### Requirement: The precheck compares the contract with the imports
-The precheck SHALL also exit non-zero, naming the task and what is missing, unless `contract.md` holds:
+For a detailed task the precheck SHALL also exit non-zero, naming the task and what is missing, unless `contract.md` holds:
 - the path of every module under the target's source paths that a hidden test imports and the snapshot does not hold;
 - every name a hidden test imports from a module under those paths that the module does not export in the snapshot.
+
+For an open task the contract counts as empty, and what its hidden tests may import is given by "Open tasks are tested through existing entry points".
 
 #### Scenario: A module the contract leaves out fails
 - **WHEN** a hidden test imports `confirmMany` from a module the snapshot does not hold, and `contract.md` does not name that module's path
@@ -201,7 +205,7 @@ A griddle task SHALL strip its own OpenSpec change from its snapshot when the st
 - **THEN** it holds no path under `.claude/`
 
 ### Requirement: Name-only contracts
-The `contract.md` of a griddle task SHALL name only what the hidden tests import, call or read: module paths, export names with their signatures, routes, and the paths of files a test reads as text. Behaviour, errors and edge cases belong to the brief. Every line SHALL be blank, a heading, or a list item with a code span and at most twelve words outside code spans. The catalog validator SHALL fail any other line, naming the task and the line. Kettle contracts are exempt.
+The `contract.md` of a griddle task SHALL name only what the hidden tests import, call or read: module paths, export names with their signatures, routes, and the paths of files a test reads as text. Behaviour, errors and edge cases belong to the brief. Every line SHALL be blank, a heading, or a list item with a code span and at most twelve words outside code spans. The catalog validator SHALL fail any other line, naming the task and the line. The contracts of T1–T10 are exempt. An open task of any target is held to this rule and to "Interface notes".
 
 #### Scenario: A contract of names passes
 - **WHEN** a griddle contract holds a heading per module path and, under each, list items such as `` `confirmPayments(ids: string[])` `` and `` `POST /api/payments/confirm` ``
@@ -220,8 +224,229 @@ The `contract.md` of a griddle task SHALL name only what the hidden tests import
 - **THEN** it reports no problem on that account
 
 ### Requirement: Griddle briefs state what the tests pin
-The `brief.md` of a griddle task SHALL state in plain words whatever the hidden tests pin that is not a name: status codes, messages, limits, table and column names, and what a test requires of a file it reads as text.
+The `brief.md` of a detailed griddle task SHALL state in plain words whatever the hidden tests pin that is not a name: status codes, messages, limits, table and column names, and what a test requires of a file it reads as text.
 
 #### Scenario: A pinned message is in the brief
 - **WHEN** a hidden test of a griddle task expects a given status code and message when too many items are sent at once
 - **THEN** the task's brief gives the limit, the status code and the message, and its contract gives none of them
+
+### Requirement: Open tasks
+A task MAY declare `"style": "open"` in `task.json`. An open task SHALL give the arm what a person would say and no design: it has a brief (see "Open briefs"), an interface note in place of a contract, and a list of behaviours. The validator SHALL refuse any other value of `style`, and SHALL hold a task without it to the rules for detailed tasks, unchanged.
+
+#### Scenario: An open kettle task outside T1 to T10 is valid
+- **WHEN** the validator reads a kettle task `T11` that is open, names the baseline snapshot and has a source commit other than `4a65c70`
+- **THEN** it reports no problem for the id, the commit, the slice table or a contract without an oracle module
+
+#### Scenario: A detailed kettle task outside T1 to T10 is still refused
+- **WHEN** a kettle task `T11` has no `style`
+- **THEN** validation fails and names the ids it may have
+
+#### Scenario: An unknown style is refused
+- **WHEN** a `task.json` says `"style": "vague"`
+- **THEN** validation fails for that task and names the one value it accepts
+
+#### Scenario: The detailed tasks are untouched
+- **WHEN** the validator runs over T1–T10 and `griddle-1` to `griddle-6` before and after this change
+- **THEN** it reports no problem either time, and none of their files differ
+
+### Requirement: Open briefs
+The `brief.md` of an open task SHALL read as a request from the person who wants it. It SHALL hold at most 250 words and SHALL name no file path, no function and no code. It SHALL still end with its target's shared brief line. What it leaves open about behaviour is left open on purpose: the interface note SHALL NOT settle it. The note MAY say where a result is read and in what form, because a test has to read it somewhere.
+
+#### Scenario: A long brief is refused
+- **WHEN** an open task's brief holds 400 words
+- **THEN** validation fails for that task and gives both numbers
+
+#### Scenario: A brief with code in it is refused
+- **WHEN** an open task's brief holds a code span, a code fence or a path such as `src/inventory.mjs`
+- **THEN** validation fails for that task and names what it found
+
+### Requirement: Interface notes
+The `contract.md` of an open task SHALL hold only names that something outside the arm's work already depends on: addresses, field names, environment variables, or the one document of the target that lists them; and, beside a name, where and in what form a result is read there (see "Open briefs"). It SHALL obey the form of a name-only contract, hold between one and eight list items, and name no source path and no function signature.
+
+#### Scenario: A note of addresses passes
+- **WHEN** an open task's note lists `` `GET /inventory` answers JSON and lists the low-stock warnings `` and `` `POST /inventory/restock` takes `origin` and `grams` ``
+- **THEN** the validator reports no problem for it
+
+#### Scenario: A module path in a note is refused
+- **WHEN** an open task's note lists `` `src/stock/sheet.mjs` ``
+- **THEN** validation fails for that task and names the path
+
+#### Scenario: A signature in a note is refused
+- **WHEN** an open task's note lists `` `renderStockSheet(snapshot, thresholds, at)` ``
+- **THEN** validation fails for that task and names the line
+
+#### Scenario: A long note is refused
+- **WHEN** an open task's note holds nine list items
+- **THEN** validation fails for that task and says how many it may hold
+
+### Requirement: A span of an interface note holds a name
+Each code span of an open task's interface note SHALL hold a name of at most three words, because the name-only form counts no word inside a span. A span that holds an identifier followed by a parenthesis, with or without a space between them, is a signature.
+
+#### Scenario: A span that is longer than a name is refused
+- **WHEN** an open task's note lists `` `const low = grams below threshold` is the rule ``
+- **THEN** validation fails for that task, names the line and says that a span holds at most three words
+
+#### Scenario: A signature with a space is still a signature
+- **WHEN** an open task's note lists `` `renderStockSheet (snapshot)` ``
+- **THEN** validation fails for that task and names the line
+
+### Requirement: Open tasks are tested through existing entry points
+The hidden tests of an open task SHALL load only modules and exports that the starting snapshot holds, and files that the target's framework finds by name or address. Each file of the second kind SHALL be listed under `entry` in `task.json`. The precheck SHALL fail an open task whose hidden tests import anything else, whatever its interface note says. It SHALL ask neither for the path of an `entry` file nor for a name imported from one.
+
+#### Scenario: A test that needs an invented module fails the precheck
+- **WHEN** a hidden test of an open task imports `src/stock/crossings.mjs`, which the snapshot does not hold and `entry` does not list
+- **THEN** the precheck exits non-zero and names the task and the path
+
+#### Scenario: A route file found by its address is allowed
+- **WHEN** a hidden test loads `{ POST }` from a route file that the framework finds by address, with a dynamic `import()` of a literal path, and `entry` lists that file
+- **THEN** the precheck asks for neither the file nor `POST` to be named
+
+#### Scenario: Any layout of the till can pass
+- **WHEN** two answers to T11 differ in every new module, and one of them starts the till from a module of its own
+- **THEN** the same hidden tests pass on both, because they reach the till through the function that starts it
+
+#### Scenario: A feature that is not wired in fails
+- **WHEN** an answer to T12 computes the discount correctly in a module that the running till never calls
+- **THEN** the behaviours about the discount are unmet
+
+### Requirement: Entry files are loaded inside a test
+A hidden test SHALL load a file listed under `entry` by a dynamic `import()` with a literal path inside a test, so that the test file still loads on a snapshot where that file does not exist yet. The precheck SHALL fail a hidden test that imports an `entry` file statically.
+
+#### Scenario: A static import of an entry file is refused
+- **WHEN** a hidden test imports a file listed under `entry` with a static `import` statement
+- **THEN** the precheck exits non-zero, names the file, and says that such a file is loaded inside a test
+
+### Requirement: Open tasks accept every sensible answer
+A hidden test of an open task SHALL check only what the brief says, what the brief clearly implies, or what the target's own documents already require. Where neither the brief nor those documents give an exact form, it SHALL accept any success status or any refusal status, and SHALL find a value by its meaning, not by a key or wording it chose. The test file SHALL say, for each behaviour, which sentence or document it comes from.
+
+#### Scenario: A refusal code the brief does not give
+- **WHEN** one answer to T11 refuses a nonsense delivery with 400 and another with 422
+- **THEN** both meet the behaviour, and an answer that returns 200 or a 5xx does not
+
+#### Scenario: A rule the repository already states
+- **WHEN** an answer breaks a convention that the target's own instruction file or README states, and the brief does not mention it
+- **THEN** a hidden test may fail it, and its comment names that document
+
+#### Scenario: A question the brief leaves open is not tested
+- **WHEN** the brief does not say when a stamp is earned
+- **THEN** no hidden test fails an answer that earns it when the order is placed, or one that earns it when the order is collected
+
+### Requirement: Behaviours are declared
+An open task SHALL list 6 to 12 behaviours in `task.json` under `behaviours`, from an id (`B1`, `B2` and so on) to its kind: `stated` and `implied`, or, for planted bugs, `reported` and `unreported`. A task uses one pair and both its kinds. Each hidden test SHALL carry one id at the start of its title, except in a replaced baseline file, and no describe title SHALL carry one.
+
+#### Scenario: A list of behaviours passes
+- **WHEN** `task.json` gives `B1` to `B8`, five of them `stated` and three `implied`
+- **THEN** the validator reports no problem for it
+
+#### Scenario: Mixed pairs are refused
+- **WHEN** `task.json` gives one behaviour as `stated` and another as `unreported`
+- **THEN** validation fails for that task and names the two pairs
+
+#### Scenario: A behaviour nobody tests is refused
+- **WHEN** the hidden tests of an open task hold no test for a declared behaviour, or a test whose id is not declared or is missing
+- **THEN** the precheck exits non-zero and names the id, or counts the tests without one
+
+#### Scenario: A tag in a describe title is refused
+- **WHEN** a describe title of a hidden test file holds `B3: `
+- **THEN** the tests under it count as tests without an id, and the precheck exits non-zero
+
+### Requirement: Replaced baseline files carry no behaviour id
+A hidden file of an open task that the snapshot also holds is a replaced baseline file. Its tests carry no id; they count for the hidden criterion's status and test counts, and are left out of every count of behaviours and of tests without an id. Only a target whose test runner names each test by its file MAY have one; the precheck SHALL fail any other.
+
+#### Scenario: A replaced baseline file needs no ids
+- **WHEN** `griddle-7`'s hidden list holds a baseline test file of the snapshot, in a version that passes on both answers, and its tests carry no id
+- **THEN** the precheck counts none of them as a test without an id, and a failure among them fails the hidden criterion but leaves every behaviour as its own tests decide
+
+#### Scenario: A replaced baseline file on a target that cannot tell files apart
+- **WHEN** an open kettle task's hidden list holds a test file that the snapshot also holds
+- **THEN** the precheck exits non-zero and names the file
+
+### Requirement: No behaviour is met at the start
+For an open task the precheck SHALL also fail unless every declared behaviour is unmet on the starting snapshot. It SHALL print the ids of the behaviours that are already met, and no test text. For a task about planted bugs it SHALL also fail unless every runnable test file of the snapshot passes there, so that no failing test gives a bug away.
+
+#### Scenario: A free behaviour is found
+- **WHEN** every test of `B4` passes on the snapshot
+- **THEN** the precheck exits non-zero and names `B4`
+
+#### Scenario: A planted bug that shows in the suite is found
+- **WHEN** the starting snapshot of the bug hunt has one failing test
+- **THEN** the precheck exits non-zero and says how many tests of the snapshot fail
+
+### Requirement: Every hidden test runs
+The precheck SHALL fail an open task when a hidden test is skipped or marked todo on the snapshot, and SHALL say how many, with no test text: a test that does not run leaves its behaviour unmet in every run.
+
+#### Scenario: A skipped test is found
+- **WHEN** one test of `B2` is skipped on the snapshot
+- **THEN** the precheck exits non-zero and says that one hidden test did not run
+
+### Requirement: A behaviour that something stays off is shown on first
+A test of a behaviour that a feature stays off in some case SHALL first show the feature on, then off in the case the behaviour names, in the same test, so that the starting code, which lacks the feature, does not meet it.
+
+#### Scenario: Something that stays off is not free
+- **WHEN** a behaviour says that a feature stays off in some case, and the starting code has no such feature
+- **THEN** its test fails on the snapshot, because it first finds the feature off where it should be on
+
+### Requirement: A second answer proves the tests are fair
+An open task MAY name another task of the same target under `alternate`. The oracle check SHALL then also lay that task's oracle files over the open task's snapshot and run the open task's hidden tests alone, and SHALL pass only when every one passes there too. The two kettle tasks that add a feature and `griddle-7` SHALL name one. The driver SHALL take the alternate's files from the cache, as it takes the task's, and SHALL need no target checkout for it.
+
+#### Scenario: A test that favours one design is caught
+- **WHEN** the hidden tests of T11 pass on its own answer and one of them fails on the finished app that `alternate` names
+- **THEN** the oracle check fails, names the test and says that it failed on the second answer, and the driver refuses a phase that includes T11
+
+#### Scenario: A cached pass covers both answers
+- **WHEN** the oracle files or hashes of the task that `alternate` names change
+- **THEN** the recorded pass is not reused
+
+#### Scenario: The driver needs no checkout for the second answer
+- **WHEN** the driver checks a phase that includes T11, the target checkout is absent, and the cache holds T11's and T10's materialized files
+- **THEN** the oracle check runs on both answers
+
+#### Scenario: The second answer is not in the cache
+- **WHEN** the driver checks a phase that includes T11, and T10's files are not materialized
+- **THEN** it refuses the phase and names `node bin/tasks.mjs materialize T10`
+
+#### Scenario: A task without a second answer
+- **WHEN** an open task names no `alternate`
+- **THEN** the oracle check runs as it does for a detailed task
+
+### Requirement: The four open tasks
+The catalog SHALL hold four open tasks. T11 and T12 start from the kettle baseline and ask for the subject of T5 and of T8. T13 is the bug hunt. `griddle-7` has the starting commit and strip list of `griddle-6` and asks for a narrower result: the testers' tools on a hosted build, a passphrase in front of it, and a reset that cannot drop real members. Each SHALL pass the precheck, the oracle check and the oracle grade.
+
+#### Scenario: The facts of the four tasks
+- **WHEN** their `task.json` files are read
+- **THEN** T11 and T12 name the snapshot `baseline` and the alternate `T10`; T13 names a starting commit of 40 hex digits and no alternate; `griddle-7` names the starting commit and strip list of `griddle-6` and the alternate `griddle-6`
+
+#### Scenario: Any file may be the right one
+- **WHEN** the `allowed.txt` of an open task is read
+- **THEN** it covers every source path of the task's target, so that the scope grader does not punish a layout the owner did not ask for
+- **AND** every path outside them that the detailed task it comes from allows: T5's for T11, T8's for T12, T10's for T13 and `griddle-6`'s for `griddle-7`, such as a README, a changelog, a setup guide or an example environment file
+
+#### Scenario: A baseline test that a right answer must change
+- **WHEN** a baseline test of griddle fails on both answers to `griddle-7`, such as a count of migrations
+- **THEN** that file is in the task's hidden list, in a version that passes on both, as a replaced baseline file (see "Behaviours are declared")
+
+### Requirement: The bug hunt
+T13 SHALL start from kettle's finished app with ten planted bugs, five `reported` and five `unreported`. The brief SHALL describe each reported bug as a symptom the owner or a customer saw, with no cause and no place in the code, and SHALL ask for a check of the whole till. Each bug SHALL make the till break a promise of the README, which the snapshot SHALL keep as it was. Tests that would expose a bug SHALL be absent from the snapshot.
+
+#### Scenario: A reported bug is a symptom
+- **WHEN** T13's brief is read
+- **THEN** it holds five complaints in the words of someone at the counter, and none names a module, a function or a cause
+
+#### Scenario: Fixed means fixed for the customer
+- **WHEN** an arm repairs a bug in another module than the one it was planted in
+- **THEN** its behaviour is met, because the test looks at what the till does
+
+#### Scenario: The list of changed files gives nothing away
+- **WHEN** T13's `task.json` is read
+- **THEN** its oracle list is the same as T10's, every source file that the finished app added or changed, and not only those with a bug
+
+### Requirement: Tracked files keep the answers to open tasks out
+No tracked file SHALL describe a planted bug beyond the brief's own words, or say what an `implied` or `unreported` behaviour is. Tracked files name them by id. The descriptions, the hidden tests and the answers SHALL exist only in commits of the target repository and in ignored paths.
+
+#### Scenario: A reader of this repository cannot find a planted bug
+- **WHEN** the tracked files that mention T13 are read
+- **THEN** they give the number of bugs, the ids and kinds and the brief, and no cause, module or fix
+
+#### Scenario: A run cannot reach the planted commit
+- **WHEN** a run's work directory has been created from T13's snapshot
+- **THEN** it holds no history, and `git cat-file -e` on the starting commit or the source commit fails inside it
