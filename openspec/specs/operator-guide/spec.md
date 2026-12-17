@@ -182,3 +182,90 @@ The guide SHALL hold a section, `The three-way comparison`, for an operator whos
 #### Scenario: The guide no longer says griddle is not ready
 - **WHEN** the guide test scans the guide
 - **THEN** it finds no statement that no task or phase uses griddle, and none that the judge scores kettle runs only
+
+### Requirement: The open tasks from an existing runner
+The guide SHALL hold a section, `The open tasks`, after the three-way one, for an operator whose runner has finished that section's preparation steps. Its steps SHALL run from fetching the new refs to the report, in the order the first scenario gives, and SHALL leave out nothing that the driver refuses a phase without.
+
+#### Scenario: The steps are in order
+- **WHEN** the guide test reads that section's command blocks
+- **THEN** it finds, in this order: an update of the chronometer checkout to the latest `main` that refuses a diverged history; a fetch of kettle's tags; a fetch of griddle's tags from the new bundle into the existing griddle checkout; a `node bin/tasks.mjs precheck`, a `node bin/tasks.mjs oracle` and a `node bin/grade.mjs oracle` for each of the four open tasks; `node bin/doctor.mjs open-tasks-pilot`; `node bin/run.mjs open-tasks-pilot`; `node bin/report.mjs open-tasks-pilot`; `node bin/doctor.mjs open-tasks`; `node bin/run.mjs open-tasks`; `node bin/judge.mjs open-tasks`; and `node bin/report.mjs open-tasks`
+
+#### Scenario: Griddle's new tag arrives as a bundle
+- **WHEN** a reader reaches the step that brings the new refs
+- **THEN** the guide says that griddle's tag comes with a new bundle, made as in the getting-the-code section, and gives the runner no URL for griddle
+- **AND** it gives the command that fetches the bundle's tags into the griddle checkout the runner already has, not a clone, which would fail on the existing path
+
+#### Scenario: The costs are marked as estimates
+- **WHEN** a reader looks for what the phases cost
+- **THEN** the guide gives about 11 USD for the pilot and about 120 USD for the comparison, and says both are scaled from the three-way runs and not measured
+
+### Requirement: The pilot is read before the comparison
+The guide SHALL tell the operator to read every behaviour that the pilot left unmet, in the run's own code, before starting `open-tasks`, and to decide whether the run or the test is wrong. A test that refuses a sensible answer SHALL be corrected, with a new commit in the target and new pins, before `open-tasks` has a row.
+
+#### Scenario: The test was wrong
+- **WHEN** the pilot's run answered a question the brief leaves open in another sensible way, and a hidden test refused it
+- **THEN** the guide says that the owner widens the test in its draft and runs `adopt.mjs --again <id>`, which makes the new commit and pins and reruns the precheck, the oracle check and the oracle grade; then to commit the new pins, push a new kettle tag or carry a new griddle bundle, fetch it on the runner, and grade the pilot run again without paying for a new one
+- **AND** it says that the new result is in that run's `grades.json` and in what `bin/grade.mjs` prints, and that the pilot's report keeps the old row
+
+#### Scenario: The task was too easy
+- **WHEN** `vibe` meets every behaviour of a task in the pilot
+- **THEN** the guide says that the task cannot show a better arm on correctness, and gives the choice: leave it out of `phases/open-tasks.json` before that phase has a row, or keep it for cost and for code quality
+
+#### Scenario: Nothing is tuned towards an arm
+- **WHEN** a reader wants to change a test after `open-tasks` has rows
+- **THEN** the guide says not to, because the arms would then be graded by a test that was fitted to their answers
+
+### Requirement: Packs comparison from an existing runner
+The guide SHALL hold a section, `The packs comparison`, after the three-way one, for an operator whose runner has finished the preparation steps of the three-way section. Its steps SHALL run from the doctor to the report, in the order the first scenario gives, and SHALL leave out nothing that the driver refuses a phase without.
+
+#### Scenario: The steps are in order
+- **WHEN** the guide test reads that section's command blocks
+- **THEN** it finds, in this order: `node bin/doctor.mjs packs-smoke`; the probes `project-skill`, `plugin-slash`, `plugin-slash-user-only`, `spec-kit-chain`, `superpowers-chain` and `mattpocock-chain`, each with `--phase packs-smoke`, and the three chains also with `--max-budget-usd 10 --max-turns 200 --timeout-minutes 45`; `node bin/run.mjs packs-smoke`; `node bin/doctor.mjs packs`; `node bin/run.mjs packs`; `node bin/judge.mjs packs`; and `node bin/report.mjs packs`
+
+#### Scenario: The section says what it builds on
+- **WHEN** a reader starts the section
+- **THEN** it names the steps of the three-way section that have to be done first, the backup among them, and says that spec-kit needs `uv` at its pin
+
+#### Scenario: The probe step states what the chains may cost
+- **WHEN** a reader reaches the chain probes
+- **THEN** the guide says that each runs under the caps its command gives, that no phase ceiling bounds a probe, and that the worst case is the chain's number of calls times the step budget: 200 USD for `spec-kit-chain`, 110 USD for `superpowers-chain` and 160 USD for `mattpocock-chain` at 10 USD a call
+- **AND** it says that the expected cost of each is about one T1 run, and that it is unmeasured
+- **AND** it says to run the three chains with the flags it gives, not with the command that the doctor or the driver prints, which carries no cap flag and so runs at the smoke phase's caps
+
+### Requirement: An arm that cannot finish is taken out
+The guide SHALL tell the operator what to do with each answer of a pack's readiness probes, and with a pack whose probes passed and whose run in `packs-smoke` did not end `ok`. A `no` from a single-call probe, or from a chain stopped at a stage that is neither `not fired` nor `capped`, takes the arm out of both packs phase files before either has a row. A cap does so only at the cap of `packs`. No other answer takes an arm out.
+
+#### Scenario: A chain answers no
+- **WHEN** a reader looks for what to do after `superpowers-chain` answers `no`, and the stage it stopped at is neither `not fired` nor `capped`
+- **THEN** the guide says to take `superpowers` out of `phases/packs-smoke.json` and `phases/packs.json`, to commit, and to note the answer in the arm's `NOTES.md`
+
+#### Scenario: A single-call probe answers no
+- **WHEN** `plugin-slash-user-only` answers `no` on its resumed form
+- **THEN** the guide says that mattpocock's commands would not run in that form, to take `mattpocock` out of both packs phase files, to commit, and to note the answer in its `NOTES.md`
+- **AND** it says that rewriting the arm's prompts instead is a recipe change of its own, after which every probe of the arm is run again
+
+#### Scenario: A chain was not observed
+- **WHEN** the answer begins `unobserved`
+- **THEN** the guide says to rerun the probe, and that the arm is not judged by it
+
+#### Scenario: A cap stopped the chain
+- **WHEN** the answer names a cap
+- **THEN** the guide says to raise that cap's flag, to no more than the same cap of `packs-smoke`, and rerun the probe; and, past that, to raise the cap in `phases/packs-smoke.json`, to no more than the same cap of `packs`, before that phase has a row, and commit the file first
+- **AND** it says that a chain still capped at the cap of `packs` takes the arm out, as a `no` does
+- **AND** it says to work out the chain's worst case at the raised cap before each rerun, because the cost grows with it: at the cap of `packs`, 2000 USD for `spec-kit-chain`
+
+#### Scenario: The arm did not fire
+- **WHEN** the answer names `not fired`
+- **THEN** the guide says that this is no verdict on the arm's workflow and that the arm is not taken out on it
+- **AND** for a missing plugin it says to check the arm's clone and the setup's output; for extra skills, to find where they came from, the runner's own skills or a pattern missing from the arm's `expectedSkills`, which is a recipe fix of its own; and then to rerun the probe
+
+#### Scenario: A pack fails in the smoke phase
+- **WHEN** `packs-smoke` has run and an arm's run on a task did not end `ok`
+- **THEN** the guide says to read that run before `packs`, and then either to take the arm out of `phases/packs.json` alone, which has no row yet, and note why in its `NOTES.md`, or to fix its recipe or cap, rerun its probes when the recipe changed, and smoke it again in a new phase file of its own, because `packs-smoke` already has rows
+
+### Requirement: The packs results are read through vibe
+The guide SHALL say how the results of `packs` relate to those of `three-way`: the report compares arms within one phase only, each phase has its own `vibe` runs, and a pack is set beside an arm of `three-way` by each one's difference from `vibe` in its own phase. It SHALL say that no p-value covers such a pair.
+
+#### Scenario: A reader wants superpowers against openspec
+- **WHEN** a reader looks for how to compare an arm of one phase with an arm of the other
+- **THEN** the guide says to compare their differences from `vibe`, and to check first that the two sets of `vibe` runs agree

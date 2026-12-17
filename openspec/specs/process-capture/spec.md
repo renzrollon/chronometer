@@ -72,11 +72,10 @@ A run SHALL be a harness failure unless its first step's `system/init` meets thr
 - the arm's bootstrap marker, when the arm declares one, appears within the first five assistant turns.
 
 The bootstrap marker is:
-- `superpowers`: the injected bootstrap skill;
 - `pstack`: a `Read` of its `SKILL.md`;
-- other arms, `interlock` included: none.
+- other arms, `interlock` and `superpowers` included: none.
 
-A marker is matched against assistant turns only. A line that a hook prints, such as Interlock's preflight line, never reaches an assistant turn, so it SHALL NOT be declared as a marker.
+A marker is matched against assistant turns only. A line that a hook prints, such as Interlock's preflight line, never reaches an assistant turn, so it SHALL NOT be declared as a marker. Superpowers' SessionStart hook hands its bootstrap text to the context and says that the skill is already loaded, so no assistant turn has to call it, and the arm is proved by its plugin.
 
 #### Scenario: Plugin failed to load
 - **WHEN** an arm declares plugin `superpowers` and `system/init.plugins` omits it or `plugin_errors` names it
