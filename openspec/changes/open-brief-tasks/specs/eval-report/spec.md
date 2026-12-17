@@ -32,6 +32,13 @@ Where this report uses a run's hidden pass fraction, it SHALL use the share of d
 - **WHEN** a phase holds T11, which declares behaviours, and `griddle-5`, which does not
 - **THEN** the report says that T11 is counted by behaviour and `griddle-5` by test
 
+### Requirement: A task is counted on one basis
+A row that records no behaviours, of a task another row of which records them, SHALL have an `unobserved` hidden pass fraction, with the reason, rather than its share of tests passed, so that no mean of one task mixes the two bases.
+
+#### Scenario: A row without a tally is not counted by test beside rows with one
+- **WHEN** one run of T11 records 5 of 11 behaviours met and another run of T11 records no valid tally and 4 of 4 hidden tests passed
+- **THEN** the second run's hidden fraction is `unobserved`, with the reason, and the arm's mean for T11 is 5 of 11
+
 ### Requirement: Open-task phases are shipped
 The harness SHALL ship `open-tasks-pilot` and `open-tasks`, each with one repetition, every cap set, and the model, effort, CLI pin and permission mode of `three-way`. The pilot SHALL list `vibe` alone on the four open tasks, with `smoke: true`. The comparison SHALL list the four arms of `three-way` on the four open tasks and `griddle-5`, the task that keeps a detailed contract.
 

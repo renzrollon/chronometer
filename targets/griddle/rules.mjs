@@ -29,7 +29,8 @@ export const JUDGE_FACTS = Object.freeze({
   ])
 })
 
-export function validateTask({ id, text = {} }) {
-  if (typeof text.contract !== 'string') return []
+export function validateTask({ id, manifest = {}, text = {} }) {
+  // An open task's note answers to the same rule in lib/catalog.mjs, which reports it once.
+  if (manifest?.style === 'open' || typeof text.contract !== 'string') return []
   return nameOnlyProblems(text.contract).map(problem => `${id}: ${problem}`)
 }

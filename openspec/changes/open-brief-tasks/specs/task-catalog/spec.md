@@ -51,6 +51,17 @@ The `contract.md` of an open task SHALL hold only names that something outside t
 - **WHEN** an open task's note holds nine list items
 - **THEN** validation fails for that task and says how many it may hold
 
+### Requirement: A span of an interface note holds a name
+Each code span of an open task's interface note SHALL hold a name of at most three words, because the name-only form counts no word inside a span. A span that holds an identifier followed by a parenthesis, with or without a space between them, is a signature.
+
+#### Scenario: A span that is longer than a name is refused
+- **WHEN** an open task's note lists `` `const low = grams below threshold` is the rule ``
+- **THEN** validation fails for that task, names the line and says that a span holds at most three words
+
+#### Scenario: A signature with a space is still a signature
+- **WHEN** an open task's note lists `` `renderStockSheet (snapshot)` ``
+- **THEN** validation fails for that task and names the line
+
 ### Requirement: Open tasks are tested through existing entry points
 The hidden tests of an open task SHALL load only modules and exports that the starting snapshot holds, and files that the target's framework finds by name or address. Each file of the second kind SHALL be listed under `entry` in `task.json`. The precheck SHALL fail an open task whose hidden tests import anything else, whatever its interface note says. It SHALL ask neither for the path of an `entry` file nor for a name imported from one.
 
@@ -132,6 +143,13 @@ For an open task the precheck SHALL also fail unless every declared behaviour is
 #### Scenario: A planted bug that shows in the suite is found
 - **WHEN** the starting snapshot of the bug hunt has one failing test
 - **THEN** the precheck exits non-zero and says how many tests of the snapshot fail
+
+### Requirement: Every hidden test runs
+The precheck SHALL fail an open task when a hidden test is skipped or marked todo on the snapshot, and SHALL say how many, with no test text: a test that does not run leaves its behaviour unmet in every run.
+
+#### Scenario: A skipped test is found
+- **WHEN** one test of `B2` is skipped on the snapshot
+- **THEN** the precheck exits non-zero and says that one hidden test did not run
 
 ### Requirement: A behaviour that something stays off is shown on first
 A test of a behaviour that a feature stays off in some case SHALL first show the feature on, then off in the case the behaviour names, in the same test, so that the starting code, which lacks the feature, does not meet it.

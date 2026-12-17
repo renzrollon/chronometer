@@ -23,6 +23,8 @@ const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'chrono-behaviours-')))
 after(() => rmSync(TMP, { recursive: true, force: true }))
 
 const t = (name, passed = true) => ({ name, passed })
+/** A vitest leaf: the full name, the test's own title, its describe titles, whether it ran. */
+const leaf = (file, title, { passed = true, ancestors = [], ran = true } = {}) => ({ name: `${file} > ${[...ancestors, title].join(' ')}`, title, ancestors, passed, ran })
 
 describe('behaviourOf', () => {
   test('reads the tag at the start of a name', () => {
@@ -30,9 +32,16 @@ describe('behaviourOf', () => {
     assert.equal(behaviourOf('B12: twelve'), 'B12')
   })
 
-  test('reads the tag after a space, as vitest joins file and describe titles in front', () => {
-    assert.equal(behaviourOf('test/x.test.ts > B4: refuses nonsense'), 'B4')
-    assert.equal(behaviourOf('the till B2: counts'), 'B2')
+  test('reads the tag only at the start of the test\'s own title', () => {
+    assert.equal(behaviourOf('B4: refuses nonsense', ['the till']), 'B4')
+    assert.equal(behaviourOf('the till B2: counts'), null)
+    assert.equal(behaviourOf('test/x.test.ts > B4: refuses nonsense'), null)
+  })
+
+  test('a tag in a describe title above the test leaves it untagged, whatever its own title holds', () => {
+    assert.equal(behaviourOf('counts', ['B3: outer']), null)
+    assert.equal(behaviourOf('B4: inner', ['B3: outer']), null)
+    assert.equal(behaviourOf('B4: inner', ['outer', 'middle']), 'B4')
   })
 
   test('a name with no tag, or a tag inside a word, has none', () => {
@@ -44,7 +53,7 @@ describe('behaviourOf', () => {
     assert.equal(behaviourOf(undefined), null)
   })
 
-  test('a name with two tags has none, so a tag in a describe title makes its tests untagged', () => {
+  test('a title with two tags has none', () => {
     assert.equal(behaviourOf('B3: outer > B4: inner'), null)
     assert.equal(behaviourOf('B1: B2: both'), null)
   })
@@ -94,12 +103,12 @@ describe('tallyBehaviours', () => {
 
   test('an exempt file\'s untagged tests are left out of every count', () => {
     const tests = [
-      t('test/migrations.test.ts > counts the migrations', false),
-      t('test/migrations.test.ts > another'),
-      t('test/new.test.ts > B1: a'),
-      t('test/new.test.ts > B2: a'),
-      t('test/new.test.ts > B3: a'),
-      t('test/new.test.ts > B4: a')
+      leaf('test/migrations.test.ts', 'counts the migrations', { passed: false }),
+      leaf('test/migrations.test.ts', 'another'),
+      leaf('test/new.test.ts', 'B1: a'),
+      leaf('test/new.test.ts', 'B2: a'),
+      leaf('test/new.test.ts', 'B3: a'),
+      leaf('test/new.test.ts', 'B4: a')
     ]
     const tally = tallyBehaviours({ declared, tests, exempt: ['test/migrations.test.ts'] })
     assert.equal(tally.met, 4)
@@ -110,6 +119,28 @@ describe('tallyBehaviours', () => {
   test('an exempt file that failed to load is left out too', () => {
     const tally = tallyBehaviours({ declared, tests: [t('test/migrations.test.ts', false), t('B1: a')], exempt: ['test/migrations.test.ts'] })
     assert.equal(tally.untagged, 0)
+  })
+
+  // outcome-grading "Behaviours met": every test that carries the id passes, so one that did not run leaves it unmet.
+  test('a test that did not run leaves its behaviour unmet, though its other test passed', () => {
+    const tests = [
+      leaf('test/new.test.ts', 'B1: a'),
+      leaf('test/new.test.ts', 'B2: a'),
+      leaf('test/new.test.ts', 'B2: b', { passed: false, ran: false }),
+      leaf('test/new.test.ts', 'B3: a'),
+      leaf('test/new.test.ts', 'B4: a')
+    ]
+    const tally = tallyBehaviours({ declared, tests })
+    assert.deepEqual(tally.unmet, ['B2'])
+    assert.equal(tally.notRun, 1)
+    assert.equal(tally.met, 3)
+  })
+
+  test('the tests under a tagged describe count as untagged, not as its behaviour', () => {
+    const tests = [leaf('test/new.test.ts', 'counts', { ancestors: ['B1: group'] }), leaf('test/new.test.ts', 'B2: a')]
+    const tally = tallyBehaviours({ declared, tests })
+    assert.equal(tally.untagged, 1)
+    assert.ok(tally.untested.includes('B1'))
   })
 
   test('a file that fails to load meets nothing', () => {

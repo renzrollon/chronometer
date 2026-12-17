@@ -187,6 +187,19 @@ function toRun(row) {
   }
 }
 
+/**
+ * The basis of the hidden fraction is the task's, not the row's: once any row of a task records
+ * behaviours, a row of that task that records none has no fraction to average with them, so it is
+ * `unobserved`, with the reason, rather than counted by test.
+ */
+function oneBasisPerTask(runs) {
+  const byBehaviour = new Set(runs.filter(run => run.behaviours).map(run => run.task))
+  return runs.map(run => {
+    if (run.behaviours || !byBehaviour.has(run.task) || run.fraction === null) return run
+    return { ...run, fraction: null, fractionText: 'unobserved: the row records no behaviour tally, and the task is counted by behaviour' }
+  })
+}
+
 // --- behaviours (design 11) -------------------------------------------------------
 
 /**
@@ -908,7 +921,7 @@ function appendJudged(lines, label, judgedData) {
 export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = null }) {
   const smoke = phase?.id === 'phase-0' || phase?.smoke === true
   const label = phaseLabel(phase, smoke)
-  const runs = rows.map(toRun)
+  const runs = oneBasisPerTask(rows.map(toRun))
   const arms = orderArms(runs.map(run => run.arm))
   const tasks = [...new Set(runs.map(run => run.task))].sort(naturalOrder)
   const criteriaIds = criteriaIdsOf(runs)

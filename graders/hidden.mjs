@@ -97,9 +97,10 @@ export function gradeHiddenFailToPass({ dir, hiddenDir, hiddenPaths, snapshotDir
   const { status, why } = verdict(run, fields)
   let behaviourFields = {}
   if (behaviours && typeof behaviours === 'object' && Object.keys(behaviours).length > 0) {
+    // `leaves` also holds the tests that did not run, so a skipped test leaves its behaviour unmet.
     const { met, total, kinds, unmet } = tallyBehaviours({
       declared: behaviours,
-      tests: run.tests,
+      tests: run.leaves ?? run.tests,
       exempt: exempt.map((path) => relativeToProject(target, path))
     })
     behaviourFields = { behaviours: { met, total, kinds, unmet } }

@@ -147,6 +147,29 @@ describe('the hidden fraction counts behaviours where a row records them', () =>
   })
 })
 
+describe('a task is counted on one basis', () => {
+  // F-53262730: a row whose tally is dropped no longer falls back to its test fraction beside behaviour fractions.
+  test('a row of a task counted by behaviour that records no tally is unobserved, not averaged by test', () => {
+    const rows = [
+      row({ arm: 'vibe', rep: 1, behaviours: tally({}) }),
+      row({ arm: 'plan-mode', rep: 1, hidden: { passed: 10, total: 20, pass: false, status: 'fail', reason: 'x', behaviours: tally({ stated: [3, 6], implied: [2, 5] }) } }),
+      row({ arm: 'plan-mode', rep: 2, hidden: { passed: 4, total: 4, pass: true, status: 'pass', reason: 'x', behaviours: { met: 'many', total: 0 } } })
+    ]
+    const { markdown } = render(rows, { id: 'p', repetitions: 2, smoke: true })
+    assert.match(markdown, /\| T11-plan-mode-2 \| T11 \| plan-mode \| 2 \| ok \| {2}\| unobserved: the row records no behaviour tally, and the task is counted by behaviour \|/)
+    const { data } = render(rows)
+    const hidden = data.comparisons.find(entry => entry.arm === 'plan-mode' && entry.metric === 'hidden')
+    // vibe is 6/11; plan-mode is 5/11 from its one counted row, not the mean of 5/11 and 4/4 (which would put it ahead)
+    assert.ok(Math.abs(hidden.meanDiff - (5 / 11 - 6 / 11)) < 1e-9, String(hidden.meanDiff))
+  })
+
+  test('a task whose rows record no tally is still counted by test', () => {
+    const rows = [row({ task: 'T5', hidden: { passed: 3, total: 4, pass: false, status: 'fail', reason: 'x' } }), row({ task: 'T11', behaviours: tally({}) })]
+    const { markdown } = render(rows, { id: 'p', repetitions: 1, smoke: true })
+    assert.match(markdown, /\| T5-vibe-1 \| T5 \| vibe \| 1 \| ok \| {2}\| 3\/4 \|/)
+  })
+})
+
 describe('a ledger without behaviours reports as it did', () => {
   const rows = JSON.parse(readFileSync(join(FIXTURES, 'report-no-behaviours.rows.json'), 'utf8'))
 

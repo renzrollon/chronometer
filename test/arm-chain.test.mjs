@@ -802,6 +802,24 @@ test('an arm with no task list answers no, saying that no source file changed, w
   assert.equal(out.tasksChecked, 'unobserved')
 })
 
+// M8: changedSource's git calls carry a timeout; a git that fails or is killed ends the probe unobserved, never thrown.
+test('an arm with no task list is unobserved, with the reason, when the changed source files cannot be listed', async () => {
+  // The scaffold commit is the diff's base: once its object is gone, `git diff <base>` fails while
+  // the calls on HEAD that the chain makes between steps still work.
+  const implement = [({ workDir }) => {
+    const base = git(workDir, ['log', '-1', '--format=%H', '--grep=^scaffold:'])
+    writeFile(workDir, 'src/new.mjs', 'export const y = 2\n')
+    commitAll(workDir, 'build it')
+    rmSync(join(workDir, '.git', 'objects', base.slice(0, 2), base.slice(2)), { force: true })
+    return packReply('Implemented.')
+  }]
+  const { out } = await packChain({ implement })
+  assert.equal(out.pass, undefined, out.answer)
+  assert.match(out.answer, /^unobserved: every stage is done, but the changed source files could not be listed: git diff/)
+  assert.equal(out.unreadable.source, out.unobserved)
+  assert.equal('sourceChanged' in out, false)
+})
+
 test('the work is named by discover.change when the arm declares it, else by the first declared token', async () => {
   const named = await packChain({
     mutate: arm => {

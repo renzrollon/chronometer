@@ -238,6 +238,13 @@ describe('loadTask', () => {
     writeFileSync(join(other, 'allowed.txt'), 'app/**\n')
     assert.throws(() => loadTask({ root: ROOT, task: 'fixt-3' }), /"nope", which is not declared.*fixt/)
   })
+
+  // F-dd8e7e2e: a manifest's `alternate` reaches loadTask, so an id never leads outside tasks/.
+  it('refuses an id that is not a task id before it reads a file', () => {
+    for (const bad of ['../fixt-1', '/etc', 'a/b', '', undefined]) {
+      assert.throws(() => loadTask({ root: ROOT, task: bad }), /is not a task id/, String(bad))
+    }
+  })
 })
 
 describe('taskOfRunDir', () => {

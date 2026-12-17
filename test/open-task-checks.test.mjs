@@ -19,7 +19,7 @@ import { after, describe, test } from 'node:test'
 import { main as targetsMain } from '../bin/targets.mjs'
 import { alternateIdentity, behaviourProblems, main, oracleCacheFile, oracleCheck } from '../bin/tasks.mjs'
 import { checkOracles } from '../bin/run.mjs'
-import { checkContract, entryImportProblems, readImportStyles } from '../lib/hidden-imports.mjs'
+import { checkContract, entryImportProblems, readImportStyles, readImports } from '../lib/hidden-imports.mjs'
 import { loadTargets } from '../lib/targets.mjs'
 
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'chrono-open-checks-')))
@@ -275,6 +275,49 @@ describe('the import reader of an open task', () => {
     // the same imports against a detailed task's contract that names them
     assert.deepEqual(checkContract({ ...common, open: false, entry: [], imports: [{ file: HIDDEN, specifier: '../src/invented.mjs', names: ['invent'] }] }), [])
   })
+
+  // task-catalog "Open tasks are tested through existing entry points": anything else fails, wherever it is.
+  test('an open task\'s import the snapshot lacks fails outside the source paths too; a helper under the test paths does not', () => {
+    const common = {
+      task: 'fx-open',
+      contract: '',
+      held: () => false,
+      readHeld: () => null,
+      inSource: path => path.startsWith('app/src/'),
+      inTests: path => path.startsWith('app/test/'),
+      open: true,
+      entry: []
+    }
+    const outside = checkContract({ ...common, imports: [{ file: HIDDEN, specifier: '../lib/made.mjs', names: ['made'] }] })
+    assert.equal(outside.length, 1, outside.join('\n'))
+    assert.match(outside[0], /^fx-open: .*imports app\/lib\/made\.mjs, which the snapshot does not hold/)
+    assert.deepEqual(checkContract({ ...common, imports: [{ file: HIDDEN, specifier: './helpers/fake.mjs', names: ['fake'] }] }), [])
+    // a detailed task still asks its contract only for modules under the source paths
+    assert.deepEqual(checkContract({ ...common, open: false, imports: [{ file: HIDDEN, specifier: '../lib/made.mjs', names: ['made'] }] }), [])
+  })
+
+  test('a backtick literal with no substitution is read as an import and checked', () => {
+    const text = "test('B1: x', async () => { await import(`../src/made.mjs`); require(`../src/also.mjs`); vi.mock(`../src/mocked.mjs`) })\n"
+    assert.deepEqual(readImports(text).map(item => item.specifier), ['../src/made.mjs', '../src/also.mjs', '../src/mocked.mjs'])
+    const imports = readImports(text).map(item => ({ ...item, file: HIDDEN }))
+    const problems = checkContract({ task: 'fx-open', contract: '', imports, held: () => false, readHeld: () => null, inSource: () => true, inTests: () => false, open: true, entry: [] })
+    assert.equal(problems.length, 3, problems.join('\n'))
+    assert.ok(problems[0].includes('app/src/made.mjs'), problems[0])
+  })
+
+  test('a held module that cannot be read is a problem of its own, not a module that exports nothing', () => {
+    const problems = checkContract({
+      task: 'fx-1',
+      contract: '`known`',
+      imports: [{ file: HIDDEN, specifier: '../src/app.mjs', names: ['known'] }],
+      held: () => true,
+      readHeld: () => null,
+      inSource: () => true,
+      inTests: () => false
+    })
+    assert.equal(problems.length, 1, problems.join('\n'))
+    assert.match(problems[0], /^fx-1: app\/src\/app\.mjs, which .* is held by the snapshot but could not be read/)
+  })
 })
 
 describe('precheck of an open task: the tests themselves', () => {
@@ -394,9 +437,9 @@ describe('behaviourProblems: a replaced baseline file', () => {
 
   test('vitest names tests by file, so the replaced file\'s tests carry no id and count for nothing', () => {
     const tests = [
-      { name: 'test/migrations.test.ts > counts the migrations', passed: true },
-      { name: 'test/open.test.ts > B1: x', passed: false },
-      { name: 'test/open.test.ts > B2: y', passed: false }
+      { name: 'test/migrations.test.ts > counts the migrations', title: 'counts the migrations', passed: true },
+      { name: 'test/open.test.ts > B1: x', title: 'B1: x', passed: false },
+      { name: 'test/open.test.ts > B2: y', title: 'B2: y', passed: false }
     ]
     const { problems, tally } = behaviourProblems({ task: 'fx-open', manifest, target: { runner: 'vitest', projectDir: 'hub' }, snapshotDir, tests })
     assert.deepEqual(problems, [])
@@ -406,13 +449,43 @@ describe('behaviourProblems: a replaced baseline file', () => {
 
   test('a behaviour met by its tests while a replaced file fails is still read from its own tests', () => {
     const tests = [
-      { name: 'test/migrations.test.ts > counts the migrations', passed: false },
-      { name: 'test/open.test.ts > B1: x', passed: true },
-      { name: 'test/open.test.ts > B2: y', passed: false }
+      { name: 'test/migrations.test.ts > counts the migrations', title: 'counts the migrations', passed: false },
+      { name: 'test/open.test.ts > B1: x', title: 'B1: x', passed: true },
+      { name: 'test/open.test.ts > B2: y', title: 'B2: y', passed: false }
     ]
     const { problems } = behaviourProblems({ task: 'fx-open', manifest, target: { runner: 'vitest', projectDir: 'hub' }, snapshotDir, tests })
     assert.equal(problems.length, 1)
     assert.match(problems[0], /B1 already met/)
+  })
+})
+
+describe('behaviourProblems: tags and tests that did not run', () => {
+  const snapshotDir = mkdtempSync(join(TMP, 'snapshot-'))
+  const manifest = { task: 'fx-open', hidden: ['hub/test/open.test.ts'], behaviours: { B1: 'stated', B2: 'implied' } }
+  const vitest = { runner: 'vitest', projectDir: 'hub' }
+
+  // task-catalog "A tag in a describe title is refused": vitest's full title joins describe titles
+  // with a space, so the tag of a describe once read as the test's own.
+  test('a tag in a describe title makes the tests under it untagged, and the precheck refuses them', () => {
+    const tests = [
+      { name: 'test/open.test.ts > B1: group counts', title: 'counts', ancestors: ['B1: group'], passed: false },
+      { name: 'test/open.test.ts > B2: y', title: 'B2: y', ancestors: [], passed: false }
+    ]
+    const { problems, tally } = behaviourProblems({ task: 'fx-open', manifest, target: vitest, snapshotDir, tests })
+    assert.equal(tally.untagged, 1)
+    assert.deepEqual(tally.untested, ['B1'])
+    assert.ok(problems.some(line => /1 hidden test carry no single behaviour id .* describe title/.test(line)), problems.join('\n'))
+  })
+
+  test('a skipped test is refused, and does not count its behaviour as already met', () => {
+    const tests = [
+      { name: 'test/open.test.ts > B1: x', title: 'B1: x', ancestors: [], passed: false, ran: true },
+      { name: 'test/open.test.ts > B2: y', title: 'B2: y', ancestors: [], passed: false, ran: true },
+      { name: 'test/open.test.ts > B2: later', title: 'B2: later', ancestors: [], passed: false, ran: false }
+    ]
+    const { problems, tally } = behaviourProblems({ task: 'fx-open', manifest, target: vitest, snapshotDir, tests })
+    assert.equal(tally.notRun, 1)
+    assert.deepEqual(problems, ['fx-open: 1 hidden test did not run (skipped or todo); a test that does not run can never meet its behaviour'])
   })
 })
 

@@ -41,7 +41,7 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { tallyBehaviours } from '../lib/behaviours.mjs'
-import { listTaskIds, loadRules, validateCatalog } from '../lib/catalog.mjs'
+import { TASK_ID_PATTERN, listTaskIds, loadRules, validateCatalog } from '../lib/catalog.mjs'
 import { placeDeps } from '../lib/deps.mjs'
 import { gradingEnv } from '../lib/env.mjs'
 import { matchesAny } from '../lib/globs.mjs'
@@ -185,6 +185,25 @@ function tail(text) {
   return clean.length > TAIL_CHARS ? `...${clean.slice(-TAIL_CHARS)}` : clean
 }
 
+/** Remove the scratch directories a run made; one never made is null and skipped. */
+function removeScratch(...dirs) {
+  for (const dir of dirs) if (dir) rmSync(dir, { recursive: true, force: true })
+}
+
+/**
+ * The outcomes an adapter reads back from a run, or `{ error }` when its parser throws on what the
+ * runner wrote, so a caller reports a failed check instead of aborting. `leaves` is `tests` for an
+ * adapter that gives none.
+ */
+function parseOutcomes(adapter, args) {
+  try {
+    const { tests, leaves } = adapter.parse(args)
+    return { tests, leaves: leaves ?? tests }
+  } catch (error) {
+    return { error: `the runner's output could not be read: ${error.message}` }
+  }
+}
+
 /**
  * Overlay the oracle files and hidden tests on a copy of the snapshot, place the target's
  * dependency copy, and run the target's tests in its project directory: the hidden files plus every
@@ -200,9 +219,11 @@ export function runOracleSuite({ manifest, target, snapshotDir, materializedDir,
   const roots = protectedRoots({ repoRoot, env: parentEnv })
   assertScratchRootOutside(scratchBase, roots)
   mkdirSync(scratchBase, { recursive: true })
-  const dir = mkdtempSync(join(realish(scratchBase), 'chrono-oracle-'))
-  const reportDir = mkdtempSync(join(realish(scratchBase), 'chrono-oracle-report-'))
+  let dir = null
+  let reportDir = null
   try {
+    dir = mkdtempSync(join(realish(scratchBase), 'chrono-oracle-'))
+    reportDir = mkdtempSync(join(realish(scratchBase), 'chrono-oracle-report-'))
     assertScratchRootOutside(dir, roots)
     cpSync(snapshotDir, dir, { recursive: true, verbatimSymlinks: true })
     const hidden = (manifest.hidden ?? []).map(assertRelativeInside)
@@ -228,10 +249,12 @@ export function runOracleSuite({ manifest, target, snapshotDir, materializedDir,
     const depsDir = target.install ? join(dir, target.install.dir) : null
     const command = argvCommand(adapter.argv({ files, depsDir, reportFile, workers: target.workers }))
     const run = shell(command, { cwd: projectDir, env: gradingEnv({ parentEnv }) })
-    const { tests } = adapter.parse({ stdout: run.stdout, reportFile, files, projectDir })
-    const failures = tests.filter(t => !t.passed).map(t => t.name)
     const output = `${command}\nexit ${run.exitCode}${run.error ? ` (${run.error})` : ''}\n${tail(run.stdout)}\n${tail(run.stderr)}`
     if (run.error) return { passed: false, output }
+    const parsed = parseOutcomes(adapter, { stdout: run.stdout, reportFile, files, projectDir })
+    if (parsed.error) return { passed: false, output: `${parsed.error}\n${output}` }
+    const { tests } = parsed
+    const failures = tests.filter(t => !t.passed).map(t => t.name)
     if (tests.length === 0) return { passed: false, output: `no test outcome was reported\n${output}` }
     if (failures.length > 0 || run.exitCode !== 0) {
       const names = failures.length > 0 ? `failing tests: ${failures.join('; ')}\n` : ''
@@ -239,8 +262,7 @@ export function runOracleSuite({ manifest, target, snapshotDir, materializedDir,
     }
     return { passed: true, output: `${tests.length} tests passed` }
   } finally {
-    rmSync(dir, { recursive: true, force: true })
-    rmSync(reportDir, { recursive: true, force: true })
+    removeScratch(dir, reportDir)
   }
 }
 
@@ -249,9 +271,10 @@ export function runOracleSuite({ manifest, target, snapshotDir, materializedDir,
  * the dependency copy placed. `failed` counts failing tests and hidden files that could not load.
  * `error` is set when the run itself could not be made (a missing dependency entry, no outcome).
  *
- * `tests` holds every outcome, `{ name, passed }`, for the count of behaviours.
+ * `tests` holds every outcome, `{ name, passed }`; `leaves` holds them and the tests that did not
+ * run, as the adapter reads them, for the count of behaviours.
  *
- * @returns {{ failed: number, ran: number, tests?: { name: string, passed: boolean }[], error?: string }}
+ * @returns {{ failed: number, ran: number, tests?: { name: string, passed: boolean }[], leaves?: object[], error?: string }}
  */
 export function runPrecheckSuite({ manifest, target, snapshotDir, materializedDir, parentEnv = process.env, scratchBase = tmpdir(), repoRoot = CODE_ROOT }) {
   if (!target) throw new Error('runPrecheckSuite needs the task\'s target declaration')
@@ -259,9 +282,11 @@ export function runPrecheckSuite({ manifest, target, snapshotDir, materializedDi
   const roots = protectedRoots({ repoRoot, env: parentEnv })
   assertScratchRootOutside(scratchBase, roots)
   mkdirSync(scratchBase, { recursive: true })
-  const dir = mkdtempSync(join(realish(scratchBase), 'chrono-precheck-'))
-  const reportDir = mkdtempSync(join(realish(scratchBase), 'chrono-precheck-report-'))
+  let dir = null
+  let reportDir = null
   try {
+    dir = mkdtempSync(join(realish(scratchBase), 'chrono-precheck-'))
+    reportDir = mkdtempSync(join(realish(scratchBase), 'chrono-precheck-report-'))
     assertScratchRootOutside(dir, roots)
     cpSync(snapshotDir, dir, { recursive: true, verbatimSymlinks: true })
     const hidden = (manifest.hidden ?? []).map(assertRelativeInside)
@@ -284,12 +309,13 @@ export function runPrecheckSuite({ manifest, target, snapshotDir, materializedDi
     const depsDir = target.install ? join(dir, target.install.dir) : null
     const run = shell(argvCommand(adapter.argv({ files, depsDir, reportFile, workers: target.workers })), { cwd: projectDir, env: gradingEnv({ parentEnv }) })
     if (run.error) return { failed: 0, ran: 0, error: `the hidden tests could not be run (${run.error})` }
-    const { tests } = adapter.parse({ stdout: run.stdout, reportFile, files, projectDir })
+    const parsed = parseOutcomes(adapter, { stdout: run.stdout, reportFile, files, projectDir })
+    if (parsed.error) return { failed: 0, ran: 0, error: parsed.error }
+    const { tests, leaves } = parsed
     if (tests.length === 0) return { failed: 0, ran: 0, error: 'no hidden test outcome was reported' }
-    return { failed: tests.filter(t => !t.passed).length, ran: tests.length, tests }
+    return { failed: tests.filter(t => !t.passed).length, ran: tests.length, tests, leaves }
   } finally {
-    rmSync(dir, { recursive: true, force: true })
-    rmSync(reportDir, { recursive: true, force: true })
+    removeScratch(dir, reportDir)
   }
 }
 
@@ -305,9 +331,11 @@ function runFilesOnCopy({ label, task, target, snapshotDir, overlays, files, par
   const roots = protectedRoots({ repoRoot, env: parentEnv })
   assertScratchRootOutside(scratchBase, roots)
   mkdirSync(scratchBase, { recursive: true })
-  const dir = mkdtempSync(join(realish(scratchBase), `chrono-${label}-`))
-  const reportDir = mkdtempSync(join(realish(scratchBase), `chrono-${label}-report-`))
+  let dir = null
+  let reportDir = null
   try {
+    dir = mkdtempSync(join(realish(scratchBase), `chrono-${label}-`))
+    reportDir = mkdtempSync(join(realish(scratchBase), `chrono-${label}-report-`))
     assertScratchRootOutside(dir, roots)
     cpSync(snapshotDir, dir, { recursive: true, verbatimSymlinks: true })
     for (const { dir: from, paths, hint } of overlays) {
@@ -330,13 +358,13 @@ function runFilesOnCopy({ label, task, target, snapshotDir, overlays, files, par
     const relative = files.map(file => relativeToProject(target, file))
     const command = argvCommand(adapter.argv({ files: relative, depsDir, reportFile, workers: target.workers }))
     const run = shell(command, { cwd: projectDir, env: gradingEnv({ parentEnv }) })
-    const { tests } = adapter.parse({ stdout: run.stdout, reportFile, files: relative, projectDir })
     const output = `${command}\nexit ${run.exitCode}${run.error ? ` (${run.error})` : ''}\n${tail(run.stdout)}\n${tail(run.stderr)}`
     if (run.error) return { error: output }
-    return { tests, command, exitCode: run.exitCode, output }
+    const parsed = parseOutcomes(adapter, { stdout: run.stdout, reportFile, files: relative, projectDir })
+    if (parsed.error) return { error: `${parsed.error}\n${output}` }
+    return { tests: parsed.tests, command, exitCode: run.exitCode, output }
   } finally {
-    rmSync(dir, { recursive: true, force: true })
-    rmSync(reportDir, { recursive: true, force: true })
+    removeScratch(dir, reportDir)
   }
 }
 
@@ -446,8 +474,9 @@ export function contractProblems({ task, manifest, target, snapshotDir, material
 /**
  * What the precheck finds wrong with an open task's tests themselves, from their outcomes on the
  * snapshot: a behaviour no test carries, an id that is not declared, a test without an id, a
- * behaviour already met, a baseline file replaced on a runner that cannot tell files apart. It names
- * ids and counts, never a test title. `tests` is the outcome of every hidden test on the snapshot.
+ * behaviour already met, a test that did not run, a baseline file replaced on a runner that cannot
+ * tell files apart. It names ids and counts, never a test title. `tests` is the outcome of every
+ * hidden test on the snapshot, as the adapter's `leaves` give it.
  *
  * @returns {{ problems: string[], tally: object|null }}
  */
@@ -462,13 +491,15 @@ export function behaviourProblems({ task, manifest, target, snapshotDir, tests }
   const tally = tallyBehaviours({ declared, tests, exempt: exempt.map(path => relativeToProject(target, path)) })
   if (tally.untested.length > 0) problems.push(`${task}: no hidden test carries ${tally.untested.join(', ')}; every declared behaviour needs a test`)
   if (tally.undeclared.length > 0) problems.push(`${task}: hidden tests carry ${tally.undeclared.join(', ')}, which task.json does not declare`)
-  if (tally.untagged > 0) problems.push(`${task}: ${tally.untagged} hidden test${tally.untagged === 1 ? '' : 's'} carry no single behaviour id at the start of the title`)
+  if (tally.untagged > 0) problems.push(`${task}: ${tally.untagged} hidden test${tally.untagged === 1 ? '' : 's'} carry no single behaviour id at the start of the title, or sit under a describe title that carries one`)
+  if (tally.notRun > 0) problems.push(`${task}: ${tally.notRun} hidden test${tally.notRun === 1 ? '' : 's'} did not run (skipped or todo); a test that does not run can never meet its behaviour`)
   const met = Object.keys(declared).filter(id => !tally.unmet.includes(id))
   if (met.length > 0) problems.push(`${task}: ${met.join(', ')} already met on the snapshot; a behaviour must fail before the work is done`)
   return { problems, tally }
 }
 
 function readManifest(task, root) {
+  if (!TASK_ID_PATTERN.test(String(task ?? ''))) throw new Error(`${JSON.stringify(task)} is not a task id; use letters, digits, _ and -, starting with a letter or digit`)
   const manifest = JSON.parse(readFileSync(join(root, 'tasks', task, 'task.json'), 'utf8'))
   return { ...manifest, task: manifest.task ?? task }
 }
@@ -584,7 +615,7 @@ async function commandPrecheck({ arg, root, env, log, error }) {
       else if (open) log(`${task}: the hidden tests import only what the snapshot holds and the entry files, which they load inside a test`)
       else log(`${task}: contract.md names every module and export the hidden tests import that the snapshot lacks`)
       if (open && !suite.error) {
-        const checked = behaviourProblems({ task, manifest, target, snapshotDir: snapshot.dir, tests: suite.tests ?? [] })
+        const checked = behaviourProblems({ task, manifest, target, snapshotDir: snapshot.dir, tests: suite.leaves ?? suite.tests ?? [] })
         for (const problem of checked.problems) error(problem)
         if (checked.problems.length > 0) ok = false
         else if (checked.tally) log(`${task}: precheck: ${checked.tally.total} behaviours declared, each tested and none met on the snapshot`)

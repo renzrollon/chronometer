@@ -156,6 +156,18 @@ describe('open tasks: interface notes', () => {
     assert.ok(errors.some(e => /line 3 holds a code span with a signature/.test(e) && e.includes('renderStockSheet')), errors.join('\n'))
   })
 
+  test('a signature with a space before its parenthesis is refused too', async () => {
+    const errors = await check('T11', { files: { contract: `${NOTE}- \`renderStockSheet (snapshot)\` builds it\n` } })
+    assert.ok(errors.some(e => /line 3 holds a code span with a signature/.test(e)), errors.join('\n'))
+  })
+
+  // The name-only rule counts no word inside a span, so a note caps each span: an address is two words.
+  test('a code span longer than a name is refused; an address of two words passes', async () => {
+    const errors = await check('T11', { files: { contract: `${NOTE}- \`const low = grams below threshold\` is the rule\n` } })
+    assert.ok(errors.some(e => /^T11: contract\.md line 3 holds a code span of 5 words; a span of an interface note holds a name, at most 3 words/.test(e)), errors.join('\n'))
+    assert.deepEqual(await check('T11', { files: { contract: `${NOTE}- \`DELETE /inventory/restock\` undoes one\n` } }), [])
+  })
+
   test('nine list items are refused, saying how many it may hold', async () => {
     const note = Array.from({ length: 9 }, (_, i) => `- \`GET /a${i}\``).join('\n')
     const errors = await check('T11', { files: { contract: `${note}\n` } })
@@ -229,6 +241,11 @@ describe('open tasks: entry and alternate', () => {
     assert.ok(itself.some(e => /alternate names the task itself/.test(e)), itself.join('\n'))
     const absent = await check('T11', { manifest: kettleManifest('T11', { alternate: 'T10' }) })
     assert.ok(absent.some(e => /alternate T10 is not a task of the catalog/.test(e)), absent.join('\n'))
+    for (const bad of ['../T10', '/tmp/x', 'T10/../T10']) {
+      const outside = await check('T11', { manifest: kettleManifest('T11', { alternate: bad }) })
+      assert.ok(outside.some(e => e === `T11: alternate must be a task id, not ${JSON.stringify(bad)}`), outside.join('\n'))
+      assert.ok(!outside.some(e => /is not a task of the catalog/.test(e)), outside.join('\n'))
+    }
     const other = { id: 'griddle-1', manifest: { task: 'griddle-1', target: 'griddle' } }
     const errors = await check('T11', { manifest: kettleManifest('T11', { alternate: 'griddle-1' }), alternate: other })
     assert.ok(errors.some(e => /belongs to the target griddle, not kettle/.test(e)), errors.join('\n'))
@@ -264,6 +281,12 @@ describe('open tasks: griddle', () => {
     const errors = await check('griddle-7', { manifest: manifest(), files: { ...files, contract } })
     assert.ok(errors.some(e => e.includes('names the source path hub/src/proxy.ts')), errors.join('\n'))
     assert.ok(errors.some(e => /holds a code span with a signature/.test(e)), errors.join('\n'))
+  })
+
+  test('a griddle open task\'s name-only problem is reported once', async () => {
+    const contract = `${files.contract}- no code here\n`
+    const errors = await check('griddle-7', { manifest: manifest(), files: { ...files, contract } })
+    assert.deepEqual(errors.filter(e => /line 3 is a list item with no code span/.test(e)), ['griddle-7: contract.md line 3 is a list item with no code span: "- no code here"'])
   })
 })
 

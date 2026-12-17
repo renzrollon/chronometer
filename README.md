@@ -130,7 +130,7 @@ flowchart LR
 | T13 | kettle | find and fix what is wrong in the finished till (the bug hunt) | open, up to 250 words | not run yet |
 | griddle-7 | griddle | a hosted test site behind a passphrase, with a reset that cannot drop real members | open, up to 250 words | not run yet |
 
-T11, T12, T13 and griddle-7 are open tasks: a short request in the owner's words, a note of names only, and hidden tests that count behaviours, not tests. T5, T8 and griddle-6 stay in the catalog, because the published rows carry those ids and a regrade loads the current task, so editing them in place would grade old runs with new tests. No open task has a result yet; [The open tasks](docs/operator-guide.md#the-open-tasks) says how to run them.
+T11, T12, T13 and griddle-7 are open tasks: a short request in the owner's words, a note of names only, and hidden tests that count behaviours, not tests. T5, T8 and griddle-6 stay in the catalog, because the published rows carry those ids and a regrade loads the current task, so editing them in place would grade old runs with new tests. No open task has a result yet. The four task directories and their two phases, `open-tasks-pilot` and `open-tasks`, are not in this repository until the owner runs `node .cache/authoring/open-tasks/adopt.mjs` and commits what it writes; [The open tasks](docs/operator-guide.md#the-open-tasks) says how to run them after that.
 
 ## What was held constant
 
@@ -265,7 +265,7 @@ Setup, the worked example, reading the results and cleanup are in [`docs/operato
    ```
 
 5. Read every phase-0 transcript. Phase 0 is one run per cell, labelled `smoke`. For each run, check `transcripts/`, the row's `outside_reads`, `gateQuestions` and `fired`, and `audit.json`, and run `node bin/summary.mjs phase-0`. This is the human check behind the leakage audit (design "Risks").
-6. Run phase-1, then phase-2, the same way. Phase-1 has 4 tasks and is a pilot: its comparisons are labelled `underpowered`. Phase-2 has 8 tasks and carries the inferential claims (D32).
+6. Run phase-1, then phase-2, the same way. Both list the same seven arms as phase-0, so the driver refuses each until the same probes have a passing newest verdict that fits its caps, as in step 3. The wait changes no prompt and no score: only the pack arms and interlock declare probes, and vibe, plan-mode and pstack declare none. Phase-1 has 4 tasks and is a pilot: its comparisons are labelled `underpowered`. Phase-2 has 8 tasks and carries the inferential claims (D32).
 7. `node bin/judge.mjs <phase id>`, then `node bin/report.mjs <phase id>`.
 8. Copy `runs/`, `results/` and `probes/` out, then `node bin/clean.mjs --state --yes`.
 

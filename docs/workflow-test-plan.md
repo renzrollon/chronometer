@@ -131,7 +131,7 @@ The plan-mode phase files carry their caps. For `phase-0` and the other arms, se
 | `stepBudgetUsd` | 10 | one Opus implementation turn on a kettle task rarely passes this |
 | `stepMaxTurns` | 200 | an implementation step that needs more is `capped`, which is a finding |
 | `stepWallClockMinutes` | 45 | bounds a hung CLI; the spec-kit `/speckit-implement` step is the longest |
-| `ceilingUsd` | 150 | 7 runs; the packs set the worst case: spec-kit (5 steps, up to 20 calls), mattpocock (4 steps, up to 16) and superpowers (2 steps, up to 11, because its plan step repeats up to 6 times) |
+| `ceilingUsd` | 150 | 7 runs; the packs set the worst case: spec-kit (5 steps, up to 20 calls), mattpocock (4 steps, up to 16) and superpowers (2 steps, up to 11, because its plan step repeats up to 6 times). 150 is a chosen stop, below the 200 USD that one spec-kit run can reach by the formula below (20 calls × 10): the driver starts no run once 150 is spent, so the phase can pass it by the run that is in progress, and no further |
 
 Per run, the worst case is `steps × (1 + resumes) × stepBudgetUsd`, where resumes is `gateRepeatLimit` (3) for a gate step or that step's own `repeatUntil.max` for a repeat step (3 for most, but 6 for superpowers' plan step). Change step caps only under a new phase id (the recipe freeze is per phase).
 
