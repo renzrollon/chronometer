@@ -4,7 +4,7 @@
 //   node bin/report.mjs <phase-id | phases/<id>.json> [--seed N] [--partial] [--ledger FILE]
 //                       [--runs-dir DIR] [--labels FILE] [--out DIR] [--stdout]
 //
-//   renderReport({ rows, phase, seed, judged }) -> { markdown, svg: { [task]: string }, data }
+//   renderReport({ rows, phase, seed, judged, measures }) -> { markdown, svg: { [task]: string }, data }
 //
 // `rows` are ledger rows of one phase (results/runs.jsonl). `phase` is `{ id, repetitions?,
 // partial?: { completed, planned }, smoke? }`: `phase-0` is a smoke run, and `partial` is set when
@@ -13,14 +13,21 @@
 //   { absolute: { [runId]: { scores, verdict } },           bin/judge.mjs judge.json, status ok
 //     pairs: [ { dimension, task, rep, runs: [x, y], winner } ],   winner A is the run listed first
 //     labels?: [...], calibration?: calibrate() result,     labels default to none
-//     excluded?: [ { id, reason } ], cost?: { usd, unobservedCalls } }
+//     excluded?: [ { id, reason } ], cost?: { usd, unobservedCalls },
+//     schema?: the one schema the files in use have, otherSchema?: [run ids left out for another],
+//     answers?: { [runId]: [ { reasons: [stored reason], unmet: [claim] | null } ] } }   one entry per
+//                                                           answered call, the run's own share of it
+//   A pair may hold `ordersAgree`, true when its two orders named the same winner.
+//
+// `measures` is `{ [runId]: qualityMeasuresOf() result }`, the quality measures of each run from its row
+// or, where the row holds none, from a regrade (loadMeasures). Without it they come from the rows alone.
 //
 // Ledger row fields read: runId, task, arm, rep, status, reason, hidden { passed, total, pass },
 // cost { usd } | { unobserved }, wallMs, tokens { input, output, cacheRead, cacheCreation5m,
 // cacheCreation1h }, gateHits, repeats, outOfScopeLines, scopeClasses { specEdits, versionBumps,
 // otherEdits: { files, added, removed } }, artifactBytes, toolCalls { tool: n },
 // subagents, permissionDenials, criteria { id: 'pass' | 'fail' | 'unobserved' | 'n/a' }, static
-// [ { tool, version, base, head, delta } ]. A field that is absent is unobserved: it is left out of
+// [ { tool, version, base, head, delta } ], quality { change-complexity, change-duplication }. A field that is absent is unobserved: it is left out of
 // the medians, never read as zero.
 //
 // Only `ok` runs are scored (RUN_STATUS via lib/ledger.mjs). Capped, stalled, harness-failure and
@@ -35,12 +42,14 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { ARM_NAMES } from '../lib/catalog.mjs'
+import { MEASUREMENT_IDS, qualityMeasuresOf, rowLacksQuality } from '../lib/change-quality.mjs'
 import { calibrate, CALIBRATED, readLabels } from '../lib/judge-prep.mjs'
+import { JUDGE_SCHEMA, JUDGE_SCHEMA_1, readJudgeFile } from '../lib/judge-file.mjs'
 import { isScored, readRows } from '../lib/ledger.mjs'
 import { DEFAULT_SEED, bootstrapCI, holmAdjust, median, passAt1, passPowK, pairedTaskMeans, signFlipTest } from '../lib/stats.mjs'
 import { scatterSvg } from '../lib/svg.mjs'
 import { DIMENSIONS } from '../judge/rubric.mjs'
-import { judgeCostOf, readJudgeFile, runDirOf, runIdOf } from './judge.mjs'
+import { judgeCostOf, runDirOf, runIdOf } from './judge.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -64,7 +73,8 @@ export const SCOPE_CLASSES = Object.freeze([
   ['versionBumps', 'version bump lines'],
   ['otherEdits', 'other edit lines']
 ])
-const NOT_PER_RUN_CRITERIA = new Set(['autonomy', 'workflow-complete'])
+/** Criteria without a pass-rate column: two have their own place, and a measurement has no pass rate. */
+const NO_PASS_COLUMN = new Set(['autonomy', 'workflow-complete', ...MEASUREMENT_IDS])
 
 // --- small helpers --------------------------------------------------------------
 
@@ -152,7 +162,7 @@ function behavioursOf(value) {
   return { met, total, kinds, unmet: Array.isArray(value.unmet) ? value.unmet.filter(id => typeof id === 'string') : [] }
 }
 
-function toRun(row) {
+function toRun(row, measures) {
   const hidden = row.hidden && typeof row.hidden === 'object' ? row.hidden : null
   const total = finite(hidden?.total)
   const passed = finite(hidden?.passed)
@@ -183,6 +193,8 @@ function toRun(row) {
     permissionDenials: finite(row.permissionDenials),
     criteria: row.criteria && typeof row.criteria === 'object' ? row.criteria : {},
     static: Array.isArray(row.static) ? row.static : [],
+    measures: measures?.[runIdOf(row)] ?? qualityMeasuresOf(row, null),
+    lacksQuality: rowLacksQuality(row),
     steps: Array.isArray(row.steps) ? row.steps.filter(step => step && typeof step === 'object') : []
   }
 }
@@ -423,7 +435,7 @@ function taskArmStats(runs, seed, criteriaIds) {
 
 function criteriaIdsOf(runs) {
   const ids = new Set()
-  for (const run of runs) for (const id of Object.keys(run.criteria)) if (!NOT_PER_RUN_CRITERIA.has(id)) ids.add(id)
+  for (const run of runs) for (const id of Object.keys(run.criteria)) if (!NO_PASS_COLUMN.has(id)) ids.add(id)
   const all = [...ids]
   const head = ['integrity', 'pass-to-pass'].filter(id => ids.has(id))
   return [...head, ...all.filter(id => !head.includes(id)).sort(naturalOrder)]
@@ -490,21 +502,52 @@ function staticTable(runs, seed, byArm) {
 
 // --- comparison of every pair of arms -------------------------------------------
 
+/** One measure of a run: its value, or null with the reason it has none. */
+function measureOf(run, { criterion, path }) {
+  const entry = run.measures[criterion]
+  if (!entry || entry.source === 'none') return { value: null, reason: entry?.reason ?? 'not recorded' }
+  const value = finite(path.split('.').reduce((inner, key) => inner?.[key], entry.values))
+  return value === null ? { value, reason: entry.values.absent?.[path] ?? 'not recorded' } : { value, reason: null }
+}
+
+/** The columns of the quality table, size first (eval-report: Quality measures per task and arm). */
+const QUALITY_COLUMNS = [
+  { key: 'addedCodeLines', label: 'added code lines', criterion: 'change-complexity', path: 'addedCodeLines', digits: 1 },
+  { key: 'touchedFunctions', label: 'touched functions', criterion: 'change-complexity', path: 'touchedFunctions', digits: 1 },
+  { key: 'largestCyclomatic', label: 'largest cyclomatic', criterion: 'change-complexity', path: 'cyclomatic.largest', digits: 1 },
+  { key: 'above10', label: 'functions above 10', criterion: 'change-complexity', path: 'cyclomatic.above10', digits: 1 },
+  { key: 'above10AtBase', label: 'of them above 10 before', criterion: 'change-complexity', path: 'cyclomatic.above10AtBase', digits: 1 },
+  { key: 'largestCognitive', label: 'largest cognitive', criterion: 'change-complexity', path: 'cognitive.largest', digits: 1 },
+  { key: 'above15', label: 'functions above 15', criterion: 'change-complexity', path: 'cognitive.above15', digits: 1 },
+  { key: 'erosion', label: 'erosion', criterion: 'change-complexity', path: 'erosion', digits: 3 },
+  { key: 'clonedAddedLines', label: 'cloned added lines', criterion: 'change-duplication', path: 'clonedAddedLines', digits: 1 },
+  { key: 'clonedShare', label: 'cloned share', criterion: 'change-duplication', path: 'share', digits: 3 }
+]
+
+/** The three measures compared between arms. Fixed before `open-tasks` had a row; never changed for a phase that has rows. */
+const QUALITY_METRICS = ['addedCodeLines', 'erosion', 'clonedShare'].map(key => {
+  const column = QUALITY_COLUMNS.find(entry => entry.key === key)
+  return { key, label: column.label, valueOf: run => measureOf(run, column).value, digits: column.digits }
+})
+
 const METRICS = [
   { key: 'hidden', label: 'hidden pass fraction', valueOf: run => run.fraction, digits: 3 },
   { key: 'cost', label: 'cost (USD)', valueOf: run => run.cost, digits: 3 }
 ]
 
+const metricOf = key => [...METRICS, ...QUALITY_METRICS].find(metric => metric.key === key)
+
 /**
- * The paired test of every pair of arms on both metrics, as one Holm family (design D10). The table
- * against `vibe` is the entries whose `against` is `vibe`, so it never holds numbers of its own.
+ * The paired test of the given pairs of arms on the given metrics, as one Holm family (design D10).
+ * The table against `vibe` is the entries whose `against` is `vibe`, so it never holds numbers of its
+ * own. The quality measures are tested in a call of their own, so the two families never mix.
  */
-function comparePairs(runs, arms, seed) {
+function comparePairs(runs, armPairs, metrics, seed) {
   const entries = []
-  for (const { arm, against } of pairsOf(arms)) {
+  for (const { arm, against } of armPairs) {
     const mine = runs.filter(run => run.arm === arm)
     const theirs = runs.filter(run => run.arm === against)
-    for (const metric of METRICS) {
+    for (const metric of metrics) {
       const paired = pairedTaskMeans(mine, theirs, metric.valueOf)
       const test = signFlipTest(paired.taskMeans, { seed })
       const entry = { arm, against, metric: metric.key, tasks: paired.tasks, pairs: paired.pairs, droppedPairs: paired.droppedPairs, tested: test.tested }
@@ -534,20 +577,228 @@ function comparePairs(runs, arms, seed) {
   return entries
 }
 
+// --- quality of the added code (eval-report: the quality requirements; design 1, 2, 7) ------------------
+
+/** Printed above the quality tables of every phase, in these words. */
+export const QUALITY_NOTE =
+  "These measures describe the code that a run added. They are not a verdict. A run that did less of the task adds fewer lines, so read each measure beside the hidden result. 10 and 15 are SonarSource's default limits for cyclomatic and cognitive complexity, and no study sets them. No computed measure of design exists, so design is judged. `docs/code-quality.md` says what each measure is and how to check one by hand."
+
+/** The mean paired difference of two arms with its interval, and no test. */
+function describePair(runs, { arm, against }, metric, seed) {
+  const paired = pairedTaskMeans(
+    runs.filter(run => run.arm === arm),
+    runs.filter(run => run.arm === against),
+    metric.valueOf
+  )
+  const ci = bootstrapCI(paired.taskMeans, { seed })
+  return { arm, against, metric: metric.key, tasks: paired.tasks, pairs: paired.pairs, droppedPairs: paired.droppedPairs, meanDiff: ci.estimate, lo: ci.lo, hi: ci.hi }
+}
+
+/** Why scored runs lack a measure: one entry per reason, with the columns and the runs it covers. */
+function missingMeasures(scored) {
+  const byReason = new Map()
+  for (const run of scored) {
+    for (const column of QUALITY_COLUMNS) {
+      const { value, reason } = measureOf(run, column)
+      if (value !== null) continue
+      if (!byReason.has(reason)) byReason.set(reason, { reason, columns: new Set(), runs: new Map() })
+      const entry = byReason.get(reason)
+      entry.columns.add(run.measures[column.criterion]?.source === 'none' ? column.criterion : column.label)
+      entry.runs.set(run.id, run.task)
+    }
+  }
+  return [...byReason.values()]
+    .map(({ reason, columns, runs }) => {
+      const tasks = {}
+      for (const task of [...runs.values()].sort(naturalOrder)) tasks[task] = (tasks[task] ?? 0) + 1
+      return { reason, columns: [...columns].sort(naturalOrder), runs: runs.size, tasks }
+    })
+    .sort((a, b) => naturalOrder(a.reason, b.reason))
+}
+
+function buildQuality({ runs, arms, tasks, smoke, seed }) {
+  const scored = runs.filter(run => isScored(run.status))
+  const perTask = []
+  for (const task of tasks) {
+    for (const arm of arms) {
+      if (!runs.some(run => run.task === task && run.arm === arm)) continue
+      const mine = scored.filter(run => run.task === task && run.arm === arm)
+      const measures = {}
+      for (const column of QUALITY_COLUMNS) {
+        const values = mine.map(run => measureOf(run, column).value).filter(value => value !== null)
+        measures[column.key] = { median: median(values), n: values.length, without: mine.length - values.length }
+      }
+      perTask.push({ task, arm, scored: mine.length, measures })
+    }
+  }
+  const sourcesOf = run => Object.values(run.measures).map(entry => entry.source)
+  const armPairs = smoke ? [] : pairsOf(arms)
+  return {
+    // A row without the field was written before the measures existed, so they were picked with its phase in view.
+    chosenAfterwards: !smoke && scored.some(run => run.lacksQuality),
+    perTask,
+    scored: scored.length,
+    fromRegrade: scored.filter(run => sourcesOf(run).includes('regrade')).length,
+    without: scored.filter(run => sourcesOf(run).every(source => source === 'none')).length,
+    missing: missingMeasures(scored),
+    tests: comparePairs(runs, armPairs.filter(pair => pair.against === BASELINE_ARM), QUALITY_METRICS, seed),
+    described: armPairs.filter(pair => pair.against !== BASELINE_ARM).flatMap(pair => QUALITY_METRICS.map(metric => describePair(runs, pair, metric, seed)))
+  }
+}
+
+const plural = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`
+
+/** A median, and how many scored runs of the cell had no value for it. `–` when none had one. */
+function measureCell({ median: value, without }, digits) {
+  return value !== null && without > 0 ? `${fmt(value, digits)} (${without} without)` : fmt(value, digits)
+}
+
+function appendQuality(lines, label, quality, { arms, smoke, seed }) {
+  lines.push('## Quality of the added code', '', QUALITY_NOTE, '')
+  table(
+    lines,
+    'Quality measures (medians over scored runs)',
+    label,
+    ['Task', 'Arm', 'scored', ...QUALITY_COLUMNS.map(column => column.label)],
+    quality.perTask.map(r => [r.task, r.arm, r.scored, ...QUALITY_COLUMNS.map(column => measureCell(r.measures[column.key], column.digits))])
+  )
+  lines.push(
+    `Of ${plural(quality.scored, 'scored run')}, ${quality.fromRegrade} had measures read from a regrade (\`grades.json\`) and ${quality.without} had none. A run without a value is left out of that median and counted in its cell, never read as 0; \`–\` means that no scored run had one.`,
+    ''
+  )
+  for (const entry of quality.missing) {
+    lines.push(`- No ${entry.columns.join(', ')} for ${plural(entry.runs, 'run')} (${Object.entries(entry.tasks).map(([task, count]) => `${task} ${count}`).join(', ')}): ${cell(entry.reason)}`)
+  }
+  if (quality.missing.length) lines.push('')
+  if (smoke) {
+    lines.push('A smoke phase has no quality comparison.', '')
+    return
+  }
+
+  const comparisonLabel = [label, quality.chosenAfterwards ? 'chosen afterwards' : null].filter(Boolean).join('; ') || null
+  if (quality.chosenAfterwards) {
+    lines.push('These quality comparisons are `chosen afterwards`: the three measures were picked after the phase had rows, so a low p-value here is weaker evidence than one for a measure fixed before.', '')
+  }
+  if (!arms.includes(BASELINE_ARM)) lines.push(`No quality test was run: the phase has no control, the ${BASELINE_ARM} arm. Its pairs are described.`, '')
+  else if (quality.tests.length) {
+    const tested = quality.tests.filter(entry => entry.tested).length
+    lines.push(
+      `The three compared measures are added code lines, erosion and the cloned share of added lines. Each arm is tested against ${BASELINE_ARM} with the sign-flip test of the tables above, in a Holm family of its own over the ${plural(tested, 'comparison')} tested here. A comparison marked underpowered should be read as an effect size with its interval. A pair of runs without the measure on either side is dropped and counted.`,
+      ''
+    )
+    table(lines, `Quality comparisons against ${BASELINE_ARM}`, comparisonLabel, ['Arm', ...COMPARISON_HEADER], quality.tests.map(entry => [entry.arm, ...comparisonFigures(entry, seed)]))
+  }
+  if (quality.described.length) {
+    table(
+      lines,
+      `Quality differences of the pairs without ${BASELINE_ARM} (described, not tested)`,
+      comparisonLabel,
+      ['Arm', 'Against', 'Metric', 'Tasks', 'Mean diff', '95% interval', 'Dropped pairs'],
+      quality.described.map(entry => {
+        const metric = metricOf(entry.metric)
+        return [entry.arm, entry.against, metric.label, entry.tasks, fmtSigned(entry.meanDiff, metric.digits), entry.lo === null ? '–' : `[${fmt(entry.lo, metric.digits)}, ${fmt(entry.hi, metric.digits)}]`, entry.droppedPairs]
+      })
+    )
+  }
+}
+
 // --- judged columns -------------------------------------------------------------
 
-function judgedScoreOf(judged, id) {
+const absoluteEntries = judged => Object.entries(judged?.absolute ?? {}).filter(([, entry]) => entry && entry.scores && entry.status !== 'unobserved')
+
+/** The dimensions that the judged scores in use hold: a schema 1 file has no `design`. */
+function scoredDimensions(judged) {
+  const entries = absoluteEntries(judged)
+  return DIMENSIONS.filter(dimension => entries.some(([, entry]) => finite(entry.scores[dimension]) !== null))
+}
+
+/** A run's judged score: the mean over the dimensions the files in use hold, or null when it lacks one of them. */
+function judgedScoreOf(judged, id, dimensions) {
   const entry = judged?.absolute?.[id]
   if (!entry || entry.status === 'unobserved' || !entry.scores) return null
-  const values = DIMENSIONS.map(dimension => finite(entry.scores[dimension]))
-  return values.every(v => v !== null) ? mean(values) : null
+  const values = dimensions.map(dimension => finite(entry.scores[dimension]))
+  return values.length && values.every(v => v !== null) ? mean(values) : null
+}
+
+/** Ranks from 1, equal values sharing their mean rank. */
+function ranksOf(values) {
+  return values.map(value => {
+    const below = values.filter(other => other < value).length
+    const equal = values.filter(other => other === value).length
+    return below + (equal + 1) / 2
+  })
+}
+
+/**
+ * The rank correlation of a score with a size within tasks: ranks are taken per task and each task's
+ * mean rank subtracted, then one correlation over the runs of all tasks. A task's only run adds nothing.
+ * `points` are `{ task, score, size }`.
+ */
+export function withinTaskCorrelation(points) {
+  const byTask = new Map()
+  for (const point of points) byTask.set(point.task, [...(byTask.get(point.task) ?? []), point])
+  const groups = [...byTask.values()].filter(group => group.length > 1)
+  const runs = groups.reduce((sum, group) => sum + group.length, 0)
+  const counted = { runs, tasks: groups.length }
+  if (runs < 4) return { value: null, reason: 'fewer than four judged runs have both values and stand in a task with another such run', ...counted }
+  let [cross, scoreSquares, sizeSquares] = [0, 0, 0]
+  for (const group of groups) {
+    const middle = (group.length + 1) / 2
+    const scores = ranksOf(group.map(point => point.score))
+    const sizes = ranksOf(group.map(point => point.size))
+    scores.forEach((rank, i) => {
+      cross += (rank - middle) * (sizes[i] - middle)
+      scoreSquares += (rank - middle) ** 2
+      sizeSquares += (sizes[i] - middle) ** 2
+    })
+  }
+  if (scoreSquares === 0) return { value: null, reason: 'the scores do not vary within a task', ...counted }
+  if (sizeSquares === 0) return { value: null, reason: 'the added code lines do not vary within a task', ...counted }
+  return { value: cross / Math.sqrt(scoreSquares * sizeSquares), reason: null, ...counted }
+}
+
+/**
+ * Four checks on the judge that need no human label (design 10, 11). Each run's answers are its own
+ * share of a group's shared entry, so a reason or a claim counts once however many files hold it.
+ */
+function judgeReliability({ judged, pairs, runs, dimensions }) {
+  const twoOrders = pairs.filter(pair => typeof pair.ordersAgree === 'boolean')
+  const scored = runs.filter(run => isScored(run.status))
+  const answered = judged.answers ? scored.filter(run => judged.answers[run.id]?.length) : []
+  const reasons = answered.flatMap(run => judged.answers[run.id].flatMap(answer => answer.reasons))
+  const marked = mark => reasons.filter(reason => reason?.status === 'ok' && reason.mark === mark).length
+
+  const unmet = { runs: 0, flagged: 0, claims: 0, unquoted: 0, withoutList: 0 }
+  for (const run of answered.filter(entry => entry.pass === true)) {
+    const lists = judged.answers[run.id].map(answer => answer.unmet).filter(Array.isArray)
+    if (lists.length === 0) {
+      unmet.withoutList += 1
+      continue
+    }
+    const claims = lists.flat()
+    unmet.runs += 1
+    if (claims.length) unmet.flagged += 1
+    unmet.claims += claims.length
+    unmet.unquoted += claims.filter(claim => claim?.mark === 'unquoted').length
+  }
+
+  const [size] = QUALITY_METRICS
+  const points = scored
+    .map(run => ({ task: run.task, score: judgedScoreOf(judged, run.id, dimensions), size: size.valueOf(run) }))
+    .filter(point => point.score !== null && point.size !== null)
+  return {
+    recorded: Boolean(judged.answers),
+    orders: { same: twoOrders.filter(pair => pair.ordersAgree).length, n: twoOrders.length },
+    reasons: { anchored: marked('anchored'), unanchored: marked('unanchored'), noLine: marked('no line'), absent: reasons.filter(reason => reason?.status !== 'ok').length },
+    unmet,
+    size: withinTaskCorrelation(points)
+  }
 }
 
 function buildJudged(judged, runs, arms) {
   if (!judged) return null
-  const absolute = Object.entries(judged.absolute ?? {})
-    .filter(([, entry]) => entry && entry.scores && entry.status !== 'unobserved')
-    .map(([runId, entry]) => ({ runId, scores: entry.scores, verdict: entry.verdict }))
+  const absolute = absoluteEntries(judged).map(([runId, entry]) => ({ runId, scores: entry.scores, verdict: entry.verdict }))
+  const dimensions = scoredDimensions(judged)
   const pairs = (judged.pairs ?? []).filter(pair => pair && pair.winner && pair.status !== 'unobserved')
   const calibration = judged.calibration ?? calibrate({ labels: judged.labels ?? [], pairs, absolute })
   const byId = new Map(runs.map(run => [run.id, run]))
@@ -560,8 +811,9 @@ function buildJudged(judged, runs, arms) {
   }
   columns.push({ key: 'merge rate', kind: 'verdict', status: calibration.verdict.status })
 
-  /** The first arm's wins, ties and losses against the second, in one dimension. */
+  /** The first arm's wins, ties and losses against the second, in one dimension; null for a dimension no pair in use holds. */
   const recordOf = (arm, against, dimension) => {
+    if (!pairs.some(pair => pair.dimension === dimension)) return null
     const tally = { win: 0, tie: 0, loss: 0 }
     for (const pair of pairs) {
       if (pair.dimension !== dimension) continue
@@ -593,7 +845,7 @@ function buildJudged(judged, runs, arms) {
   })
   const excluded = {}
   for (const entry of judged.excluded ?? []) excluded[entry.reason] = (excluded[entry.reason] ?? 0) + 1
-  return { calibration, columns, headlineColumns: columns.filter(column => column.status === CALIBRATED), perArm, pairRecords, excluded, cost: judged.cost ?? null, scoredAbsolute: scoredAbsolute.length }
+  return { calibration, columns, headlineColumns: columns.filter(column => column.status === CALIBRATED), perArm, pairRecords, excluded, cost: judged.cost ?? null, scoredAbsolute: scoredAbsolute.length, schema: judged.schema ?? null, otherSchema: judged.otherSchema?.length ?? 0, dimensions, reliability: judgeReliability({ judged, pairs, runs, dimensions }) }
 }
 
 function judgedCell(column, row) {
@@ -602,7 +854,7 @@ function judgedCell(column, row) {
   return row.versus ? recordCell(row.versus[column.dimension]) : '–'
 }
 
-const recordCell = tally => `${tally.win}-${tally.tie}-${tally.loss}`
+const recordCell = tally => (tally ? `${tally.win}-${tally.tie}-${tally.loss}` : '–')
 
 // --- plots ----------------------------------------------------------------------
 
@@ -611,10 +863,12 @@ function plotFor(task, runs, judgedData, judged) {
   const omit = reason => omitted.set(reason, (omitted.get(reason) ?? 0) + 1)
   for (const run of runs) if (!isScored(run.status)) omit(run.status)
   const scored = runs.filter(run => isScored(run.status))
-  const useJudged = scored.some(run => judgedScoreOf(judged, run.id) !== null)
+  const dimensions = judgedData?.dimensions ?? scoredDimensions(judged)
+  const scoreOf = run => judgedScoreOf(judged, run.id, dimensions)
+  const useJudged = scored.some(run => scoreOf(run) !== null)
   const points = []
   for (const run of scored) {
-    const y = useJudged ? judgedScoreOf(judged, run.id) : run.fraction
+    const y = useJudged ? scoreOf(run) : run.fraction
     if (run.cost === null) omit('cost unobserved')
     else if (y === null) omit(useJudged ? 'no judged score' : 'hidden result unobserved')
     else points.push({ x: run.cost, y, arm: run.arm, label: run.id })
@@ -627,6 +881,7 @@ function plotFor(task, runs, judgedData, judged) {
     title,
     xLabel: 'list-price cost (USD)',
     yLabel: useJudged ? 'judged score' : 'hidden pass fraction',
+    note: useJudged ? `Judged score: the mean of ${dimensions.join(', ')}` : null,
     yDomain: useJudged ? [0, 10] : [0, 1],
     points,
     omitted: [...omitted.entries()].sort(([a], [b]) => naturalOrder(a, b)).map(([reason, count]) => ({ reason, count }))
@@ -653,7 +908,7 @@ function table(lines, caption, label, header, rows) {
 function comparisonCell(entry) {
   if (!entry) return '–'
   if (!entry.tested) return entry.reason
-  const metric = METRICS.find(m => m.key === entry.metric)
+  const metric = metricOf(entry.metric)
   const note = entry.underpowered ? ', underpowered' : ''
   return `${fmtSigned(entry.meanDiff, metric.digits)} (Holm p ${fmtP(entry.pAdjusted)}${note})`
 }
@@ -662,7 +917,7 @@ const COMPARISON_HEADER = ['Metric', 'Tasks', 'Mean diff', '95% interval', 'Raw 
 
 /** The figures of one comparison under COMPARISON_HEADER, the same in both tables. */
 function comparisonFigures(entry, seed) {
-  const metric = METRICS.find(m => m.key === entry.metric)
+  const metric = metricOf(entry.metric)
   return [
     metric.label,
     entry.tasks,
@@ -688,7 +943,7 @@ function droppedLine(entries, nameOf) {
 const WORKFLOW_COMPLETE_NOTE =
   'workflow-complete depends on the arm\'s recipe: an arm that names a task list is judged on every task in it being checked, and any other arm on its evidence files existing.'
 
-function renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours }) {
+function renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality }) {
   const lines = []
   const phaseId = phase?.id ?? 'unknown'
   lines.push(`# Workflow eval report: ${phaseId}`, '')
@@ -712,6 +967,7 @@ function renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask,
       runs.map(run => [run.id, run.task, run.arm, run.rep, run.status, run.reason ?? '', run.fractionText, fmt(run.cost, 3), fmt(run.wallMs === null ? null : run.wallMs / 1000, 1)])
     )
     appendBehaviours(lines, label, runs, tasks, behaviours)
+    appendQuality(lines, label, quality, { arms, smoke, seed })
     appendStages(lines, label, runs, arms, true, [])
     appendStatic(lines, label, statics, staticsByArm)
     return lines.join('\n') + '\n'
@@ -820,6 +1076,7 @@ function renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask,
   )
 
   appendBehaviours(lines, label, runs, tasks, behaviours)
+  appendQuality(lines, label, quality, { arms, smoke, seed })
 
   // Per-arm
   lines.push('## Per-arm', '')
@@ -877,12 +1134,16 @@ function appendStatic(lines, label, statics, staticsByArm) {
 
 function appendJudged(lines, label, judgedData) {
   lines.push('## Judged', '')
-  lines.push('Judge scores are blind and stripped (see bin/judge.mjs). A column is calibrated only with human labels and agreement of at least 0.8; otherwise it is `uncalibrated` and stays out of the headline table. Judge cost is the judge\'s own envelope cost and is never added to an arm\'s cost.', '')
+  lines.push('Judge scores are blind and stripped (see bin/judge.mjs). A column is calibrated only with human labels, agreement of at least 0.8 and a 95% lower bound of that agreement of at least 0.6, which takes 8 agreeing labelled runs or pairs; otherwise it is `uncalibrated` and stays out of the headline table. Judge cost is the judge\'s own envelope cost and is never added to an arm\'s cost.', '')
   if (judgedData.cost) {
     lines.push(`Judge cost: $${fmt(judgedData.cost.usd, 4)}${judgedData.cost.unobservedCalls ? ` (${judgedData.cost.unobservedCalls} calls had no envelope cost)` : ''}.`, '')
   }
   const left = Object.entries(judgedData.excluded)
   lines.push(left.length ? `Runs left out of judging: ${left.map(([reason, count]) => `${reason} ${count}`).join(', ')}.` : 'No run was left out of judging.', '')
+  if (judgedData.schema) lines.push(`The judged tables and the plots are built from judge files of schema \`${judgedData.schema}\`.`, '')
+  if (judgedData.otherSchema) {
+    lines.push(`Left out of them: ${plural(judgedData.otherSchema, 'run')}, whose judgment is of the earlier schema \`${JUDGE_SCHEMA_1}\`. Scores of the two are not comparable.`, '')
+  }
   const dims = DIMENSIONS
   table(
     lines,
@@ -903,11 +1164,45 @@ function appendJudged(lines, label, judgedData) {
     lines,
     'Calibration against human labels',
     label,
-    ['Column', 'n', 'agreement', 'kappa', 'status'],
+    ['Column', 'counted', 'agreement', '95% lower bound', 'kappa', 'status'],
     [
-      ...dims.map(d => [`${d} winner`, c.pairwise[d].n, fmt(c.pairwise[d].agreement, 2), '–', c.pairwise[d].status]),
-      ...dims.map(d => [`${d} score (within one)`, c.score[d].n, fmt(c.score[d].withinOne, 2), fmt(c.score[d].kappa, 2), c.score[d].status]),
-      ['merge verdict', c.verdict.n, fmt(c.verdict.agreement, 2), '–', c.verdict.status]
+      ...dims.map(d => [`${d} winner`, plural(c.pairwise[d].n, 'labelled pair'), fmt(c.pairwise[d].agreement, 2), fmt(c.pairwise[d].lower, 2), '–', c.pairwise[d].status]),
+      ...dims.map(d => [`${d} score (within one)`, plural(c.score[d].n, 'labelled run'), fmt(c.score[d].withinOne, 2), fmt(c.score[d].lower, 2), fmt(c.score[d].kappa, 2), c.score[d].status]),
+      ['merge verdict', plural(c.verdict.n, 'labelled run'), fmt(c.verdict.agreement, 2), fmt(c.verdict.lower, 2), '–', c.verdict.status]
+    ]
+  )
+  appendReliability(lines, label, judgedData.reliability)
+}
+
+const NOT_RECORDED = 'reasons and unmet lists are not recorded in these files'
+
+/** The four checks on the judge, each with the count it rests on (eval-report: Judge reliability figures). */
+function appendReliability(lines, label, { recorded, orders, reasons, unmet, size }) {
+  const cited = reasons.anchored + reasons.unanchored
+  const uncited = `${plural(reasons.noLine, 'more reason')} ${reasons.noLine === 1 ? 'cites' : 'cite'} no line${reasons.absent ? `, and ${reasons.absent} ${reasons.absent === 1 ? 'is' : 'are'} absent` : ''}`
+  lines.push('## How far the judge can be trusted', '', 'Four checks on the judge that need no human label. None is a result about an arm.', '')
+  table(
+    lines,
+    'Checks on the judge',
+    label,
+    ['Check', 'Figure', 'Rests on'],
+    [
+      ['Its two orders named the same winner', fmt(ratio(orders.same, orders.n), 2), `${plural(orders.n, 'judgment')} of a pair, one per pair and dimension`],
+      recorded
+        ? ['Its reasons that cite a line point at a real one (`anchored`)', fmt(ratio(reasons.anchored, cited), 2), `${plural(cited, 'reason')} that ${cited === 1 ? 'cites' : 'cite'} a line; ${uncited}`]
+        : ['Its reasons that cite a line point at a real one (`anchored`)', '–', NOT_RECORDED],
+      recorded
+        ? [
+            'It claimed an unmet requirement, although hidden tests found the run complete',
+            `${unmet.flagged} of ${plural(unmet.runs, 'run')}`,
+            `${unmet.unquoted} of ${plural(unmet.claims, 'claim')} \`unquoted\`: the quote is not in the task${unmet.withoutList ? `; ${plural(unmet.withoutList, 'more run')} had no list to read` : ''}`
+          ]
+        : ['It claimed an unmet requirement, although hidden tests found the run complete', '–', NOT_RECORDED],
+      [
+        'Its scores follow the added code lines (rank correlation within tasks, -1 to 1)',
+        size.value === null ? `not computed: ${size.reason}` : fmt(size.value, 2),
+        `${plural(size.runs, 'run')} in ${plural(size.tasks, 'task')}`
+      ]
     ]
   )
 }
@@ -915,13 +1210,13 @@ function appendJudged(lines, label, judgedData) {
 // --- the report -----------------------------------------------------------------
 
 /**
- * @param {{ rows: object[], phase?: object, seed?: number, judged?: object }} o
+ * @param {{ rows: object[], phase?: object, seed?: number, judged?: object, measures?: object }} o
  * @returns {{ markdown: string, svg: Record<string, string>, data: object }}
  */
-export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = null }) {
+export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = null, measures = null }) {
   const smoke = phase?.id === 'phase-0' || phase?.smoke === true
   const label = phaseLabel(phase, smoke)
-  const runs = oneBasisPerTask(rows.map(toRun))
+  const runs = oneBasisPerTask(rows.map(row => toRun(row, measures)))
   const arms = orderArms(runs.map(run => run.arm))
   const tasks = [...new Set(runs.map(run => run.task))].sort(naturalOrder)
   const criteriaIds = criteriaIdsOf(runs)
@@ -937,16 +1232,17 @@ export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = n
   const perArm = arms.map(arm => ({ arm, ...armStats(runs.filter(run => run.arm === arm), repetitions) }))
   const statics = staticTable(runs, seed, false)
   const staticsByArm = staticTable(runs, seed, true)
-  const pairs = smoke ? [] : comparePairs(runs, arms, seed)
+  const pairs = smoke ? [] : comparePairs(runs, pairsOf(arms), METRICS, seed)
   const comparisons = pairs.filter(entry => entry.against === BASELINE_ARM)
   const judgedData = smoke ? null : buildJudged(judged, runs, arms)
   const stages = smoke ? [] : stageStats(runs, arms)
   const behaviours = behaviourStats(runs, arms, tasks)
+  const quality = buildQuality({ runs, arms, tasks, smoke, seed })
 
   const svg = {}
   for (const task of tasks) svg[task] = plotFor(task, runs.filter(run => run.task === task), judgedData, judged)
 
-  const markdown = renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours })
+  const markdown = renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality })
   const data = {
     phase: phase?.id ?? null,
     label: smoke ? 'smoke' : phase?.partial ? 'partial' : 'complete',
@@ -960,6 +1256,7 @@ export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = n
     comparisons,
     stages,
     ...(behaviours.length ? { behaviours } : {}),
+    quality,
     judged: judgedData
   }
   return { markdown, svg, data }
@@ -1015,37 +1312,73 @@ function writeAtomic(file, text) {
   renameSync(temp, file)
 }
 
-/** The judged input from every stored judge.json of the phase's rows, or null when there is none. */
+/** Each run's quality measures: from its row, or from its grades.json where the row holds no values. */
+export function loadMeasures(rows, { runsDir }) {
+  return Object.fromEntries(rows.map(row => [runIdOf(row), qualityMeasuresOf(row, runDirOf(row, runsDir))]))
+}
+
+/**
+ * One run's own share of each answer its judge file holds: by its label in a group's entry, which
+ * stands in the file of every run of the group, or its absolute call when it was judged alone.
+ */
+function ownAnswers(file) {
+  const answers = []
+  for (const entry of file.groups ?? []) {
+    const label = entry?.status === 'ok' ? entry.labels?.[entry.runs?.indexOf(file.runId)] : undefined
+    if (label === undefined) continue
+    answers.push({ reasons: Object.values(entry.reasons ?? {}).map(byLabel => byLabel?.[label]), unmet: entry.unmet?.[label] ?? null })
+  }
+  const { absolute } = file
+  if (absolute?.status === 'ok' && absolute.reasons) answers.push({ reasons: Object.values(absolute.reasons), unmet: absolute.unmet ?? null })
+  return answers
+}
+
+/**
+ * The judged input from the stored judge.json of the phase's rows, or null when there is none. The
+ * files of one schema are used, schema 2 when a run has one; a run with a file of the other is
+ * listed in `otherSchema` and nothing is read from it.
+ */
 export function loadJudged(rows, { runsDir, labelsFile }) {
+  const found = rows
+    .map(row => {
+      const dir = runDirOf(row, runsDir)
+      return dir ? readJudgeFile(dir) : null
+    })
+    .filter(Boolean)
+  if (found.length === 0) return null
+  const schema = found.some(file => file.schema === JUDGE_SCHEMA) ? JUDGE_SCHEMA : JUDGE_SCHEMA_1
+  const files = found.filter(file => file.schema === schema)
+
   const absolute = {}
   const pairs = []
   const seen = new Set()
   const excluded = []
-  const files = []
-  for (const row of rows) {
-    const dir = runDirOf(row, runsDir)
-    const file = dir ? readJudgeFile(dir) : null
-    if (!file) continue
-    files.push(file)
+  const answers = {}
+  for (const file of files) {
     if (file.excluded) excluded.push({ id: file.runId, reason: file.excluded.reason })
     if (file.absolute?.status === 'ok') absolute[file.runId] = { scores: file.absolute.scores, verdict: file.absolute.verdict }
+    answers[file.runId] = ownAnswers(file)
     for (const pair of file.pairs ?? []) {
       const key = JSON.stringify([pair.runs, pair.dimension])
       if (seen.has(key) || pair.status !== 'ok') continue
       seen.add(key)
-      pairs.push({ dimension: pair.dimension, task: pair.task, rep: pair.rep, runs: pair.runs, winner: pair.winner })
+      const { forward, reverse } = pair.orders ?? {}
+      const bothAnswered = forward?.status === 'ok' && reverse?.status === 'ok'
+      pairs.push({ dimension: pair.dimension, task: pair.task, rep: pair.rep, runs: pair.runs, winner: pair.winner, ...(bothAnswered ? { ordersAgree: forward.winner === reverse.winner } : {}) })
     }
   }
-  if (files.length === 0) return null
   const labels = labelsFile ? readLabels(labelsFile) : []
   const absoluteList = Object.entries(absolute).map(([runId, entry]) => ({ runId, ...entry }))
   return {
+    schema,
+    otherSchema: found.filter(file => file.schema !== schema).map(file => file.runId),
     absolute,
     pairs,
     excluded,
     labels,
     calibration: calibrate({ labels, pairs, absolute: absoluteList }),
-    cost: judgeCostOf(files)
+    cost: judgeCostOf(files),
+    ...(schema === JUDGE_SCHEMA ? { answers } : {})
   }
 }
 
@@ -1078,7 +1411,7 @@ export async function main(argv) {
   }
   const phase = phaseObjectOf(phaseConfig, partial)
 
-  const { markdown, svg } = renderReport({ rows, phase, seed, judged: loadJudged(rows, { runsDir, labelsFile }) })
+  const { markdown, svg } = renderReport({ rows, phase, seed, judged: loadJudged(rows, { runsDir, labelsFile }), measures: loadMeasures(rows, { runsDir }) })
   writeAtomic(join(out, 'report.md'), markdown)
   for (const [task, text] of Object.entries(svg)) writeAtomic(join(out, 'svg', `${task}.svg`), text)
   if (options.stdout) process.stdout.write(markdown)

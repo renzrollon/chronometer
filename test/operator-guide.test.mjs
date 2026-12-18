@@ -33,6 +33,7 @@ import { TMP_PATTERNS, WORK_ROOT_PATTERNS } from '../bin/clean.mjs'
 import { ROW_IDS } from '../bin/doctor.mjs'
 import { USAGE_LIMIT_EXIT } from '../bin/run.mjs'
 import { STATIC_TOOLS } from '../graders/static.mjs'
+import { MEASUREMENT_IDS } from '../lib/change-quality.mjs'
 import { TASK_SOURCE_COMMIT } from '../lib/catalog.mjs'
 import { READINESS_PROBE_IDS } from '../lib/probe-ids.mjs'
 import { BLOCK_CLOSE, BLOCK_OPEN, profileBlock } from '../lib/setup-plan.mjs'
@@ -571,14 +572,67 @@ describe('docs/operator-guide.md: explains the results', () => {
     assert.deepEqual(missing, [], `section 5 does not explain: ${missing.join(', ')}`)
   })
 
-  test('explains the four values and the four labels', () => {
-    for (const word of ['pass', 'fail', 'unobserved', 'n/a', 'underpowered', 'uncalibrated', 'partial', 'smoke']) {
+  test('every criterion is explained, the two per-change measures among them', () => {
+    const ids = scanCriterionIds()
+    for (const required of ['change-complexity', 'change-duplication']) {
+      assert.ok(ids.includes(required), `the scan did not find ${required}: graders/change-quality.mjs must hold it as a literal`)
+      assert.ok(section.includes(`\`${required}\``), `section 5 does not explain ${required}`)
+    }
+  })
+
+  test('a measurement is not explained as a pass: one row holds every measurement id and the word measured, and no other row holds one', () => {
+    const rows = section.split('\n').filter(line => line.startsWith('|'))
+    const holding = id => rows.filter(line => line.includes(`\`${id}\``))
+    const row = holding('complexity')
+    assert.equal(row.length, 1, 'exactly one row holds complexity')
+    for (const id of MEASUREMENT_IDS) assert.deepEqual(holding(id), row, `the row of complexity is not the one row that holds ${id}`)
+    assert.match(row[0], /`measured`/)
+    // the sentence above the table says what the word means
+    assert.match(section, /reads `measured` where a pass would/)
+  })
+
+  test('explains the four values and the five labels', () => {
+    for (const word of ['pass', 'fail', 'unobserved', 'n/a', 'underpowered', 'uncalibrated', 'chosen afterwards', 'partial', 'smoke']) {
       assert.ok(section.includes(`\`${word}\``) || section.includes(`**\`${word}\`**`), `section 5 does not explain ${word}`)
     }
   })
 
+  test('says what chosen afterwards means, and how many labels a judged column needs', () => {
+    const label = word => section.split('\n').find(line => line.startsWith(`- **\`${word}\`**`)) ?? assert.fail(`no line for ${word}`)
+    assert.match(label('chosen afterwards'), /picked after the phase had rows/)
+    assert.match(label('uncalibrated'), /at least 8 labelled runs, or 8 labelled pairs/)
+  })
+
+  test('The guide says what the judge sees', () => {
+    const judged = section.split('\n').find(line => line.startsWith('- **Judged**')) ?? assert.fail('section 5 has no Judged line')
+    assert.match(judged, /judge reads the brief, the contract/)
+    assert.match(judged, /information only: hidden tests stay the measure of correctness/)
+    for (const file of ['docs/operator-guide.md', 'README.md', 'docs/eli5.md']) assert.doesNotMatch(read(file), /(?:does not|never) sees? the (?:brief|task)/i, file)
+  })
+
+  test('names the quality section, its page and the kept judge file', () => {
+    assert.match(section, /\*\*Quality of the added code\*\*/)
+    assert.ok(section.includes('](code-quality.md)'))
+    assert.ok(section.includes('`judge.1.json`'))
+  })
+
   test('shows bin/summary.mjs as the per-run reading', () => {
     assert.ok(section.includes('node bin/summary.mjs'))
+  })
+})
+
+describe('docs/code-quality.md', () => {
+  const page = read('docs', 'code-quality.md')
+
+  test('README.md links to it, and it explains each compared measure', () => {
+    assert.ok(read('README.md').includes('(docs/code-quality.md)'))
+    for (const word of ['Added code lines', 'Erosion', 'Cloned added lines', 'Cyclomatic complexity', 'Cognitive complexity']) assert.ok(page.includes(`**${word}`) || page.includes(`| ${word} |`), word)
+  })
+
+  test('every source carries a mark', () => {
+    const rows = page.split('\n').filter(line => /^\| .*(?:arXiv|ICSME|Softw\.|METR|SlopCodeBench)/.test(line))
+    assert.ok(rows.length >= 15, `${rows.length} source rows`)
+    for (const line of rows) assert.match(line, /\| (?:fetched again|read once|unconfirmed) \|$/, line)
   })
 })
 

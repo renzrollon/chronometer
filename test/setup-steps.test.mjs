@@ -210,6 +210,15 @@ describe('the npm tools', () => {
     assert.equal(existsSync(join(home, '.npmrc')), false)
   })
 
+  test('the lint packages go in the one install, under the prefix of the other tools, each at the pin it was given', () => {
+    const home = newHome()
+    const { spawn, calls } = recordingSpawn(() => ({ status: 0, stdout: '', stderr: '' }))
+    const lint = ['eslint-plugin-sonarjs@4.2.3', '@typescript-eslint/parser@8.76.0', 'typescript@6.0.3']
+    installNpmTools({ packages: [...packages, ...lint], home, spawn, env: commandEnv(home) })
+    assert.equal(calls.length, 1, 'one command')
+    assert.deepEqual(calls[0].args, ['install', '--global', '--prefix', join(home, '.npm-global'), ...packages, ...lint])
+  })
+
   test('npm gets no checkout variable, no harness root and no token', () => {
     const home = newHome()
     const { spawn, calls } = recordingSpawn(() => ({ status: 0, stdout: '', stderr: '' }))

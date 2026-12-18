@@ -131,7 +131,7 @@ describe('bin/summary.mjs', () => {
   })
 
   test('a scored run prints its outcome, process and judge lines', () => {
-    const [head, outcome, processLine, judge, ...friction] = block('T1-plan-mode-1')
+    const [head, outcome, processLine, , judge, ...friction] = block('T1-plan-mode-1')
     assert.match(head, /^T1-plan-mode-1: ok$/)
     assert.match(outcome, /hidden tests 9\/9/)
     assert.match(outcome, /hidden-fail-to-pass=pass/)
@@ -151,7 +151,8 @@ describe('bin/summary.mjs', () => {
   })
 
   test('an absent value reads unobserved with the row reason, never null or undefined', () => {
-    const [head, outcome, processLine, judge] = block('T2-vibe-1')
+    const [head, outcome, processLine, quality, judge] = block('T2-vibe-1')
+    assert.match(quality, /^ {2}quality: not measured \(the row was graded before the measures existed/)
     assert.match(head, /^T2-vibe-1: ok$/)
     assert.match(outcome, /hidden tests unobserved \(the hidden tests did not run\)/)
     assert.match(processLine, /cost unobserved \(no usage was recorded\)/)
@@ -164,13 +165,13 @@ describe('bin/summary.mjs', () => {
   })
 
   test('a capped run with no judge file reads not judged (capped), and keeps its reason', () => {
-    const [head, , , judge] = block('T3-plan-mode-1')
+    const [head, , , , judge] = block('T3-plan-mode-1')
     assert.match(head, /^T3-plan-mode-1: capped \(cap: step budget\)$/)
     assert.match(judge, /not judged \(capped\)/)
   })
 
   test('a judge-overlap exclusion reads score unobserved and names it', () => {
-    const judge = block('T4-vibe-1')[3]
+    const judge = block('T4-vibe-1')[4]
     assert.match(judge, /score unobserved/)
     assert.match(judge, /judge-overlap/)
   })
@@ -198,10 +199,202 @@ describe('bin/summary.mjs', () => {
       return lines.slice(start + 1).find(line => line.startsWith('  judge:'))
     }
     assert.match(judgeOf('T3-plan-mode-1'), /^ {2}judge: score unobserved \(judge\.json unreadable: not JSON, .+\)$/)
-    assert.match(judgeOf('T2-vibe-1'), /^ {2}judge: score unobserved \(judge\.json unreadable: schema chronometer\.judge\/0, expected chronometer\.judge\/1\)$/)
+    assert.match(judgeOf('T2-vibe-1'), /^ {2}judge: score unobserved \(judge\.json unreadable: schema chronometer\.judge\/0, expected chronometer\.judge\/1 or chronometer\.judge\/2\)$/)
     assert.ok(!run.stdout.includes('not judged (capped)'), 'a corrupt judge.json read as not judged')
     assert.ok(!run.stdout.includes('correctness 5'), 'an old-schema judge.json was read')
     assert.match(judgeOf('T1-plan-mode-1'), /verdict merge/)
+  })
+
+  // --- measure-code-quality, task 4.4 ------------------------------------------------------------
+
+  const PHASE = 'sum-phase'
+  const summaryOf = (local, id) => {
+    const run = runSummary(local, [PHASE])
+    assert.equal(run.status, 0, run.stderr)
+    assert.ok(!/\bnull\b|\bundefined\b/.test(run.stdout), `null or undefined in:\n${run.stdout}`)
+    const all = run.stdout.split('\n')
+    const start = all.findIndex(line => line.startsWith(`${id}:`))
+    assert.notEqual(start, -1, run.stdout)
+    const end = all.findIndex((line, index) => index > start && !line.startsWith(' '))
+    return all.slice(start, end === -1 ? undefined : end)
+  }
+  const J2 = 'chronometer.judge/2'
+  const writeJudge2 = (local, dir, body) => put(join(local.root, dir, 'judge.json'), JSON.stringify({ schema: J2, ...body }, null, 2))
+  const reasonOk = (text, file, line, mark = 'anchored', side = 'head') => ({
+    order: 'forward',
+    status: 'ok',
+    text,
+    file,
+    line,
+    cut: false,
+    mark,
+    ...(mark === 'anchored' ? { place: { path: file, line, side } } : {})
+  })
+
+  test('a measurement in a stored row reads measured on the outcome line', () => {
+    const local = summaryFixture()
+    writeLedger(local.root, [row('T1', 'plan-mode', { criteria: { complexity: 'pass', artifacts: 'pass', scope: 'pass', duplication: 'unobserved' } })])
+    const lines = summaryOf(local, 'T1-plan-mode-1')
+    assert.match(lines[1], /complexity=measured/)
+    assert.match(lines[1], /artifacts=measured/)
+    assert.match(lines[1], /scope=pass/)
+    assert.match(lines[1], /duplication=unobserved/)
+  })
+
+  test('a measured run prints its quality line', () => {
+    const local = summaryFixture()
+    const quality = {
+      'change-complexity': { status: 'pass', addedCodeLines: 84, touchedFunctions: 6, cyclomatic: { largest: 7 }, cognitive: { largest: 9 }, erosion: 0, absent: {} },
+      'change-duplication': { status: 'pass', addedLines: 100, clonedAddedLines: 12, share: 0.12, absent: {} }
+    }
+    writeLedger(local.root, [row('T1', 'plan-mode', { quality })])
+    const line = summaryOf(local, 'T1-plan-mode-1').find(l => l.startsWith('  quality:'))
+    assert.equal(line, '  quality: added code lines 84, touched functions 6, largest cyclomatic 7, largest cognitive 9, erosion 0, cloned share 0.12')
+  })
+
+  test('a run that touched no function shows erosion as absent with its reason', () => {
+    const local = summaryFixture()
+    const quality = {
+      'change-complexity': {
+        status: 'pass',
+        addedCodeLines: 3,
+        touchedFunctions: 0,
+        cyclomatic: { largest: null },
+        cognitive: { largest: null },
+        erosion: null,
+        absent: { erosion: 'no touched function', 'cyclomatic.largest': 'no touched function', 'cognitive.largest': 'no touched function' }
+      },
+      'change-duplication': { status: 'pass', addedLines: 3, clonedAddedLines: 0, share: 0, absent: {} }
+    }
+    writeLedger(local.root, [row('T1', 'plan-mode', { quality })])
+    const line = summaryOf(local, 'T1-plan-mode-1').find(l => l.startsWith('  quality:'))
+    assert.match(line, /touched functions 0/)
+    assert.match(line, /erosion unobserved \(no touched function\)/)
+    assert.doesNotMatch(line, /erosion (0|null)/)
+  })
+
+  test('a stored run without measures reads not measured and says it was graded before', () => {
+    const local = summaryFixture()
+    const line = summaryOf(local, 'T1-plan-mode-1').find(l => l.startsWith('  quality:'))
+    assert.match(line, /^ {2}quality: not measured \(.*graded before the measures existed/)
+  })
+
+  test('a stored run with a regrade beside it reads the regrade', () => {
+    const local = summaryFixture()
+    put(
+      join(local.root, 'runs/s1/T1/plan-mode/1', 'grades.json'),
+      JSON.stringify({ criteria: [{ id: 'change-complexity', status: 'pass', addedCodeLines: 5, touchedFunctions: 1, cyclomatic: { largest: 2 }, cognitive: { largest: 1 }, erosion: 0, absent: {} }] })
+    )
+    const line = summaryOf(local, 'T1-plan-mode-1').find(l => l.startsWith('  quality:'))
+    assert.match(line, /added code lines 5/)
+    assert.match(line, /cloned share unobserved/)
+  })
+
+  test('a run that was not graded reads not measured with the row reason', () => {
+    const local = summaryFixture()
+    const reason = 'not graded: the harness failed before capture'
+    writeLedger(local.root, [
+      row('T1', 'plan-mode', { status: 'harness_failure', quality: { 'change-complexity': { status: 'unobserved', reason }, 'change-duplication': { status: 'unobserved', reason } } })
+    ])
+    const line = summaryOf(local, 'T1-plan-mode-1').find(l => l.startsWith('  quality:'))
+    assert.equal(line, `  quality: not measured (${reason})`)
+  })
+
+  test('a schema 2 file prints reasons after the scores, with the place of each', () => {
+    const local = summaryFixture()
+    writeJudge2(local, 'runs/s1/T1/plan-mode/1', {
+      runId: 'T1-plan-mode-1',
+      absolute: { status: 'ok', scores: { correctness: 4, design: 3 }, verdict: 'merge' },
+      groups: [
+        {
+          order: 'forward',
+          runs: ['T2-vibe-1', 'T1-plan-mode-1'],
+          labels: ['A', 'B'],
+          status: 'ok',
+          scores: {},
+          reasons: { design: { A: reasonOk('other run reason', 'src/other.mjs', 1), B: reasonOk('restock validates, logs and formats in one function', 'src/inventory.mjs', 88) } },
+          unmet: { A: [{ quote: 'other claim', why: 'x', mark: 'quoted' }], B: [] }
+        }
+      ]
+    })
+    const lines = summaryOf(local, 'T1-plan-mode-1')
+    const at = lines.findIndex(l => l.startsWith('  judge:'))
+    assert.match(lines[at], /design 3/)
+    assert.match(lines[at], /verdict merge/)
+    assert.match(lines[at + 1], /^ {2}reason design forward: restock validates, logs and formats in one function \(src\/inventory\.mjs:88\)$/)
+  })
+
+  test('a reason on a removed line shows removed', () => {
+    const local = summaryFixture()
+    writeJudge2(local, 'runs/s1/T1/plan-mode/1', {
+      absolute: { status: 'ok', scores: { design: 2 }, verdict: 'merge' },
+      groups: [{ order: 'reverse', runs: ['T1-plan-mode-1', 'T2-vibe-1'], labels: ['A', 'B'], status: 'ok', reasons: { design: { A: { ...reasonOk('dropped the guard', 'src/inventory.mjs', 40, 'anchored', 'base'), order: 'reverse' } } }, unmet: {} }]
+    })
+    assert.ok(summaryOf(local, 'T1-plan-mode-1').some(l => l.includes('src/inventory.mjs:40 (removed)')))
+  })
+
+  test('another run of the group has its reasons and claims left out', () => {
+    const local = summaryFixture()
+    const entry = {
+      order: 'forward',
+      runs: ['T1-plan-mode-1', 'T2-vibe-1'],
+      labels: ['A', 'B'],
+      status: 'ok',
+      reasons: { design: { A: reasonOk('mine', 'a.mjs', 1), B: reasonOk('theirs', 'b.mjs', 2) } },
+      unmet: { A: [{ quote: 'my claim', why: 'missing', mark: 'quoted' }], B: [{ quote: 'their claim', why: 'missing', mark: 'quoted' }] }
+    }
+    writeJudge2(local, 'runs/s1/T1/plan-mode/1', { absolute: { status: 'ok', scores: { design: 3 }, verdict: 'merge' }, groups: [entry] })
+    writeJudge2(local, 'runs/s1/T2/vibe/1', { absolute: { status: 'ok', scores: { design: 3 }, verdict: 'merge' }, groups: [entry] })
+    const mine = summaryOf(local, 'T1-plan-mode-1').join('\n')
+    assert.match(mine, /mine/)
+    assert.match(mine, /my claim/)
+    assert.doesNotMatch(mine, /theirs|their claim/)
+    const theirs = summaryOf(local, 'T2-vibe-1').join('\n')
+    assert.match(theirs, /theirs/)
+    assert.doesNotMatch(theirs, /\bmine\b|my claim/)
+  })
+
+  test('an unmet claim is labelled information only and carries unquoted', () => {
+    const local = summaryFixture()
+    writeJudge2(local, 'runs/s1/T1/plan-mode/1', {
+      absolute: { status: 'ok', scores: { design: 3 }, verdict: 'merge', reasons: {}, unmet: [{ quote: 'must log every restock', why: 'no log call', mark: 'unquoted' }] }
+    })
+    const claim = summaryOf(local, 'T1-plan-mode-1').find(l => l.includes('unmet requirement'))
+    assert.match(claim, /information only/)
+    assert.match(claim, /"must log every restock"/)
+    assert.match(claim, /no log call/)
+    assert.match(claim, /\[unquoted\]/)
+  })
+
+  test('unanchored and no-line reasons say so', () => {
+    const local = summaryFixture()
+    writeJudge2(local, 'runs/s1/T1/plan-mode/1', {
+      absolute: {
+        status: 'ok',
+        scores: { design: 3 },
+        verdict: 'merge',
+        reasons: { design: { ...reasonOk('floats', 'x.mjs', 9, 'unanchored'), order: 'absolute' }, readability: { ...reasonOk('missing test', null, null, 'no line'), order: 'absolute' }, tests: { order: 'absolute', status: 'absent', reason: 'the block held none' } }
+      }
+    })
+    const text = summaryOf(local, 'T1-plan-mode-1').join('\n')
+    assert.match(text, /reason design absolute: floats \(unanchored\)/)
+    assert.match(text, /reason readability absolute: missing test \(no line given\)/)
+    assert.match(text, /reason tests absolute: none given \(the block held none\)/)
+  })
+
+  test('a file of schema 1 shows its scores and no reason line', () => {
+    const local = summaryFixture()
+    const lines = summaryOf(local, 'T1-plan-mode-1')
+    assert.ok(lines.some(l => /judge: correctness 4, readability 3; verdict merge/.test(l)))
+    assert.ok(!lines.some(l => l.includes('reason ') || l.includes('unmet requirement')))
+  })
+
+  test('a file of an unknown schema is unreadable and prints no reasons', () => {
+    const local = summaryFixture()
+    put(join(local.root, 'runs/s1/T1/plan-mode/1', 'judge.json'), JSON.stringify({ schema: 'chronometer.judge/3', absolute: { status: 'ok', scores: { design: 5 } } }))
+    const lines = summaryOf(local, 'T1-plan-mode-1')
+    assert.ok(lines.some(l => /judge: score unobserved \(judge\.json unreadable: schema chronometer\.judge\/3/.test(l)))
+    assert.ok(!lines.join('\n').includes('design 5'))
   })
 
   test('prints the same lines from another working directory', () => {

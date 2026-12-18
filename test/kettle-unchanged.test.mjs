@@ -14,7 +14,9 @@
 //
 // The JSON file is never edited after it was recorded. A red value means the code changed what
 // kettle does. This file may change only in how it calls the harness, in the task that changes
-// that call.
+// that call. Task 4.1 of measure-code-quality (outcome-grading: Change complexity; Change
+// duplication): a graded run now has two more criteria, so the criteria comparison is limited to
+// the criterion ids the recorded file holds.
 
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
@@ -235,6 +237,11 @@ before(async () => {
 
   mkdirSync(BIN, { recursive: true })
   for (const [name, body] of Object.entries(STUBS)) executable(BIN, name, body)
+  // the stub eslint is no node program, so the lint packages it would load stand beside it, each with
+  // only a package.json at its pin (measure-code-quality task 2.2: `complexity` is unobserved without them)
+  for (const name of ['eslint-plugin-sonarjs', '@typescript-eslint/parser', 'typescript']) {
+    writeTree(join(BIN, 'node_modules', name), { 'package.json': JSON.stringify({ name, version: STATIC_TOOLS[name] }) + '\n' })
+  }
   mkdirSync(NODE_BIN, { recursive: true })
   symlinkSync(process.execPath, join(NODE_BIN, 'node'))
 
@@ -326,6 +333,12 @@ describe('kettle is unchanged', () => {
   })
 
   it('grades two stored runs to the recorded criteria', () => {
-    assert.deepEqual(observed.runs, pinned().runs)
+    const recorded = pinned().runs
+    for (const name of Object.keys(recorded)) {
+      const ids = new Set(recorded[name].map(c => c.id))
+      assert.deepEqual(observed.runs[name].filter(c => ids.has(c.id)), recorded[name], name)
+      // the two per-change criteria stand beside them and are not part of the recorded file
+      assert.deepEqual(observed.runs[name].filter(c => !ids.has(c.id)).map(c => c.id), ['change-complexity', 'change-duplication'], name)
+    }
   })
 })

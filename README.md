@@ -202,6 +202,9 @@ This repository ships no runner image and creates no account. Once the account e
 | jscpd | 5.4.0 | the duplication delta |
 | knip | 6.40.0 | the unused-exports delta |
 | eslint | 10.12.0 | the complexity delta, with `graders/eslint.config.mjs` |
+| eslint-plugin-sonarjs | 4.2.3 | the cognitive complexity of the per-change measures, loaded by `graders/eslint.config.mjs` from the eslint above |
+| @typescript-eslint/parser | 8.76.0 | the parser of the TypeScript files, loaded the same way |
+| typescript | 6.0.3 | the one copy that both of those load, beside eslint |
 
 How to install them is in [section 2 of the operator guide](docs/operator-guide.md#2-install-the-tools). `node bin/doctor.mjs` checks every pin in the environments the runs use.
 
@@ -379,17 +382,22 @@ The ceiling only decides how many runs start, so you may raise it to finish a pa
 - **Regrade**: `node bin/grade.mjs phase <phase id>`. Every stored run is rebuilt from its snapshot and `run.bundle`, and every grader reruns. No `claude` process is spawned. A rebuilt `baseline` whose SHA differs from `meta.json` is refused, never graded against the wrong base. Off the runner, the graders that execute run code record `unobserved` with reason `executes run code: not a disposable runner`, and the diff-only graders still grade.
 - **Judge**: `node bin/judge.mjs <phase id>`.
   - For each task it takes each arm's latest scored run and scores them together, blind, in two presentation orders (one call each, every dimension and a merge verdict at once, the diffs as files the judge reads). The scores become pairwise wins and each run's 0–10 scores; earlier repetitions are set aside as `superseded`.
-  - The diffs are stripped and scrubbed first.
+  - The diffs are stripped and scrubbed first, and so are the task's brief and contract and the original source files, which the judge reads as context.
   - The default judge model is `claude-fable-5-1`. A run whose `modelUsage` includes the judge model is left out as `judge-overlap`.
   - Judge cost comes from the judge's own result envelope and is kept apart from arm cost.
   - Pass `--friction` to send transcripts to the judge too. That is off by default.
-- **Calibration labels**: add human labels to `judge/calibration/labels.jsonl`, in the format in `judge/calibration/README.md`. A judged column without labels, or below 0.8 agreement, is `uncalibrated` and stays out of the headline table.
+- **Calibration labels**: add human labels to `judge/calibration/labels.jsonl`, in the format in `judge/calibration/README.md`. A judged column without labels, below 0.8 agreement, or with a lower bound of that agreement under 0.6 (it takes 8 agreeing labelled runs or pairs) is `uncalibrated` and stays out of the headline table.
 - **Report**: `node bin/report.mjs <phase id>` writes `results/<phase id>/report.md` and one SVG per task. It includes:
   - per-task and per-arm tables, with N and every exclusion count;
   - static deltas keyed by tool version;
-  - task-level sign-flip tests against `vibe`, with Holm-adjusted p-values and the seed printed.
+  - task-level sign-flip tests against `vibe`, with Holm-adjusted p-values and the seed printed;
+  - the quality of the code each run added, and how far the judge can be trusted.
 
   The same ledger and seed always give a byte-identical report. A partial phase is labelled `partial`, `phase-0` and a phase file that sets `"smoke": true` are labelled `smoke`, and all of them are kept out of trends.
+
+### Code quality
+
+Each run's added code is measured on its own: added code lines, the complexity of the functions it touched, erosion (how much of the added complexity went into functions that are already complex) and copied lines. These are measurements, so they read `measured` and never `pass`. A model judge scores design and five other dimensions from the diffs, the task and the original files. [`docs/code-quality.md`](docs/code-quality.md) says what each measure means, how to check one by hand, the research behind the choice and the limits.
 
 ## Pre-registration and the recipe freeze
 

@@ -20,6 +20,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { listTaskIds } from '../lib/catalog.mjs'
+import { statusWord } from '../lib/change-quality.mjs'
 import { gradeOracle, gradeStoredRun, harnessRoot, loadTask, runDirOfRow, taskOfRunDir } from '../lib/grade-run.mjs'
 import { readRows } from '../lib/ledger.mjs'
 
@@ -50,7 +51,7 @@ function parseArgs(argv) {
 const defaultWorkRoot = () => join(tmpdir(), 'chronometer-grade')
 
 function summarize(criteria) {
-  return criteria.map((c) => `${c.id}=${c.status}`).join(' ')
+  return criteria.map((c) => `${c.id}=${statusWord(c.id, c.status)}`).join(' ')
 }
 
 /** The behaviours line of a graded task that declares them: met out of declared, and the unmet ids; null otherwise. */

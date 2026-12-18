@@ -57,6 +57,7 @@ const {
   highestFloor,
   gitRow,
   isForbiddenLoginName,
+  lintPackagesRow,
   lookLogin,
   lookParent,
   loginCleanRow,
@@ -102,6 +103,7 @@ const KETTLE = TARGETS.kettle
 const GRIDDLE = TARGETS.griddle
 const CHECKOUT_VARS = checkoutVarsOf(TARGETS)
 const STATIC_PINS = readJson('graders', 'static-tools.json')
+const LINT_NAMES = ['eslint-plugin-sonarjs', '@typescript-eslint/parser', 'typescript']
 const HAS_LOGIN_SHELL = existsSync('/bin/zsh') || existsSync('/bin/bash')
 
 /** `exists` for a machine with neither /bin/zsh nor /bin/bash. */
@@ -134,7 +136,8 @@ describe('row shape and exit code', () => {
     for (const id of ['account.not-root', 'account.other-homes', 'account.forge-credentials', 'env.disposable-marker', 'env.auth', 'env.updates-off', 'env.login-clean', 'target.kettle', 'work-root', 'phase.config', 'phase.probes', 'phase.builtin-skills', 'net.api', 'net.github', 'net.pypi']) {
       assert.ok(ROW_IDS.includes(id), `${id} is a row`)
     }
-    for (const tool of ['node', 'git', 'claude', 'uv', 'openspec', 'jscpd', 'knip', 'eslint']) assert.ok(ROW_IDS.includes(`tool.${tool}`))
+    for (const tool of ['node', 'git', 'claude', 'uv', 'openspec', 'jscpd', 'knip', 'eslint', 'eslint-packages']) assert.ok(ROW_IDS.includes(`tool.${tool}`))
+    assert.equal(ROW_IDS.indexOf('tool.eslint-packages'), ROW_IDS.indexOf('tool.eslint') + 1, 'the lint packages follow eslint')
   })
 
   test('exit 0 with no fail row, whatever else the rows hold', () => {
@@ -893,6 +896,123 @@ describe('egress rows', () => {
     const entry = netRow({ id: 'net.pypi', network: true, needing: ['spec-kit'], wouldNeed: ['spec-kit'], urls: [...PYPI_URLS], results: [{ url: PYPI_URLS[0], ok: true, status: 200 }] })
     assert.equal(entry.status, 'unobserved')
     assert.ok(entry.detail.includes(PYPI_URLS[1]))
+  })
+})
+
+describe('tool.eslint-packages', () => {
+  const PINS = Object.fromEntries(LINT_NAMES.map(name => [name, STATIC_PINS[name]]))
+  const FIX = `npm install -g ${LINT_NAMES.map(name => `${name}@${STATIC_PINS[name]}`).join(' ')}`
+  const at = (parser = STATIC_PINS.typescript, plugin = STATIC_PINS.typescript) => ({
+    'eslint-plugin-sonarjs': STATIC_PINS['eslint-plugin-sonarjs'],
+    '@typescript-eslint/parser': STATIC_PINS['@typescript-eslint/parser'],
+    typescript: { parser, plugin }
+  })
+  const eslint = { path: '/p/bin/eslint', version: STATIC_PINS.eslint, printed: `v${STATIC_PINS.eslint}` }
+
+  test('the pins come from the grader pin file: the three names are keys of it, each a version', () => {
+    for (const name of LINT_NAMES) assert.match(STATIC_PINS[name], /^\d+\.\d+\.\d+$/, name)
+    assert.ok(REQUIREMENTS['tool.eslint-packages'])
+  })
+
+  test('every package at its pin: the row passes and names each package with its version', () => {
+    const entry = lintPackagesRow({ eslint, pins: STATIC_PINS, find: () => at() })
+    assert.equal(entry.status, 'pass')
+    for (const name of LINT_NAMES) assert.ok(entry.detail.includes(`${name} ${STATIC_PINS[name]}`), `${name}: ${entry.detail}`)
+    assert.equal(entry.fix, null)
+  })
+
+  test('the typescript that the parser loads is at another version: the row fails, names it with both versions, and one npm command names all three', () => {
+    const entry = lintPackagesRow({ eslint, pins: STATIC_PINS, find: () => at('5.9.3') })
+    assert.equal(entry.status, 'fail')
+    assert.match(entry.detail, new RegExp(`typescript as @typescript-eslint/parser loads it 5\\.9\\.3 is not its pin ${STATIC_PINS.typescript.replaceAll('.', '\\.')}`))
+    assert.ok(!/as eslint-plugin-sonarjs loads it/.test(entry.detail), 'the copy the plugin loads is at its pin')
+    assert.equal(entry.fix, FIX)
+  })
+
+  test('the typescript that the plugin loads is at another version: the row fails on that copy', () => {
+    const entry = lintPackagesRow({ eslint, pins: STATIC_PINS, find: () => at(undefined, '5.9.3') })
+    assert.equal(entry.status, 'fail')
+    assert.match(entry.detail, /typescript as eslint-plugin-sonarjs loads it 5\.9\.3 is not its pin/)
+    assert.equal(entry.fix, FIX)
+  })
+
+  test('a package that eslint cannot resolve is named as not found, and the fix still names all three', () => {
+    const missing = { ...at(), '@typescript-eslint/parser': null, typescript: { parser: null, plugin: STATIC_PINS.typescript } }
+    const entry = lintPackagesRow({ eslint, pins: STATIC_PINS, find: () => missing })
+    assert.equal(entry.status, 'fail')
+    assert.match(entry.detail, /@typescript-eslint\/parser not found beside eslint/)
+    assert.equal(entry.fix, FIX)
+  })
+
+  test('no eslint to look from: the row is unobserved with that reason, and the eslint row still fails', () => {
+    const entry = lintPackagesRow({ eslint: { missing: true }, pins: STATIC_PINS, find: () => assert.fail('nothing is looked up') })
+    assert.equal(entry.status, 'unobserved')
+    assert.match(entry.detail, /eslint is not on the doctor PATH/)
+    assert.equal(entry.fix, null)
+    assert.equal(staticToolRow({ tool: 'eslint', pin: STATIC_PINS.eslint, parent: { missing: true }, login: { missing: true } }).status, 'fail')
+    assert.equal(lintPackagesRow({ eslint: { unobserved: 'spawn failed' }, pins: STATIC_PINS }).status, 'unobserved')
+  })
+
+  test('a pin the file does not give: the row is unobserved and names the package', () => {
+    const entry = lintPackagesRow({ eslint, pins: { ...PINS, typescript: undefined }, find: () => at() })
+    assert.equal(entry.status, 'unobserved')
+    assert.match(entry.detail, /pins no version for typescript/)
+  })
+
+  describe('with packages on disk, found from the eslint on the doctor PATH', () => {
+    /** A bin folder whose `eslint` answers --version as the stub does, and the three packages beside it as an install leaves them. */
+    function lintBin(name, { omit = [], versions = {}, privateTypescript = null } = {}) {
+      const dir = join(world.base, name)
+      const put = (folder, version) => {
+        mkdirSync(folder, { recursive: true })
+        writeFileSync(join(folder, 'package.json'), `${JSON.stringify({ version })}\n`)
+      }
+      for (const lint of LINT_NAMES) if (!omit.includes(lint)) put(join(dir, 'node_modules', lint), versions[lint] ?? STATIC_PINS[lint])
+      if (privateTypescript) put(join(dir, 'node_modules', '@typescript-eslint', 'parser', 'node_modules', 'typescript'), privateTypescript)
+      mkdirSync(join(dir, 'bin'), { recursive: true })
+      writeFileSync(join(dir, 'bin', 'eslint'), `#!/bin/sh\nexec '${process.execPath}' '${join(STUB_BIN, 'eslint')}' "$@"\n`)
+      chmodSync(join(dir, 'bin', 'eslint'), 0o755)
+      return join(dir, 'bin')
+    }
+    const run = bin => runMain(['e2e-pv'], { env: doctorEnv({ stubDirs: [bin, STUB_BIN] }), exists: noLoginShell })
+
+    test('every package at its pin: the row passes and the row follows tool.eslint', async () => {
+      const result = await run(lintBin('lint-ok'))
+      assert.equal(result.byId['tool.eslint'].status, 'pass')
+      assert.equal(result.byId['tool.eslint-packages'].status, 'pass', result.byId['tool.eslint-packages'].detail)
+      assert.ok(result.byId['tool.eslint-packages'].detail.includes(`typescript ${STATIC_PINS.typescript}`))
+      const ids = result.rows.map(entry => entry.id)
+      assert.equal(ids.indexOf('tool.eslint-packages'), ids.indexOf('tool.eslint') + 1)
+    })
+
+    test('a private typescript beside the parser at another version fails the row with the one fix command', async () => {
+      const result = await run(lintBin('lint-private', { privateTypescript: '5.9.3' }))
+      const entry = result.byId['tool.eslint-packages']
+      assert.equal(entry.status, 'fail')
+      assert.match(entry.detail, /typescript as @typescript-eslint\/parser loads it 5\.9\.3 is not its pin/)
+      assert.equal(entry.fix, FIX)
+    })
+
+    test('a parser that is missing fails the row and names it', async () => {
+      const result = await run(lintBin('lint-missing', { omit: ['@typescript-eslint/parser'] }))
+      assert.equal(result.byId['tool.eslint-packages'].status, 'fail')
+      assert.match(result.byId['tool.eslint-packages'].detail, /@typescript-eslint\/parser not found beside eslint/)
+    })
+
+    test('no eslint on PATH: the row is unobserved and the eslint row fails', async () => {
+      const bare = join(world.base, 'bare-bin')
+      mkdirSync(bare, { recursive: true })
+      for (const tool of ['claude', 'jscpd', 'knip', 'uv', 'openspec']) cpSync(join(STUB_BIN, tool), join(bare, tool))
+      const result = await runMain(['e2e-pv'], { env: doctorEnv({ stubDirs: [bare], extra: { PATH: [bare, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) } }), exists: noLoginShell })
+      assert.equal(result.byId['tool.eslint'].status, 'fail')
+      assert.equal(result.byId['tool.eslint-packages'].status, 'unobserved')
+      assert.match(result.byId['tool.eslint-packages'].detail, /eslint is not on the doctor PATH/)
+    })
+
+    test('needs carries the three pins from the pin file, for the setup to read', async () => {
+      const { needs } = await collect({ phaseArg: 'e2e-pv', env: doctorEnv(), exists: noLoginShell })
+      assert.deepEqual(needs.tools['eslint-packages'], { needed: true, pins: PINS })
+    })
   })
 })
 

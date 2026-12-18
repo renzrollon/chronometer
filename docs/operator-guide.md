@@ -74,6 +74,9 @@ If you used the GitHub CLI, log out with `gh auth logout`. An arm could use a st
 | jscpd | 5.4.0 |
 | knip | 6.40.0 |
 | eslint | 10.12.0 |
+| eslint-plugin-sonarjs | 4.2.3 |
+| @typescript-eslint/parser | 8.76.0 |
+| typescript | 6.0.3 |
 
 ### Create the account
 
@@ -197,7 +200,7 @@ runner$ node bin/report.mjs open-tasks
 | `results/open-tasks/report.md` | the comparison |
 | `node bin/summary.mjs open-tasks` | a few lines per run: outcome, process, judge |
 | `results/runs.jsonl` | one row per finished run |
-| `runs/<stamp>/<task>/<arm>/<rep>/` | one run's files: `diff.patch`, `grades.json` (the reason for every value), `audit.json`, `judge.json`, `transcripts/`, `steps/` |
+| `runs/<stamp>/<task>/<arm>/<rep>/` | one run's files: `diff.patch`, `grades.json` (the reason for every value), `audit.json`, `judge.json`, `judge.1.json` (an earlier judgment, kept when the run is judged again with the newer judge), `transcripts/`, `steps/` |
 
 ### The report
 
@@ -205,12 +208,15 @@ runner$ node bin/report.mjs open-tasks
 - **Every pair of arms**: *Mean diff* is *Arm* minus *Against*, so a positive cost means *Arm* cost more.
 - **Behaviours**: for the open tasks, `<met>/<total>` behaviours by kind, in place of a test count. T11 has 11, T12 has 12, T13 has 10 and `griddle-7` has 11. `griddle-5` still counts its 485 tests.
 - **Per-task**, **Per-arm** and **Per-stage**: every criterion, and the cost, time and turns of each step as median / maximum.
-- **Judged**: code quality from 0 to 10 and a merge verdict. The judge does not see the brief, so it does not check correctness.
+- **Quality of the added code**: the size, complexity and duplication of what each run added, with size first. Three measures are compared with `vibe`: added code lines, erosion and the cloned share. They are no verdict: a run that did less adds fewer lines, so read them beside the hidden result. [`docs/code-quality.md`](code-quality.md) explains each one and how to check it by hand.
+- **Judged**: scores from 0 to 10 on six dimensions and a merge verdict. The judge reads the brief, the contract, the diffs and the original files, without knowing the arm. It scores the quality of the code. It also lists requirements it thinks a run missed. That list is information only: hidden tests stay the measure of correctness.
+- **How far the judge can be trusted**: four counts about the judge, such as how often it claims a missed requirement on a run that passed every hidden test. None is a result about an arm.
 
 Labels:
 
 - **`underpowered`**: too few tasks for a significant result. Five tasks cannot go below p = 0.0625, so `open-tasks` will carry this label. Read the differences as sizes, not proof.
-- **`uncalibrated`**: judge scores with no human labels to check them. They stay out of the headline.
+- **`uncalibrated`**: judge scores that too few human labels back up. They stay out of the headline. A column needs at least 8 labelled runs, or 8 labelled pairs for a winner column, that all agree with the judge; with one miss it needs 12.
+- **`chosen afterwards`**: the quality measures were picked after the phase had rows, as for `three-way`. A low p-value there is weaker evidence.
 - **`partial`**: the ceiling stopped the phase.
 - **`smoke`**: one run per cell, with no headline and no significance test. The pilot is one.
 
@@ -228,7 +234,7 @@ Only `ok` is scored.
 
 ### The criteria
 
-Each is `pass`, `fail`, `unobserved` (the harness could not tell, and says why) or `n/a` (it does not apply to this run).
+Each is `pass`, `fail`, `unobserved` (the harness could not tell, and says why) or `n/a` (it does not apply to this run). The last row holds measurements: they record a value and judge nothing, so one that was taken reads `measured` where a pass would, and is never counted in a pass rate. One that could not be taken stays `unobserved`, with its reason.
 
 | Criterion | Passes when |
 |---|---|
@@ -242,7 +248,7 @@ Each is `pass`, `fail`, `unobserved` (the harness could not tell, and says why) 
 | `arm-committed` | the arm committed; `n/a` for an arm that is not asked to |
 | `commit-subjects` | commit messages follow the convention |
 | `readme-route`, `changelog` | the README route row and the changelog entry were added; `n/a` when the task needs none |
-| `artifacts`, `duplication`, `unused-exports`, `complexity` | measured, not judged |
+| `artifacts`, `duplication`, `unused-exports`, `complexity`, `change-complexity`, `change-duplication` | `measured`, not judged. The first four are whole-tree numbers. `change-complexity` is the complexity of the functions the run touched, with erosion, and `change-duplication` is the share of the run's added lines that lie inside a clone. Both read only the production code the run added |
 
 ### Bring the results back to your account
 
@@ -293,7 +299,7 @@ operator$ sudo userdel -r chronorunner && sudo rm -rf /tmp/chronometer-work
 **A runner you keep.** Remove the tools:
 
 ```sh
-runner$ npm uninstall -g @anthropic-ai/claude-code @fission-ai/openspec jscpd knip eslint
+runner$ npm uninstall -g @anthropic-ai/claude-code @fission-ai/openspec jscpd knip eslint eslint-plugin-sonarjs @typescript-eslint/parser typescript
 runner$ rm -rf ~/opt/node ~/opt/node26 ~/.npm-global ~/.local/bin/uv ~/.local/bin/uvx ~/.claude
 ```
 
@@ -311,7 +317,7 @@ Most doctor rows print their own fix, and `sh setup.sh <phase>` repairs the tool
 | `env.disposable-marker`, `env.updates-off` | open a new login window; if it still fails, run the setup script |
 | `env.auth` | read the token into this window (section 2) |
 | `env.login-clean` | delete the variable it names from the login profile |
-| `tool.node`, `tool.claude`, `tool.uv`, `tool.openspec`, `tool.jscpd`, `tool.knip`, `tool.eslint` | run the setup script, then open a new login window |
+| `tool.node`, `tool.claude`, `tool.uv`, `tool.openspec`, `tool.jscpd`, `tool.knip`, `tool.eslint`, `tool.eslint-packages` | run the setup script, then open a new login window |
 | `tool.git` | install git |
 | `target.kettle`, `target.griddle` | fetch a new bundle (section 1) |
 | `deps.griddle` | run the command the row prints |
