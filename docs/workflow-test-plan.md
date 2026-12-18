@@ -1,6 +1,6 @@
 # Workflow test plan
 
-Setup, run order, reading the results and cleanup are in [`docs/operator-guide.md`](operator-guide.md). Follow it top to bottom to run the plan-mode arm and get a process score and an outcome score for it, compared against `vibe`. This file holds what is specific to plan-mode (§1) and the reference behind the guide.
+Setup, run order, reading the results and cleanup are in [`docs/operator-guide.md`](operator-guide.md). The guide is written around the open tasks; to run the plan-mode pair, use the same steps with `plan-mode-smoke` and `plan-mode-vs-vibe` as the phases. This file holds what is specific to plan-mode (§1) and the reference behind the guide.
 
 §2 to §6 are reference: what the runner must satisfy, what each other arm does, and what to check after a run. You don't need them to finish the guide.
 
@@ -17,8 +17,8 @@ Every shared step lives in the guide. This table maps the steps that other parts
 | 1 | Get a long-lived token | guide, "What you need" |
 | 2 to 4 | Create the runner account, install the tools, get the code, set the token | guide §1 and §2 |
 | 5 | Check the runner | guide §3: `node bin/doctor.mjs phases/plan-mode-smoke.json` |
-| 6 | Build and prove the tasks | guide §3 |
-| 7 | Probes | guide §4, plus the check below |
+| 6 | Build and prove the tasks | guide §2: the setup script does it |
+| 7 | Probes | `builtin-skills` as in guide §3, then `node bin/probe.mjs exit-plan-mode --max-budget-usd 2 --max-turns 10`, plus the check below |
 | 8 | Smoke run: one plan-mode run on T1 | guide §4, plus the gate below |
 | 9 | Comparison run: `plan-mode-vs-vibe`, 30 runs | guide §4 |
 | 10 | Judge and report | guide §4 |

@@ -1,6 +1,6 @@
 # Chronometer in plain language
 
-This page is for readers who are not engineers. It explains what chronometer does, how to set it up on a new machine, what to run and how to read the result. The exact, complete steps are in [`operator-guide.md`](operator-guide.md); this page tells you which part of the guide to use and why.
+This page is for readers who are not engineers. It explains what chronometer does, how to set it up on a new machine, what to run and how to read the result. The exact steps for setting up, reading results and cleaning up are in [`operator-guide.md`](operator-guide.md); this page tells you which part of the guide to use and why.
 
 ## What it is
 
@@ -25,19 +25,19 @@ Each arm gets the same job on the same practice app, and every result is graded 
   - Afterwards, a separate Claude "judge" scores code quality without knowing which arm wrote the code.
 - **The output** is one scoreboard that compares every arm with plain vibe.
 
-A group of runs is called a **phase**, and each phase is a file in `phases/`. One comparison is ready to run: **plan-mode against vibe**, 30 runs (`phases/plan-mode-vs-vibe.json`). The packs comparison (spec-kit, superpowers and mattpocock against vibe) is the next one in line, and its probes come first: test runs that show each of the three can finish a small job, which the operator guide's last section describes. Phases 0, 1 and 2 won't start until someone gives them budgets (their caps are empty on purpose); the other phases already have theirs.
+A group of runs is called a **phase**, and each phase is a file in `phases/`. This page walks through the simplest one, **plan-mode against vibe**, 30 runs (`phases/plan-mode-vs-vibe.json`), which has already been run once. The operator guide is written around the next one, the open tasks. The packs comparison (spec-kit, superpowers and mattpocock against vibe) comes after that, and its probes come first: test runs that show each of the three can finish a small job, which the operator guide's last section describes. Phases 0, 1 and 2 won't start until someone gives them budgets (their caps are empty on purpose); the other phases already have theirs.
 
 ## 1. Set up a new machine
 
-### Before anyone can set up: publish kettle (owner, once)
+### Before anyone can set up: pack kettle into a file (owner)
 
-A new machine downloads chronometer and kettle from GitHub. As of 2026-12-11, kettle has never been put on GitHub, so this has to happen first. The owner creates a GitHub repository for kettle (private is fine), adds it as the remote, and pushes every branch and tag:
+The new machine gets kettle as one file, a git "bundle", so it never needs a login for kettle's home on GitHub. The owner makes it and copies it to the throwaway account:
 
 ```sh
-git push --all && git push --tags
+git -C ~/IdeaProjects/kettle bundle create ~/kettle.bundle --all
 ```
 
-Pushing only `main` is not enough: the jobs are cut from the `demo-baseline` tag and the `demo-recording` branch. See [section 1 of the guide](operator-guide.md#1-get-the-code).
+`--all` matters: the jobs are cut from the `demo-baseline` tag and the `demo-recording` branch. See [section 1 of the guide](operator-guide.md#1-get-the-code).
 
 ### Why there is a separate account
 
@@ -51,8 +51,8 @@ When you copy a command from the guide, **leave out the `operator$` or `runner$`
 |---|---|---|---|
 | A | your own account | Run `claude setup-token`. It opens a browser and prints a key starting `sk-ant-oat01-`. Save it in your password manager; it lasts a year. Then run `chmod 700 ~` so your home folder is private. | [What you need](operator-guide.md#what-you-need) |
 | B | your own account | Create the throwaway account and switch into it. You need admin rights for this. | [Create the account](operator-guide.md#create-the-account) |
-| C | throwaway account | Download chronometer and kettle into `~/IdeaProjects/`, then sign out of GitHub with `gh auth logout`. Otherwise Claude could fetch the answer key from GitHub. If you were given kettle as a file (a "bundle") or a folder, skip its download: the setup script in step D takes it from there. | [1. Get the code](operator-guide.md#1-get-the-code) |
-| D | throwaway account | From the chronometer folder, run the setup script: `sh setup.sh`. It installs the tools at the exact versions the guide lists and builds the practice copies. It asks you to type `disposable`, asks where kettle is if it can't find it, and asks for a yes to its plan. Open a new window when it is done. The guide also has the same steps by hand. | [Run the setup script](operator-guide.md#run-the-setup-script) |
+| C | throwaway account | Download chronometer into `~/IdeaProjects/`. If you used the GitHub tool for that, sign out with `gh auth logout`. Otherwise Claude could fetch the answer key from GitHub. | [1. Get the code](operator-guide.md#1-get-the-code) |
+| D | throwaway account | From the chronometer folder, run the setup script: `sh setup.sh`. It installs the tools at the exact versions the guide lists and builds the practice copies. It asks you to type `disposable`, asks where kettle is (answer `~/kettle.bundle`), and asks for a yes to its plan. Open a new window when it is done. | [Run the setup script](operator-guide.md#run-the-setup-script) |
 | E | throwaway account, every new window | Paste the token. It is never saved to disk, so you do this again whenever you open a new window. | [The token, per session](operator-guide.md#the-token-per-session) |
 
 ## 2. What to run

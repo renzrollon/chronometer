@@ -11,8 +11,7 @@
 
 NODE_VERSION="22.20.0"
 
-# Copied from the guide's Node block (docs/operator-guide.md, "Install Node, the tools and the
-# profile"): the platform mapping and the SHA-256 comparison, here with a file for each download.
+# The platform mapping and the SHA-256 comparison below use a file for each download.
 
 usage() {
   cat <<USAGE

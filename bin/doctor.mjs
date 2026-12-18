@@ -398,7 +398,7 @@ export function nodeRow({ parent, login, floor, floorError = null, setBy = [], f
     parent,
     login,
     need: { kind: 'floor', floor },
-    fix: `install Node ${floor} or later (the operator guide installs 22.20.0)${needed} and put it first on PATH in the login profile`,
+    fix: `install Node ${floor} or later (setup.sh installs 22.20.0)${needed} and put it first on PATH in the login profile`,
     extraDetail
   })
 }
@@ -448,10 +448,10 @@ export function armToolRow({ tool, needing, wouldNeed, pins, unreadArms = [], pa
   const need = declared.length === 1 ? { kind: 'equal', pin: declared[0] } : { kind: 'present' }
   const pin = need.kind === 'equal' ? need.pin : null
   // uv: no inlined `curl | sh`. The installer script edits the login profile unless told not to, and a
-  // pipe skips the checksum: the guide unpacks the release archive after checking its .sha256.
+  // pipe skips the checksum: the setup script unpacks the release archive after checking its .sha256.
   const install =
     tool === 'uv'
-      ? `install uv${pin ? ` ${pin}` : ''} as docs/operator-guide.md §2 "The tools" does (save the release archive and its .sha256 to files, check the sum, then unpack uv into ~/.local/bin; no installer script edits the login profile)`
+      ? `install uv${pin ? ` ${pin}` : ''} with \`sh setup.sh <phase>\` (it checks the release archive against its .sha256 before it unpacks it into ~/.local/bin)`
       : `npm install -g ${NPM_PACKAGES.openspec}${pin ? `@${pin}` : ''}`
   return toolRow({ id, parent, login, need, fix: `${install}, first on PATH in the login profile`, extraDetail: `needed by ${list(needing)}` })
 }

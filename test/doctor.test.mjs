@@ -516,12 +516,12 @@ describe('tool rows', () => {
     assert.match(wrong.fix, /uv 0\.12\.24/)
   })
 
-  test('uv: the fix points at the guide and its checked archive, never a bare curl | sh', () => {
+  test('uv: the fix points at the setup script and its checked archive, never a bare curl | sh', () => {
     for (const pins of [{ 'spec-kit': '0.12.24' }, {}]) {
       const entry = armToolRow({ tool: 'uv', needing: ['spec-kit'], wouldNeed: ['spec-kit'], pins, parent: { missing: true }, login: { missing: true } })
       assert.equal(entry.status, 'fail')
       assert.match(entry.fix, /release archive/)
-      assert.match(entry.fix, /docs\/operator-guide\.md §2 "The tools"/)
+      assert.match(entry.fix, /sh setup\.sh <phase>/)
       assert.match(entry.fix, /\.sha256/)
       assert.doesNotMatch(entry.fix, /\| *sh/)
     }
