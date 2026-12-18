@@ -135,7 +135,15 @@ if [ "$HAVE_PINNED" = "0" ]; then
   curl -fsSL -o "$DOWNLOADS/$ARCHIVE" "$BASE_URL/$ARCHIVE" || fail "the download of $BASE_URL/$ARCHIVE failed"
   curl -fsSL -o "$DOWNLOADS/SHASUMS256.txt" "$BASE_URL/SHASUMS256.txt" || fail "the download of $BASE_URL/SHASUMS256.txt failed"
 
-  WANT=$(grep " $ARCHIVE\$" "$DOWNLOADS/SHASUMS256.txt" | head -n 1 | cut -d ' ' -f 1)
+  # The rule of checksumFor in lib/setup-plan.mjs: the name is compared whole, never as a pattern, and
+  # two different sums for it are refused.
+  WANT=""
+  while read -r SUM NAME || [ -n "$SUM" ]; do
+    NAME=${NAME#\*}
+    [ "${NAME#./}" = "$ARCHIVE" ] || continue
+    [ -z "$WANT" ] || [ "$WANT" = "$SUM" ] || fail "SHASUMS256.txt gives $ARCHIVE two different sums; nothing was unpacked"
+    WANT=$SUM
+  done < "$DOWNLOADS/SHASUMS256.txt"
   [ -n "$WANT" ] || fail "SHASUMS256.txt has no line for $ARCHIVE; nothing was unpacked"
   GOT=$($SUM_TOOL "$DOWNLOADS/$ARCHIVE" | cut -d ' ' -f 1)
   if [ "$WANT" != "$GOT" ]; then

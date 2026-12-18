@@ -3,7 +3,7 @@
 // Spec: guided-setup. Design: D14, D16, D22, section 4.
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -157,6 +157,7 @@ describe('checked downloads', () => {
     assert.deepEqual(urls, [`GET ${NODE.url}`, `GET ${NODE.listUrl}`])
     assert.equal(readFileSync(join(home, 'opt', 'node26', 'bin', 'node'), 'utf8'), '#!/bin/sh\necho v26.0.0\n')
     assert.deepEqual(readdirSync(join(home, 'opt')), ['node26'])
+    assert.equal(statSync(join(home, 'opt', 'node26')).mode, statSync(join(home, 'opt')).mode, 'the mode of any new folder, not that of mkdtemp')
     const before = treeOf(home)
     assert.match((await failure(() => node(home, { fetch, spawn }))).message, /never replaced/)
     assert.equal(urls.length, 2, 'nothing more was downloaded')
@@ -257,6 +258,31 @@ describe('the profile', () => {
     assert.match(error.message, /~\/\.profile has the opening marker line/)
     assert.equal(readFileSync(join(home, '.profile'), 'utf8'), half)
     assert.equal(readFileSync(join(home, '.bash_profile'), 'utf8'), 'export A=1\n')
+  })
+
+  test('A write that fails: the profile is as it was, and no temporary file is left', { skip: process.geteuid?.() === 0 && 'root writes into a read-only folder' }, () => {
+    const home = newHome()
+    write(join(home, '.zprofile'), 'alias a=1\n')
+    chmodSync(home, 0o555)
+    try {
+      assert.throws(() => writeProfile({ home, file: '.zprofile', block }), /EACCES/)
+      assert.equal(readFileSync(join(home, '.zprofile'), 'utf8'), 'alias a=1\n')
+      assert.deepEqual(readdirSync(home), ['.zprofile'])
+    } finally {
+      chmodSync(home, 0o755)
+    }
+  })
+
+  test('a profile that is a link stays one, and the file it leads to keeps its mode', () => {
+    const home = newHome()
+    const kept = join(home, 'dotfiles', 'zprofile')
+    write(kept, 'alias a=1\n', 0o600)
+    symlinkSync(join('dotfiles', 'zprofile'), join(home, '.zprofile'))
+    assert.deepEqual(writeProfile({ home, file: '.zprofile', block }), ['.zprofile'])
+    assert.ok(lstatSync(join(home, '.zprofile')).isSymbolicLink())
+    assert.equal(readFileSync(kept, 'utf8'), `alias a=1\n\n${block}\n`)
+    assert.equal(statSync(kept).mode & 0o777, 0o600)
+    assert.deepEqual(readdirSync(join(home, 'dotfiles')), ['zprofile'])
   })
 
   test('a profile that cannot be read is an error, never an empty file', () => {

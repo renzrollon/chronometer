@@ -79,8 +79,9 @@ function phaseOf(id, work, overrides = {}) {
 /**
  * An account and a harness root. The bootstrap's Node is in ~/opt/node, as after `sh setup.sh`.
  * `ready`: the profile block, the tools and the checkout are in place and the task is prepared.
+ * `answer`: the result of a harness command in place of running it, or nothing.
  */
-function world({ ready = false, checkout = ready, loginFile = '.zprofile', allowed, node, install = false, tasks = { 'fx-1': 'start' }, phase = {} } = {}) {
+function world({ ready = false, checkout = ready, loginFile = '.zprofile', allowed, node, install = false, tasks = { 'fx-1': 'start' }, phase = {}, answer = () => undefined } = {}) {
   const base = mkdtempSync(join(TMP, 'w-'))
   const home = join(base, 'homes', 'me')
   const root = join(base, 'root')
@@ -108,7 +109,7 @@ function world({ ready = false, checkout = ready, loginFile = '.zprofile', allow
 
   const { spawn, calls } = recordingSpawn((call, real, options) => {
     if (isLoginCall(call.program, call.args)) return loginShell(call, options, loginFile)
-    if (isHarnessCall(call)) return runHarnessCall(call, real, { temp: join(base, 'temp'), defaultPath: dest })
+    if (isHarnessCall(call)) return answer(call) ?? runHarnessCall(call, real, { temp: join(base, 'temp'), defaultPath: dest })
     // Never a real npm of the machine, whatever its default PATH holds.
     if (call.program === 'npm' && !call.env.PATH.includes(home)) return { status: null, error: Object.assign(new Error('spawnSync npm ENOENT'), { code: 'ENOENT' }) }
     return undefined
@@ -556,6 +557,13 @@ test('The grade is run every time: a grade that fails is named with its criterio
     assert.match(listOf(result.text, 'For you to do'), /task fx-1: its oracle grade did not pass[\s\S]*scope fail/)
     assert.equal(result.rows['tool.claude'], 'pass', 'the report follows the failed grade')
   }
+})
+
+test('a grade that passes and prints nothing is shown as such', async () => {
+  const w = world({ ready: true, answer: call => (call.args[0] === 'bin/grade.mjs' ? { status: 0, stdout: '', stderr: '' } : undefined) })
+  const result = await w.run()
+  assert.equal(result.code, 0, result.text)
+  assert.ok(result.text.includes(`> ${GRADE}\n    (no output)\n`), result.text)
 })
 
 test('A row for a person: a listable home beside this one fails at the last read, with its fix line', async () => {

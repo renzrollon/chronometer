@@ -531,7 +531,8 @@ On the same Mac, put the file in the shared folder instead (`mv ~/chronometer-re
 - under each phase's `workRoot` (`/tmp/chronometer-work`): `work-*`, `work-*.arm`, `chrono-materialized-*`, `chrono-oracle-*` and `doctor-*` folders;
 - under the system temporary directory: `chrono-cfg-*`, `chrono-judge-*`, `chrono-oracle-*`, `chrono-report-*`, `chrono-jscpd-*`, `chronometer-grade` and `chronometer-probes`;
 - the harness's own state: `.cache/` (each target's snapshots and dependencies), `runs/`, `results/`, `probes/*/` and `probes/builtin-skills.json`;
-- the tools and caches from section 2: `~/opt/node`, `~/.npm-global`, the uv binary and its cache, and `~/.claude`.
+- the tools and caches from section 2: `~/opt/node`, a newer Node beside it when a target needs one (`~/opt/node26`, or `~/opt/node<major>`), `~/.npm-global`, the uv binary and its cache, and `~/.claude`;
+- the login profile: the block between `# >>> chronometer setup >>>` and `# <<< chronometer setup <<<` that the setup script writes, or the three lines you wrote by hand.
 
 **The commands.** Both list first and delete nothing unless you pass `--yes`:
 
@@ -568,10 +569,12 @@ This removes the account, its home folder (the code copy, the tools, every work 
 ```sh
 runner$ npm uninstall -g @anthropic-ai/claude-code @fission-ai/openspec jscpd knip eslint
 runner$ uv cache clean && rm -f ~/.local/bin/uv ~/.local/bin/uvx
-runner$ rm -rf ~/opt/node ~/.npm-global ~/.claude
+runner$ rm -rf ~/opt/node ~/opt/node26 ~/.npm-global ~/.claude
 ```
 
-Then delete the profile lines from `~/.zprofile` or `~/.profile`, and the `. ~/.profile` line from `~/.bash_profile` if you added it.
+`ls ~/opt` shows any other `node<major>` folder that the setup installed; delete it too.
+
+**Then clear the login profile**, `~/.zprofile` or `~/.profile`. If the setup script wrote it, delete everything from the line `# >>> chronometer setup >>>` to the line `# <<< chronometer setup <<<`, both included; if you wrote it by hand, delete the three `export` lines of section 2. Do not skip this: one of those lines is `CHRONOMETER_DISPOSABLE_RUNNER=1`, and while it stays, the harness goes on treating the account as one that can be thrown away and runs arm-written code in it. Delete the `. ~/.profile` line from `~/.bash_profile` or `~/.bash_login` too, if you or the script added it, then open a new login window: `echo "$CHRONOMETER_DISPOSABLE_RUNNER"` prints an empty line.
 
 ## When a step fails
 

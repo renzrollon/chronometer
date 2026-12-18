@@ -31,3 +31,10 @@ The script's subsection SHALL say that the script takes a target's source as a b
 #### Scenario: The limits are in the subsection
 - **WHEN** the guide test reads the script's subsection
 - **THEN** it finds `--source`, the bundle and folder forms, a sentence that the script does not clone from a URL, and a sentence about opening a new login window
+
+### Requirement: The guide says how to undo the setup on a kept runner
+For a runner account that is kept, the cleanup section SHALL name what the script leaves in it: the marked block in the login profile, the line that sources `~/.profile`, and each Node folder under `~/opt`. It SHALL say that the disposable marker in the block goes on declaring the account disposable until the block is deleted.
+
+#### Scenario: A runner that is kept
+- **WHEN** the guide test reads the uninstall steps for a kept runner
+- **THEN** it finds both marker lines of the block, the disposable marker, `~/opt/node` and `~/opt/node26`, and every profile file the script may have written

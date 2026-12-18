@@ -66,7 +66,7 @@ printf '%s\\n' "$@" > "$NODE_RECORD"
 const TOOLS = ['head', 'tr', 'cut', 'grep', 'mkdir', 'rm', 'mv', 'tar', 'dirname', 'basename', 'cp', 'cat', 'git', 'sha256sum', 'shasum']
 
 /** A fresh world: home, stub directory, tool directory, fixtures and logs. `without` lists tools to leave off PATH. */
-function world({ without = [], sum = VERSION, archiveName = ARCHIVE, listed = true, extraStubs = {} } = {}) {
+function world({ without = [], sum = VERSION, archiveName = ARCHIVE, listed = true, alsoListed = '', extraStubs = {} } = {}) {
   const dir = mkdtempSync(join(TMP, 'w-'))
   const home = join(dir, 'home')
   const stubs = join(dir, 'stubs')
@@ -90,7 +90,7 @@ function world({ without = [], sum = VERSION, archiveName = ARCHIVE, listed = tr
   assert.equal(packed.status, 0, String(packed.stderr))
   const hash = createHash('sha256').update(readFileSync(join(fixtures, archiveName))).digest('hex')
   const line = sum === VERSION ? hash : sum
-  write(join(fixtures, 'SHASUMS256.txt'), `${'0'.repeat(64)}  node-v${VERSION}-darwin-arm64.tar.gz\n${listed ? `${line}  ${archiveName}\n` : ''}`)
+  write(join(fixtures, 'SHASUMS256.txt'), `${'0'.repeat(64)}  node-v${VERSION}-darwin-arm64.tar.gz\n${alsoListed}${listed ? `${line}  ${archiveName}\n` : ''}`)
 
   const logs = { curl: join(dir, 'curl.log'), record: join(dir, 'node.record'), sudo: join(dir, 'sudo.log') }
   const run = (args = [], env = {}) => {
@@ -266,6 +266,22 @@ describe('Downloads are checked before they are unpacked', () => {
     assert.ok(result.err.includes(ARCHIVE), result.err)
     assert.equal(existsSync(join(w.home, 'opt', 'node')), false)
     assert.deepEqual(readdirSync(join(w.home, 'opt')), [])
+  })
+
+  test('the name is compared whole: a line whose name only looks like the archive is not its line', () => {
+    const w = world({ alsoListed: `${'f'.repeat(64)}  ${ARCHIVE.replaceAll('.', '-')}\n${'e'.repeat(64)}  old ${ARCHIVE}\n` })
+    const result = w.run(['plan-mode-smoke'])
+    assert.equal(result.status, 0, result.text)
+    assert.ok(existsSync(join(w.home, 'opt', 'node', 'bin', 'node')))
+  })
+
+  test('A list with two sums for the file: exit 1, the archive is named, and nothing is unpacked', () => {
+    const w = world({ alsoListed: `${'f'.repeat(64)}  ${ARCHIVE}\n` })
+    const result = w.run([])
+    assert.equal(result.status, 1)
+    assert.ok(result.err.includes(`${ARCHIVE} two different sums`), result.err)
+    assert.deepEqual(readdirSync(join(w.home, 'opt')), [])
+    assert.deepEqual(w.recorded(), [])
   })
 
   test('a download that fails stops and unpacks nothing', () => {

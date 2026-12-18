@@ -4,7 +4,7 @@
 // Spec: guided-setup. Design: D14, D15, D23.
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -72,6 +72,7 @@ describe('A target clone is complete before it is put in place', () => {
     for (const name of ['CHRONOMETER_ROOT', 'FIXTURE_REPO', 'CLAUDE_CODE_OAUTH_TOKEN']) assert.ok(!(name in call.env), name)
     assert.equal(git(w.dest, 'rev-parse', `${FULL.commit}^{commit}`), FULL.commit)
     assert.deepEqual(readdirSync(dirname(w.dest)), ['fixture'])
+    assert.equal(statSync(w.dest).mode, statSync(dirname(w.dest)).mode, 'the mode of any new folder, not that of mkdtemp')
   })
 
   test('A source without the task source commit: nothing is left, the commit and the bundle route are named', () => {

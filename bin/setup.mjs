@@ -395,7 +395,7 @@ export async function main(
   const failedGrades = []
   for (const { task } of states.filter(state => state.prepared)) {
     const grade = gradeTask({ task, spawn, env: environment.harness })
-    log(`\n> ${grade.command}\n${indent(grade.output || grade.reason)}`)
+    log(`\n> ${grade.command}\n${indent(grade.output || grade.reason || '(no output)')}`)
     if (!grade.ok) failedGrades.push(grade)
   }
 

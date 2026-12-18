@@ -50,7 +50,7 @@ With `--help` or `--dry-run` among its arguments, the bootstrap SHALL download n
 - **THEN** it prints the archive it would download and where it would unpack it, names `node bin/setup.mjs --dry-run`, exits 1, and creates nothing under the account's home
 
 ### Requirement: Downloads are checked before they are unpacked
-Every archive the setup downloads SHALL be saved to a file, and its SHA-256 compared with the value its publisher ships, before anything is unpacked. On a mismatch, or when the publisher's list has no line for the file, the setup SHALL delete the download, unpack nothing and stop. It SHALL NOT pipe a download into a shell or into `tar`.
+Every archive the setup downloads SHALL be saved to a file, and its SHA-256 compared with the value its publisher ships, before anything is unpacked. On a mismatch, or when the publisher's list has no line for the file or gives it two different sums, the setup SHALL delete the download, unpack nothing and stop. It SHALL NOT pipe a download into a shell or into `tar`.
 
 #### Scenario: A checksum that does not match
 - **WHEN** the Node archive's SHA-256 differs from the line for it in the publisher's `SHASUMS256.txt`
@@ -59,6 +59,10 @@ Every archive the setup downloads SHALL be saved to a file, and its SHA-256 comp
 #### Scenario: A list with no line for the file
 - **WHEN** the checksum file fetched for the uv archive holds no line naming that archive
 - **THEN** the setup stops, names the archive, and `~/.local/bin/uv` does not exist
+
+#### Scenario: A list with two sums for the file
+- **WHEN** the publisher's `SHASUMS256.txt` holds two lines for the Node archive with different sums
+- **THEN** the bootstrap exits 1, names the archive, and `~/opt/node` does not exist
 
 ### Requirement: Missing system commands are named, not installed
 When `curl`, `tar`, `git` or a SHA-256 tool is missing, the bootstrap SHALL name each missing command, print the line that installs it on this system, and stop. Neither the bootstrap nor `bin/setup.mjs` SHALL invoke `sudo`, and neither SHALL create or change an operating-system account.
@@ -233,7 +237,7 @@ When `~/opt/node<major>` already exists and the Node in it does not meet the flo
 - **THEN** the setup downloads no Node, every file under `~/opt/node26` is as it was, and the node row is listed for a person with that folder named
 
 ### Requirement: One marked block in the login profile
-The setup SHALL write its settings as one marked block in the profile file the harness's login shell reads: `~/.zprofile` when `/bin/zsh` exists, otherwise `~/.profile`. A later run SHALL replace that block and leave every other line as it was. When bash is the login shell and `~/.bash_profile` or `~/.bash_login` exists without sourcing `~/.profile`, it SHALL add one line that does to the first of them that exists.
+The setup SHALL write its settings as one marked block in the profile file the harness's login shell reads: `~/.zprofile` when `/bin/zsh` exists, otherwise `~/.profile`. A later run SHALL replace that block and leave every other line as it was. A write that fails SHALL leave the file as it was. When bash is the login shell and `~/.bash_profile` or `~/.bash_login` exists without sourcing `~/.profile`, it SHALL add one line that does to the first of them that exists.
 
 #### Scenario: A second run
 - **WHEN** the setup writes the block twice
@@ -250,6 +254,10 @@ The setup SHALL write its settings as one marked block in the profile file the h
 #### Scenario: bash with a bash login file only
 - **WHEN** `/bin/zsh` does not exist, `~/.bash_profile` does not exist and `~/.bash_login` exists
 - **THEN** `~/.bash_login` gains one line that sources `~/.profile`
+
+#### Scenario: A write that fails
+- **WHEN** the profile holds an `alias` line and the new text cannot be written
+- **THEN** the step fails, the profile is as it was, and no temporary file is left beside it
 
 #### Scenario: Half a block
 - **WHEN** the profile holds the block's opening marker line and not its closing one

@@ -35,6 +35,7 @@ import { USAGE_LIMIT_EXIT } from '../bin/run.mjs'
 import { STATIC_TOOLS } from '../graders/static.mjs'
 import { TASK_SOURCE_COMMIT } from '../lib/catalog.mjs'
 import { READINESS_PROBE_IDS } from '../lib/probe-ids.mjs'
+import { BLOCK_CLOSE, BLOCK_OPEN, profileBlock } from '../lib/setup-plan.mjs'
 import { NPM_PACKAGES } from '../lib/tool-packages.mjs'
 import { BASELINE_COMMIT, BASELINE_TAG } from '../targets/kettle/snapshot.mjs'
 
@@ -675,6 +676,19 @@ describe('docs/operator-guide.md: cleanup says what kettle needs', () => {
     assert.ok(section.includes('node bin/clean.mjs'))
     assert.ok(section.includes('--yes'))
     assert.ok(section.includes('--state'))
+  })
+
+  test('A runner that is kept: what the setup script wrote is named, the profile block and the newer Node included', () => {
+    const at = section.indexOf('**A runner you keep.**')
+    assert.notEqual(at, -1, 'section 6 has no "A runner you keep"')
+    const kept = section.slice(at)
+    for (const marker of [BLOCK_OPEN, BLOCK_CLOSE]) assert.ok(kept.includes(`\`${marker}\``), marker)
+    const disposable = profileBlock().split('\n').map(line => line.replace(/^export /, '')).find(line => /DISPOSABLE/.test(line))
+    assert.ok(kept.includes(`\`${disposable}\``), disposable)
+    assert.match(kept, /rm -rf [^\n]*~\/opt\/node [^\n]*~\/opt\/node26 /)
+    for (const file of ['.zprofile', '.profile', '.bash_profile', '.bash_login']) assert.ok(kept.includes(`~/${file}`), file)
+    const left = section.slice(section.indexOf('**What a phase leaves on the machine:**'), section.indexOf('**The commands.**'))
+    assert.ok(left.includes(BLOCK_OPEN) && left.includes('~/opt/node<major>'), left)
   })
 })
 
