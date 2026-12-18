@@ -35,6 +35,8 @@ import { USAGE_LIMIT_EXIT } from '../bin/run.mjs'
 import { STATIC_TOOLS } from '../graders/static.mjs'
 import { TASK_SOURCE_COMMIT } from '../lib/catalog.mjs'
 import { READINESS_PROBE_IDS } from '../lib/probe-ids.mjs'
+import { BLOCK_CLOSE, BLOCK_OPEN, profileBlock } from '../lib/setup-plan.mjs'
+import { NPM_PACKAGES } from '../lib/tool-packages.mjs'
 import { BASELINE_COMMIT, BASELINE_TAG } from '../targets/kettle/snapshot.mjs'
 
 const REPO = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -336,9 +338,122 @@ describe('docs/operator-guide.md: installing', () => {
     }
   })
 
+  // operator-guide: The setup script is presented in the installing section. The section gained the script's
+  // subsection, which names neither system, so the two account blocks are looked for where they are.
   test('gives a block for a macOS account and one for a Linux machine', () => {
-    assert.match(section, /macOS/)
-    assert.match(section, /Linux/)
+    const account = fencedBlocks(subsectionOf('### Create the account').split('\n')).map(block => block.text)
+    assert.ok(account.some(text => text.includes('sysadminctl -addUser')), 'no macOS account block')
+    assert.ok(account.some(text => text.includes('useradd -m')), 'no Linux account block')
+  })
+})
+
+/** The text of one `### ` subsection of the installing section, up to the next `### ` heading. */
+function subsectionOf(heading) {
+  const lines = sectionOf(GUIDE_LINES, HEADINGS[1]).split('\n')
+  const start = lines.indexOf(heading)
+  assert.notEqual(start, -1, `section 2 has no "${heading}" heading`)
+  const end = lines.findIndex((line, index) => index > start && line.startsWith('### '))
+  return lines.slice(start + 1, end === -1 ? undefined : end).join('\n')
+}
+
+/** The Node version `setup.sh` pins, from its one line (design D12). */
+const bootstrapNode = text => text.match(/^NODE_VERSION="(\d+\.\d+\.\d+)"$/m)?.[1]
+
+/** The Node versions on the download lines of a text. */
+export const nodeDownloads = text => [...new Set([...text.matchAll(/nodejs\.org\/dist\/v(\d+\.\d+\.\d+)\//g)].map(match => match[1]))]
+
+const atLeast = (version, floor) => {
+  const [have, want] = [version, floor].map(text => text.split('.').map(Number))
+  for (let i = 0; i < 3; i += 1) if ((have[i] ?? 0) !== (want[i] ?? 0)) return (have[i] ?? 0) > (want[i] ?? 0)
+  return true
+}
+
+/** The floors `version` does not meet, as `{ who, floor }`. */
+export const unmetFloors = (version, floors) => floors.filter(entry => !atLeast(version, entry.floor))
+
+/** True for a command block that runs the script or the command it starts. */
+const runsSetup = text => /\bsetup\.sh\b|\bbin\/setup\.mjs\b/.test(text)
+
+// operator-guide: The setup script is presented in the installing section
+describe('docs/operator-guide.md: the setup script', () => {
+  const section = sectionOf(GUIDE_LINES, HEADINGS[1])
+  const blocks = fencedBlocks(section.split('\n'))
+  const pinned = bootstrapNode(read('setup.sh'))
+  const script = subsectionOf('### Run the setup script')
+
+  test('The script comes before the by-hand blocks, and after the account-creation blocks', () => {
+    const at = pattern => blocks.findIndex(block => pattern.test(block.text))
+    const run = at(/^\s*runner\$ sh setup\.sh$/m)
+    assert.notEqual(run, -1, 'no block runs sh setup.sh')
+    assert.ok(Math.max(at(/sysadminctl -addUser/), at(/useradd -m/)) < run, 'the script comes before an account block')
+    assert.ok(run < at(/nodejs\.org\/dist/), 'a Node download block comes before the script')
+    assert.ok(blocks.some(block => /^\s*runner\$ sh setup\.sh <phase>$/m.test(block.text)), 'no block names a phase')
+    assert.match(subsectionOf('### Install Node, the tools and the profile'), /the same steps as the setup script, done manually/)
+  })
+
+  test('The guide and the script install the same Node', () => {
+    assert.ok(pinned, 'setup.sh has no NODE_VERSION line')
+    const downloads = nodeDownloads(section)
+    assert.deepEqual(downloads, [pinned], `section 2 downloads Node ${downloads.join(', ')} and setup.sh pins ${pinned}`)
+    assert.ok(script.includes(`Node ${pinned}`), `the subsection does not name Node ${pinned}`)
+  })
+
+  test("The script's Node meets every floor an arm sets, and the harness floor", () => {
+    const floors = [{ who: 'package.json engines.node', floor: readJson('package.json').engines.node.match(/\d+(?:\.\d+)*/)[0] }]
+    for (const arm of readdirJson('arms').filter(name => existsSync(join(REPO, 'arms', name, 'setup.sh')))) {
+      const floor = read('arms', arm, 'setup.sh').match(/^NODE_FLOOR="([\d.]+)"$/m)?.[1]
+      if (floor) floors.push({ who: `arms/${arm}`, floor })
+    }
+    assert.ok(floors.length >= 3, 'no arm floor was read; the scan may be broken')
+    const unmet = unmetFloors(pinned, floors)
+    assert.deepEqual(unmet, [], unmet.map(entry => `${entry.who} needs Node ${entry.floor}, and setup.sh pins ${pinned}`).join('; '))
+  })
+
+  test('the two version checks see a difference', () => {
+    assert.deepEqual(nodeDownloads('https://nodejs.org/dist/v22.21.0/SHASUMS256.txt https://nodejs.org/dist/v22.20.0/x'), ['22.21.0', '22.20.0'])
+    assert.deepEqual(unmetFloors('22.20.0', [{ who: 'a', floor: '22.21' }, { who: 'b', floor: '22.9.0' }]), [{ who: 'a', floor: '22.21' }])
+  })
+
+  test('The guide never hands the token to the script', () => {
+    const running = BLOCKS.filter(block => runsSetup(block.text))
+    assert.ok(running.length >= 2)
+    for (const block of running) for (const authVar of AUTH_VARS) assert.ok(!block.text.includes(authVar), `the block at line ${block.line} names ${authVar}`)
+  })
+
+  test('says what the script asks, what it does not do and what its three lists mean', () => {
+    assert.match(script, /It asks three things/)
+    for (const word of ['type `disposable`', 'bundle file', 'a yes to its plan']) assert.ok(script.includes(word), word)
+    assert.match(script, /does not create the account/)
+    assert.match(script, /does not ask for the token/)
+    assert.match(script, /runs nothing that costs/)
+    for (const name of ['What the setup did', 'For you to do', 'Left for the run']) {
+      assert.ok(script.includes(`*${name}*`), name)
+      assert.ok(read('bin', 'setup.mjs').includes(`'${name}:'`), `bin/setup.mjs prints no "${name}" list`)
+    }
+  })
+
+  test('The README no longer denies an installer: it names setup.sh, links to the subsection and runs it in no block', () => {
+    const readme = read('README.md')
+    assert.ok(readme.includes('`setup.sh`'))
+    assert.ok(readme.includes('(docs/operator-guide.md#run-the-setup-script)'))
+    for (const block of fencedBlocks(readme.split('\n'))) assert.ok(!runsSetup(block.text), `README.md line ${block.line} runs the script`)
+    assert.doesNotMatch(readme, /ships no [^.]*installer/)
+    assert.match(readme, /^\| `node bin\/setup\.mjs /m)
+  })
+
+  // operator-guide: The guide states what the script cannot do
+  test('The limits are in the subsection', () => {
+    assert.ok(script.includes('--source <target>=<path>'))
+    assert.match(script, /a bundle file or a folder that holds a clone/)
+    assert.match(script, /does not clone from a URL\. A clone by URL stays the by-hand step of section 1/)
+    assert.match(script, /no source for a target, the script ends with that target listed as yours to provide/)
+    assert.match(script, /takes effect in a new login window: open one before the next command/)
+  })
+
+  test('sections 1 and 3 and the opening say the same', () => {
+    assert.match(sectionOf(GUIDE_LINES, HEADINGS[0]), /clones a target, such as kettle or griddle, from a bundle file or from a folder/)
+    assert.match(sectionOf(GUIDE_LINES, HEADINGS[2]), /The setup script ends with the doctor's rows/)
+    assert.ok(!GUIDE.includes('Nothing in it asks you to choose'))
   })
 })
 
@@ -378,11 +493,8 @@ describe('docs/operator-guide.md: names every pin the code enforces', () => {
     const installed = npmInstallPins(GUIDE)
     const cli = [...new Set(readdirJson('phases').filter(name => name.endsWith('.json')).map(file => readJson('phases', file).cli))]
     assert.equal(cli.length, 1, `the phases pin more than one CLI (${cli.join(', ')}); the guide installs one`)
-    const want = {
-      '@anthropic-ai/claude-code': cli[0],
-      '@fission-ai/openspec': readJson('arms', 'interlock', 'arm.json').pins.openspec,
-      ...STATIC_TOOLS,
-    }
+    const pins = { claude: cli[0], openspec: readJson('arms', 'interlock', 'arm.json').pins.openspec, ...STATIC_TOOLS }
+    const want = Object.fromEntries(Object.entries(NPM_PACKAGES).map(([tool, name]) => [name, pins[tool]]))
     assert.deepEqual(installed, want)
   })
 
@@ -408,7 +520,11 @@ describe('docs/operator-guide.md: names every pin the code enforces', () => {
 describe('docs/operator-guide.md: secrets and target paths stay out of login profiles', () => {
   const profileBlocks = BLOCKS.filter(isProfileBlock)
 
+  // The by-hand route keeps both blocks beside the setup script (operator-guide: The setup script is presented
+  // in the installing section).
   test('finds the profile blocks of both shapes', () => {
+    const byHand = fencedBlocks(subsectionOf('### Install Node, the tools and the profile').split('\n')).filter(isProfileBlock)
+    assert.equal(byHand.length, profileBlocks.length, 'a profile block sits outside the by-hand steps')
     assert.ok(profileBlocks.some(block => block.text.includes('.zprofile')), 'no ~/.zprofile block found')
     assert.ok(profileBlocks.some(block => /\.(?:bash_)?profile\b/.test(block.text) && !block.text.includes('.zprofile')), 'no ~/.profile block found')
   })
@@ -560,6 +676,19 @@ describe('docs/operator-guide.md: cleanup says what kettle needs', () => {
     assert.ok(section.includes('node bin/clean.mjs'))
     assert.ok(section.includes('--yes'))
     assert.ok(section.includes('--state'))
+  })
+
+  test('A runner that is kept: what the setup script wrote is named, the profile block and the newer Node included', () => {
+    const at = section.indexOf('**A runner you keep.**')
+    assert.notEqual(at, -1, 'section 6 has no "A runner you keep"')
+    const kept = section.slice(at)
+    for (const marker of [BLOCK_OPEN, BLOCK_CLOSE]) assert.ok(kept.includes(`\`${marker}\``), marker)
+    const disposable = profileBlock().split('\n').map(line => line.replace(/^export /, '')).find(line => /DISPOSABLE/.test(line))
+    assert.ok(kept.includes(`\`${disposable}\``), disposable)
+    assert.match(kept, /rm -rf [^\n]*~\/opt\/node [^\n]*~\/opt\/node26 /)
+    for (const file of ['.zprofile', '.profile', '.bash_profile', '.bash_login']) assert.ok(kept.includes(`~/${file}`), file)
+    const left = section.slice(section.indexOf('**What a phase leaves on the machine:**'), section.indexOf('**The commands.**'))
+    assert.ok(left.includes(BLOCK_OPEN) && left.includes('~/opt/node<major>'), left)
   })
 })
 

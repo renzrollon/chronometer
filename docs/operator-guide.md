@@ -1,6 +1,6 @@
 # Operator guide
 
-This guide takes you from an empty macOS account or Linux user to a finished plan-mode comparison and back to an empty machine. Follow sections 1 to 6 in order. Nothing in it asks you to choose.
+This guide takes you from an empty macOS account or Linux user to a finished plan-mode comparison and back to an empty machine. Follow sections 1 to 6 in order. There is one choice, in section 2: the setup script, or the same steps done by hand. Both end with the same runner, and nothing else asks you to choose.
 
 The worked example is `phases/plan-mode-smoke.json` (one run), then `phases/plan-mode-vs-vibe.json` (30 runs). Both have their caps set. So does `phases/openspec-smoke.json`, whose steps are in `docs/workflow-test-plan.md` §5.8; `phases/three-way-smoke.json` (6 runs) has its caps set too, and so do `phases/three-way.json` (set from the smoke runs: see "The three-way comparison"), `phases/packs-smoke.json` and `phases/packs.json`. The driver refuses `phase-0`, `phase-1` and `phase-2` until you set theirs, which ship empty. Two more phases, `phases/open-tasks-pilot.json` and `phases/open-tasks.json`, run the four open tasks once the owner has added them: see "The open tasks" at the end. `README.md` is the reference for the driver, the outcomes, the caps and pre-registration. `docs/workflow-test-plan.md` holds the plan-mode checks and the per-arm reference.
 
@@ -57,6 +57,8 @@ runner$ git -c credential.helper= clone <kettle-url> ~/IdeaProjects/kettle
 
 Take the whole history: no shallow or single-branch clone, and never copy a working tree. Cloning to `~/IdeaProjects/kettle` is what the harness expects (`KETTLE_REPO` defaults to it), so no variable is needed.
 
+If you will use the setup script of section 2, only chronometer has to be cloned here. The script clones a target, such as kettle or griddle, from a bundle file or from a folder that holds a clone. It never clones from a URL, so a clone by URL is always the by-hand line above.
+
 If you used the GitHub CLI to get read access, log out of it. The runner must not keep any credential for a git host, because an arm running under bypass could use it to fetch kettle's answer commit from GitHub, where the leakage audit would not see it. The doctor checks this (`account.forge-credentials`).
 
 ```sh
@@ -91,7 +93,7 @@ Run phases from a committed chronometer state. The doctor prints the harness `HE
 
 ## 2. Install the tools
 
-Install everything into the runner's own home folder. Create the account first, then log in as it.
+Install everything into the runner's own home folder. Create the account first, then log in as it. After that, either run the setup script or follow the blocks after it by hand.
 
 ### Pins
 
@@ -141,7 +143,50 @@ runner$ chmod 700 ~
 
 On your own account do the same (`chmod 700 ~`), so that the runner cannot read your files. The doctor checks that no other home beside the runner's can be listed (`account.other-homes`).
 
+### Run the setup script
+
+`setup.sh` does the rest of this section and the building in section 3, for one phase. Run it as the runner, from the chronometer folder you cloned in section 1:
+
+```sh
+runner$ cd ~/IdeaProjects/chronometer
+runner$ sh setup.sh
+```
+
+With no argument it prepares the account for `plan-mode-smoke`. Name another phase to prepare that one instead:
+
+```sh
+runner$ sh setup.sh <phase>
+```
+
+It installs Node 22.20.0 when `~/opt/node` does not exist, then works out what the phase still needs from the doctor's rows and the state of each task: the login profile, the tools at their pins, the targets' checkouts, the snapshots, the dependency installs and the oracle checks. A step that is already done is not done again, so a run that stopped can be started again.
+
+**It asks three things:**
+
+1. that you type `disposable`, your statement that this account can be thrown away. No flag answers this;
+2. the source of each target whose checkout is missing: a bundle file or a folder that holds a clone. Press Enter to skip the target, or answer ahead with `--source <target>=<path>`, such as `--source kettle=~/kettle.bundle`;
+3. a yes to its plan, which it prints first. `--yes` gives it.
+
+`--dry-run` prints the plan, asks nothing and changes nothing. Before the pinned Node is installed it can only name the download it would make.
+
+**What it does not do:**
+
+- It does not create the account, and it never calls `sudo`. The blocks above are the one part an administrator runs.
+- It does not ask for the token, read it or store it. You read the token in afterwards, per session, as at the end of this section.
+- It runs nothing that costs: no probe, no phase and no model call.
+- It does not clone from a URL. A clone by URL stays the by-hand step of section 1. If you have no source for a target, the script ends with that target listed as yours to provide, and its tasks are not prepared.
+- It does not replace a Node folder. When `~/opt/node` holds another version it stops and prints the line that moves the folder away.
+
+**How it ends.** It grades the oracle of every prepared task, prints the doctor's rows, and closes with three lists:
+
+- *What the setup did*: each step it carried out, and the tasks it graded.
+- *For you to do*: what only a person can fix, each with its fix line. The account is ready when this list says `nothing`, and then the exit code is 0.
+- *Left for the run*: the token and the probes, which are section 4.
+
+Its work takes effect in a new login window: open one before the next command, or source the profile file that the last line names. Then read the token in as in "The token, per session" and go on with section 3.
+
 ### Install Node, the tools and the profile
+
+This is the by-hand route: the same steps as the setup script, done manually. Skip to "The token, per session" if you ran the script.
 
 Both platforms share the rest. Node and uv are downloaded as archives chosen by `uname -s` and `uname -m`: `Darwin` becomes `darwin` (uv: `apple-darwin`), `Linux` becomes `linux` (uv: `unknown-linux-gnu`), and `x86_64` becomes `x64` (uv: `x86_64`) while `arm64` and `aarch64` become `arm64` (uv: `aarch64`). Each archive is saved to a file and checked against the SHA-256 sums its publisher ships before anything is unpacked. Nothing is piped from the network into a shell or into `tar`.
 
@@ -226,6 +271,8 @@ If kettle is somewhere other than `~/IdeaProjects/kettle`, run `export KETTLE_RE
 You do not set `OPENSPEC_TELEMETRY`: the harness passes `OPENSPEC_TELEMETRY=0` to every child it starts, so OpenSpec sends no telemetry from any run, setup or install.
 
 ## 3. Check the runner
+
+The setup script ends with the doctor's rows and has already built and graded the tasks of its phase. After it, run the doctor once more in the new window with the token exported. The build chain at the end of this section is for the by-hand route, and for tasks outside that phase.
 
 The doctor makes no model call and spends nothing. Run it from the chronometer folder, with the token exported:
 
@@ -484,7 +531,8 @@ On the same Mac, put the file in the shared folder instead (`mv ~/chronometer-re
 - under each phase's `workRoot` (`/tmp/chronometer-work`): `work-*`, `work-*.arm`, `chrono-materialized-*`, `chrono-oracle-*` and `doctor-*` folders;
 - under the system temporary directory: `chrono-cfg-*`, `chrono-judge-*`, `chrono-oracle-*`, `chrono-report-*`, `chrono-jscpd-*`, `chronometer-grade` and `chronometer-probes`;
 - the harness's own state: `.cache/` (each target's snapshots and dependencies), `runs/`, `results/`, `probes/*/` and `probes/builtin-skills.json`;
-- the tools and caches from section 2: `~/opt/node`, `~/.npm-global`, the uv binary and its cache, and `~/.claude`.
+- the tools and caches from section 2: `~/opt/node`, a newer Node beside it when a target needs one (`~/opt/node26`, or `~/opt/node<major>`), `~/.npm-global`, the uv binary and its cache, and `~/.claude`;
+- the login profile: the block between `# >>> chronometer setup >>>` and `# <<< chronometer setup <<<` that the setup script writes, or the three lines you wrote by hand.
 
 **The commands.** Both list first and delete nothing unless you pass `--yes`:
 
@@ -521,10 +569,12 @@ This removes the account, its home folder (the code copy, the tools, every work 
 ```sh
 runner$ npm uninstall -g @anthropic-ai/claude-code @fission-ai/openspec jscpd knip eslint
 runner$ uv cache clean && rm -f ~/.local/bin/uv ~/.local/bin/uvx
-runner$ rm -rf ~/opt/node ~/.npm-global ~/.claude
+runner$ rm -rf ~/opt/node ~/opt/node26 ~/.npm-global ~/.claude
 ```
 
-Then delete the profile lines from `~/.zprofile` or `~/.profile`, and the `. ~/.profile` line from `~/.bash_profile` if you added it.
+`ls ~/opt` shows any other `node<major>` folder that the setup installed; delete it too.
+
+**Then clear the login profile**, `~/.zprofile` or `~/.profile`. If the setup script wrote it, delete everything from the line `# >>> chronometer setup >>>` to the line `# <<< chronometer setup <<<`, both included; if you wrote it by hand, delete the three `export` lines of section 2. Do not skip this: one of those lines is `CHRONOMETER_DISPOSABLE_RUNNER=1`, and while it stays, the harness goes on treating the account as one that can be thrown away and runs arm-written code in it. Delete the `. ~/.profile` line from `~/.bash_profile` or `~/.bash_login` too, if you or the script added it, then open a new login window: `echo "$CHRONOMETER_DISPOSABLE_RUNNER"` prints an empty line.
 
 ## When a step fails
 

@@ -395,6 +395,38 @@ describe('targetReadiness', () => {
     assert.ok(!kinds(found.run).includes('deps-missing'))
   })
 
+  test('every finding carries argv: the fixing command as a list, or null when a person must act', () => {
+    const { root, target, manifest } = ready()
+    const found = run(root, target, manifest)
+    const install = found.run.find(finding => finding.kind === 'deps-missing')
+    assert.deepEqual(install.argv, ['bin/targets.mjs', 'install', 'fixture', '--task', 'F1'])
+    const builder = found.run.find(finding => finding.kind === 'snapshot-missing')
+    assert.deepEqual(builder.argv, ['bin/tasks.mjs', 'oracle', 'F1'])
+    for (const finding of found.run) assert.equal(finding.fix, ['node', ...finding.argv].join(' '))
+  })
+
+  test('a declared snapshot is built by its target builder, named in argv', () => {
+    const { root, target, manifest } = ready()
+    const declared = { ...target, install: null, snapshots: { s1: { ref: 'v1', commit: manifest.base } } }
+    const found = run(root, declared, { task: 'F2', target: 'fixture', snapshot: 's1' })
+    const missing = found.run.find(finding => finding.kind === 'snapshot-missing')
+    assert.deepEqual(missing.argv, ['targets/fixture/snapshot.mjs', 's1'])
+    assert.equal(missing.fix, 'node targets/fixture/snapshot.mjs s1')
+  })
+
+  test('an unobserved entry takes the builder argv, and the checkout findings and node findings take null', () => {
+    const { root, target, manifest } = ready()
+    const gone = run(root, target, manifest, { FIXTURE_REPO: join(root, 'gone') })
+    const unobserved = gone.run.find(finding => finding.kind === 'unobserved')
+    assert.deepEqual(unobserved.argv, ['bin/tasks.mjs', 'oracle', 'F1'])
+    assert.equal(unobserved.fix, 'node bin/tasks.mjs oracle F1')
+    assert.equal(gone.checkout.find(finding => finding.kind === 'checkout-missing').argv, null)
+    const unresolved = run(root, { ...target, install: null }, { ...manifest, base: 'e'.repeat(40) })
+    assert.equal(unresolved.checkout[0].argv, null)
+    const low = run(root, { ...target, install: null, node: '999.0.0' }, manifest)
+    assert.equal(low.run.find(finding => finding.kind === 'node-below-floor').argv, null)
+  })
+
   test('it writes nothing', () => {
     const { root, target, manifest } = ready()
     run(root, target, manifest)

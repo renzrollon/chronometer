@@ -121,6 +121,22 @@ function writeCache(file, cache) {
   renameSync(temp, file)
 }
 
+/** The cache key of a task's oracle pass: the manifest's identity and the snapshot hash. */
+function oracleKey(manifest, snapshot, alternate) {
+  return sha256(`${manifestKey(manifest, alternate)}\n${snapshot}`)
+}
+
+/**
+ * True exactly when `oracleCheck` would reuse a cached pass for these arguments. Reads the cache
+ * file and writes nothing, so a caller can ask without running or changing anything.
+ */
+export function oracleCached({ manifest, snapshotHash, cacheFile, alternate = null }) {
+  if (!cacheFile) return false
+  const task = manifest?.task ?? 'task'
+  const hit = readCache(cacheFile)[task]
+  return Boolean(hit && hit.key === oracleKey(manifest, snapshotHash, alternate) && hit.passed === true)
+}
+
 /**
  * The oracle check with its content cache.
  *
@@ -133,10 +149,8 @@ function writeCache(file, cache) {
  */
 export async function oracleCheck({ manifest, snapshotHash: snapshot, cacheFile, run, alternate = null }) {
   const task = manifest?.task ?? 'task'
-  const key = sha256(`${manifestKey(manifest, alternate)}\n${snapshot}`)
-  const cache = cacheFile ? readCache(cacheFile) : {}
-  const hit = cache[task]
-  if (hit && hit.key === key && hit.passed === true) {
+  const key = oracleKey(manifest, snapshot, alternate)
+  if (oracleCached({ manifest, snapshotHash: snapshot, cacheFile, alternate })) {
     return { passed: true, cached: true, message: `${task}: oracle check passed earlier; reusing the cached pass (task.json and snapshot unchanged)` }
   }
   const result = await run()

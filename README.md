@@ -187,7 +187,7 @@ Arm runs use `--permission-mode bypassPermissions`: the arms run package scripts
 - network egress limited to the Anthropic API. The external arms' `setup.sh` also clones the arm's pinned source from `github.com`, and spec-kit's setup has `uv` fetch spec-kit and its Python dependencies. While those arms set up, the allowlist must also cover those hosts, or the run ends `harness_failure` with reason `setup: ...`;
 - `CHRONOMETER_DISPOSABLE_RUNNER=1` exported in the environment. This marker declares the machine disposable. Without it the driver refuses every phase, and the graders that execute run code record `unobserved` (D29).
 
-This repository ships no runner image or installer. [`docs/operator-guide.md`](docs/operator-guide.md) shows how to build the runner by hand, and `node bin/doctor.mjs` checks it.
+This repository ships no runner image and creates no account. Once the account exists, `setup.sh` installs the tools and the login profile and builds the tasks of one phase: see [Run the setup script](docs/operator-guide.md#run-the-setup-script) in the operator guide, which also shows the same steps by hand. `node bin/doctor.mjs` checks the result.
 
 ### Prerequisites and pins
 
@@ -227,6 +227,7 @@ Every run also gets `CLAUDE_CONFIG_DIR` (a new, empty directory under the system
 | Command | What it does |
 |---|---|
 | `node bin/doctor.mjs [--network] [phase id \| phase.json]` | Readiness report: one row per runner requirement (account, environment, tools, kettle, work root, phase, and with `--network` egress), each `pass`, `fail`, `unobserved` or `n/a`. It makes no model call and prints variable names, never values. Exit 1 when any row fails, 2 on a command line it cannot use. |
+| `node bin/setup.mjs [phase] [--dry-run] [--yes] [--source <target>=<path>]` | Prepares this account for one phase (default `plan-mode-smoke`), short of the token and the probes. `setup.sh` installs Node and starts it. It asks you to type `disposable`, asks for the source of a target with no checkout (a bundle file or a folder, never a URL), prints its plan and asks for a yes; then it writes the profile block, installs the tools at the pins the doctor checks, clones the targets, prepares and grades the tasks, and prints the doctor's rows. `--dry-run` changes nothing. It never calls `sudo`, never reads the token and makes no model call. Exit 0 when only the rows left for the run fail, 2 on a command line it cannot use, 1 otherwise. |
 | `node bin/summary.mjs <phase id \| phase.json>` | The per-run reading of one phase from `results/runs.jsonl`: status, hidden tests and criteria, cost and process, judge scores and friction events. Missing values print as `unobserved` with their reason. It writes nothing. |
 | `node bin/clean.mjs [--state] [--yes] [phase id \| phase.json]` | Lists, then with `--yes` removes, the scratch a phase leaves behind (work roots, the system temporary directory's `chrono-*` folders). `--state` adds `.cache/`, `runs/`, `results/` and the probe outputs. It refuses while a harness command of yours runs. |
 | `node bin/run.mjs <phase id \| phase.json>` | The driver (see below). |
@@ -405,7 +406,7 @@ Each arm's recipe is three files: `arm.json`, `setup.sh` and `CLAUDE.append.md`.
 From the design's non-goals:
 
 - Running any phase or probe. That spends money and needs the runner.
-- The runner itself: no container image, provisioning or cron schedule (D24).
+- The runner itself: no container image, account creation or cron schedule (D24). `setup.sh` covers the tools, the login profile and the task builds in an account that exists.
 - The strict Interlock arm (D7), the plan's second target, and the three calibration-only kettle tasks (D9). T9 and T10 are defined but are in no shipped phase.
 - Phase 3 ablation switches: the same subagent model, Sonnet only, no `openspec/`, and a spec-phrased brief.
 - An OpenTelemetry collector (D23), and ccusage or claude-code-log cross-checks.
