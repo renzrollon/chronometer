@@ -49,6 +49,7 @@ import { assertScratchRootOutside, realish } from '../lib/scratch.mjs'
 import { resolveCommit } from '../lib/target-git.mjs'
 import { targetReadiness } from '../lib/target-readiness.mjs'
 import { readTargetDeclarations, repoPath } from '../lib/targets.mjs'
+import { NPM_PACKAGES } from '../lib/tool-packages.mjs'
 import { checkBuiltinSkills, probeGate } from './probe.mjs'
 import { normalizePhase, phasePathOf, runProtectedRoots } from './run.mjs'
 
@@ -418,7 +419,7 @@ export function claudeRow({ parent, login, pins }) {
     parent,
     login,
     need: { kind: 'equal', pin },
-    fix: `npm install -g @anthropic-ai/claude-code@${pin}, and make the login profile put that claude first on PATH`
+    fix: `npm install -g ${NPM_PACKAGES.claude}@${pin}, and make the login profile put that claude first on PATH`
   })
 }
 
@@ -451,13 +452,13 @@ export function armToolRow({ tool, needing, wouldNeed, pins, unreadArms = [], pa
   const install =
     tool === 'uv'
       ? `install uv${pin ? ` ${pin}` : ''} as docs/operator-guide.md §2 "The tools" does (save the release archive and its .sha256 to files, check the sum, then unpack uv into ~/.local/bin; no installer script edits the login profile)`
-      : `npm install -g @fission-ai/openspec${pin ? `@${pin}` : ''}`
+      : `npm install -g ${NPM_PACKAGES.openspec}${pin ? `@${pin}` : ''}`
   return toolRow({ id, parent, login, need, fix: `${install}, first on PATH in the login profile`, extraDetail: `needed by ${list(needing)}` })
 }
 
 /** jscpd, knip or eslint: the doctor's own PATH must hold the grader pin; the login shell is only reported. */
 export function staticToolRow({ tool, pin, parent, login }) {
-  return toolRow({ id: `tool.${tool}`, parent, login, need: { kind: 'equal', pin }, loginRequired: false, fix: `npm install -g ${tool}@${pin}` })
+  return toolRow({ id: `tool.${tool}`, parent, login, need: { kind: 'equal', pin }, loginRequired: false, fix: `npm install -g ${NPM_PACKAGES[tool]}@${pin}` })
 }
 
 // --- target, work root and phase rows -----------------------------------------------------------
@@ -729,6 +730,23 @@ export function loginProfileOf({ exists, home }) {
   }
   return { shell: '/bin/sh (no login shell: neither /bin/zsh nor /bin/bash exists)', profile: 'none' }
 }
+
+/**
+ * The login shell and profile file as facts (design D13), home-relative: `file` is the file the
+ * harness's login shell reads and the setup writes; `sourceFrom` is the first of `.bash_profile` and
+ * `.bash_login` that exists when bash is the login shell, since bash reads that one instead of `.profile`.
+ */
+export function profileNeed({ exists, home }) {
+  if (exists('/bin/zsh')) return { shell: 'zsh', file: '.zprofile', sourceFrom: null }
+  if (exists('/bin/bash')) {
+    const sourceFrom = home ? ['.bash_profile', '.bash_login'].find(name => exists(join(home, name))) ?? null : null
+    return { shell: 'bash', file: '.profile', sourceFrom }
+  }
+  return { shell: null, file: null, sourceFrom: null }
+}
+
+/** Whether the checkout path of `target` came from its variable, not its default. */
+const fromVariable = (target, env) => typeof env[target.repo.env] === 'string' && env[target.repo.env] !== ''
 
 const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
 
@@ -1017,6 +1035,44 @@ function observeTarget({ root, target, manifests, env, home }) {
   return { repo, findings: readiness.checkout, run: readiness.run, pins, taskCommits }
 }
 
+/**
+ * The `target.<name>` row and what it was built from: `observed` is `observeTarget`'s result (null
+ * when no task in scope uses the target, or when the read threw, in which case `failure` says why).
+ */
+function inspectTarget({ root, target, manifests, unreadTasks = [], env, home }) {
+  const id = `target.${target.name}`
+  const extra = { requirement: targetRequirement(target) }
+  const usedBy = manifests.filter(manifest => manifest.target === target.name)
+  const repo = repoPath(target, env, home)
+  let observed = null
+  if (usedBy.length > 0) {
+    try {
+      observed = observeTarget({ root, target, manifests: usedBy, env, home })
+    } catch (error) {
+      const failure = messageOf(error)
+      return { usedBy, repo, observed: null, failure, row: unobserved(id, `the check could not run: ${failure}`, extra) }
+    }
+  }
+  let built
+  try {
+    built = targetRow({ target, repo: observed?.repo ?? repo, usedBy: usedBy.map(manifest => manifest.task), unreadTasks, findings: observed?.findings ?? [], pins: observed?.pins ?? [], taskCommits: observed?.taskCommits ?? [] })
+  } catch (error) {
+    built = unobserved(id, `the check could not run: ${messageOf(error)}`, extra)
+  }
+  return { usedBy, repo, observed, failure: null, row: built }
+}
+
+/**
+ * The check behind a `target.<name>` row (design D13): the row for one target, from the manifests in
+ * scope and an environment. Read-only, like the doctor.
+ *
+ * @param {{ target: object, manifests: object[], env?: object, home?: string, root?: string, unreadTasks?: string[] }} o
+ *   `manifests`: every manifest in scope (the target's own are picked out); `unreadTasks`: ids of in-scope tasks whose target is unknown.
+ */
+export function targetCheck({ target, manifests, env = process.env, home = env.HOME || homedir(), root = harnessRoot(env), unreadTasks = [] }) {
+  return inspectTarget({ root, target, manifests, unreadTasks, env, home }).row
+}
+
 /** Run `fn`; a throw becomes an `unobserved` row of `id` with the error as its reason. */
 async function guarded(id, fn, extra) {
   try {
@@ -1027,10 +1083,13 @@ async function guarded(id, fn, extra) {
 }
 
 /**
- * Gather every observation and build every row. Returns `{ header, notes, rows }`.
+ * Gather every observation and build every row. Returns `{ header, notes, rows, needs }`: `needs`
+ * holds the facts the rows were built from (design D13). `nodePath`, when given, makes the
+ * doctor-side part of `tool.node` the `node` first on that PATH, looked up as the other tools are,
+ * in place of the running process; the doctor command leaves it off.
  * Throws UsageError when the phase cannot be used.
  */
-export async function collect({ phaseArg = null, network = false, env = process.env, exists = existsSync, fetch: fetchImpl = globalThis.fetch, geteuid = process.geteuid, loginSpawn = spawnSync } = {}) {
+export async function collect({ phaseArg = null, network = false, env = process.env, exists = existsSync, fetch: fetchImpl = globalThis.fetch, geteuid = process.geteuid, loginSpawn = spawnSync, nodePath = null } = {}) {
   const root = harnessRoot(env)
   const scope = loadScope({ root, phaseArg })
   const home = env.HOME || homedir()
@@ -1074,6 +1133,7 @@ export async function collect({ phaseArg = null, network = false, env = process.
     )
   )
 
+  let nodeNeed = { floor: null, setBy: [] }
   rows.push(
     await guarded('tool.node', () => {
       let harnessFloor = null
@@ -1085,10 +1145,18 @@ export async function collect({ phaseArg = null, network = false, env = process.
       } catch (error) {
         floorError = `package.json could not be read: ${messageOf(error)}`
       }
-      const parent = { path: process.execPath, version: versionIn(process.version), printed: process.version }
+      let parent = { path: process.execPath, version: versionIn(process.version), printed: process.version }
+      if (typeof nodePath === 'string') {
+        try {
+          parent = lookParent('node', { env: { ...env, PATH: nodePath }, runEnv })
+        } catch (error) {
+          parent = { unobserved: messageOf(error) }
+        }
+      }
       if (!harnessFloor) return nodeRow({ parent, login: loginOf('node'), floor: null, floorError })
       const floors = [{ who: 'the harness', floor: harnessFloor }, ...declared.filter(target => manifests.some(manifest => manifest.target === target.name)).map(target => ({ who: `target ${target.name}`, floor: target.node }))]
       const highest = highestFloor(floors)
+      nodeNeed = { floor: highest.floor, setBy: highest.setBy }
       return nodeRow({ parent, login: loginOf('node'), floor: highest.floor, setBy: highest.setBy, floors })
     })
   )
@@ -1106,10 +1174,14 @@ export async function collect({ phaseArg = null, network = false, env = process.
       return claudeRow({ parent, login: loginOf('claude'), pins: scope.clis })
     })
   )
+  const toolNeeds = { claude: { needed: true, pin: scope.clis.length === 1 ? scope.clis[0] : null } }
   for (const tool of ['uv', 'openspec']) {
+    const needingNow = inScope.filter(name => armNeedsTool(catalog.arms[name], tool))
+    const declaredPins = [...new Set(needingNow.map(name => catalog.arms[name].arm?.pins?.[tool]).filter(Boolean))]
+    toolNeeds[tool] = { needed: needingNow.length > 0, pin: declaredPins.length === 1 ? declaredPins[0] : null }
     rows.push(
       await guarded(`tool.${tool}`, () => {
-        const needing = inScope.filter(name => armNeedsTool(catalog.arms[name], tool))
+        const needing = needingNow
         const wouldNeed = Object.keys(catalog.arms).filter(name => armNeedsTool(catalog.arms[name], tool))
         const pins = Object.fromEntries(needing.filter(name => catalog.arms[name].arm?.pins?.[tool]).map(name => [name, catalog.arms[name].arm.pins[tool]]))
         if (needing.length === 0) return armToolRow({ tool, needing, wouldNeed, pins, unreadArms })
@@ -1118,6 +1190,7 @@ export async function collect({ phaseArg = null, network = false, env = process.
     )
   }
   for (const tool of ['jscpd', 'knip', 'eslint']) {
+    toolNeeds[tool] = { needed: true, pin: typeof STATIC_TOOLS[tool] === 'string' ? STATIC_TOOLS[tool] : null }
     rows.push(
       await guarded(`tool.${tool}`, () => {
         const pin = STATIC_TOOLS[tool]
@@ -1130,33 +1203,28 @@ export async function collect({ phaseArg = null, network = false, env = process.
   const repos = []
   const notes = [...scope.notes]
   for (const problem of targetProblems) notes.push(`unobserved: a target declaration was skipped (${problem})`)
+  const needTargets = []
   for (const target of declared) {
-    const usedBy = manifests.filter(manifest => manifest.target === target.name)
-    const taskIds = usedBy.map(manifest => manifest.task)
     const unreadIds = unreadTasks.map(entry => entry.id)
-    const extra = { requirement: requirements[`target.${target.name}`] }
-    repos.push([target.name, repoPath(target, env, home)])
-    let observed = null
-    let failure = null
-    if (usedBy.length > 0) {
-      try {
-        observed = observeTarget({ root, target, manifests: usedBy, env, home })
-        for (const finding of observed.run) {
-          if (finding.kind === 'snapshot-missing' || finding.kind === 'snapshot-unresolved') notes.push(`unobserved: ${finding.message}; run ${finding.fix}`)
-        }
-      } catch (error) {
-        failure = messageOf(error)
+    const checked = inspectTarget({ root, target, manifests, unreadTasks: unreadIds, env, home })
+    const { usedBy, observed, failure } = checked
+    repos.push([target.name, checked.repo])
+    if (observed) {
+      for (const finding of observed.run) {
+        if (finding.kind === 'snapshot-missing' || finding.kind === 'snapshot-unresolved') notes.push(`unobserved: ${finding.message}; run ${finding.fix}`)
       }
     }
+    if (usedBy.length > 0) {
+      needTargets.push({ target: target.name, manifests: usedBy, repo: checked.repo, fromVariable: fromVariable(target, env), checkout: observed?.findings ?? null, run: observed?.run ?? null })
+    }
+    rows.push(checked.row)
     if (failure !== null) {
-      rows.push(unobserved(`target.${target.name}`, `the check could not run: ${failure}`, extra))
       if (target.install) rows.push(unobserved(`deps.${target.name}`, `the check could not run: ${failure}`, { requirement: requirements[`deps.${target.name}`] }))
       continue
     }
-    rows.push(await guarded(`target.${target.name}`, () => targetRow({ target, repo: observed?.repo ?? repos.at(-1)[1], usedBy: taskIds, unreadTasks: unreadIds, findings: observed?.findings ?? [], pins: observed?.pins ?? [], taskCommits: observed?.taskCommits ?? [] }), extra))
     if (target.install) {
       rows.push(
-        await guarded(`deps.${target.name}`, () => depsRow({ target, usedBy: taskIds, unreadTasks: unreadIds, findings: observed?.run ?? [] }), { requirement: requirements[`deps.${target.name}`] })
+        await guarded(`deps.${target.name}`, () => depsRow({ target, usedBy: usedBy.map(manifest => manifest.task), unreadTasks: unreadIds, findings: observed?.run ?? [] }), { requirement: requirements[`deps.${target.name}`] })
       )
     }
   }
@@ -1231,7 +1299,14 @@ export async function collect({ phaseArg = null, network = false, env = process.
 
   for (const entry of unreadTasks) notes.push(`unobserved: ${entry.reason}, so the targets it would use are not checked for it`)
   if (unreadArms.length > 0) notes.push(`unobserved: in-scope arms with no readable arms/<name>/arm.json: ${list(unreadArms)}`)
-  return { header: headerLines({ root, repos, profile, scope }), notes, rows }
+  const needs = {
+    phase: scope.given ? (scope.phase?.id ?? null) : null,
+    profile: profileNeed({ exists, home }),
+    node: nodeNeed,
+    tools: Object.fromEntries(['claude', 'openspec', 'uv', 'jscpd', 'knip', 'eslint'].map(tool => [tool, toolNeeds[tool]])),
+    targets: needTargets
+  }
+  return { header: headerLines({ root, repos, profile, scope }), notes, rows, needs }
 }
 
 function parseArgs(argv) {

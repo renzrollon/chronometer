@@ -51,13 +51,13 @@ When you copy a command from the guide, **leave out the `operator$` or `runner$`
 |---|---|---|---|
 | A | your own account | Run `claude setup-token`. It opens a browser and prints a key starting `sk-ant-oat01-`. Save it in your password manager; it lasts a year. Then run `chmod 700 ~` so your home folder is private. | [What you need](operator-guide.md#what-you-need) |
 | B | your own account | Create the throwaway account and switch into it. You need admin rights for this. | [Create the account](operator-guide.md#create-the-account) |
-| C | throwaway account | Install the tools at the exact versions the guide lists: Node, uv, Claude Code, OpenSpec and three code-measuring tools. Takes about 30 minutes. | [Install Node, the tools and the profile](operator-guide.md#install-node-the-tools-and-the-profile) |
-| D | throwaway account | Download both repositories into `~/IdeaProjects/`, then sign out of GitHub with `gh auth logout`. Otherwise Claude could fetch the answer key from GitHub. | [1. Get the code](operator-guide.md#1-get-the-code) |
+| C | throwaway account | Download chronometer and kettle into `~/IdeaProjects/`, then sign out of GitHub with `gh auth logout`. Otherwise Claude could fetch the answer key from GitHub. If you were given kettle as a file (a "bundle") or a folder, skip its download: the setup script in step D takes it from there. | [1. Get the code](operator-guide.md#1-get-the-code) |
+| D | throwaway account | From the chronometer folder, run the setup script: `sh setup.sh`. It installs the tools at the exact versions the guide lists and builds the practice copies. It asks you to type `disposable`, asks where kettle is if it can't find it, and asks for a yes to its plan. Open a new window when it is done. The guide also has the same steps by hand. | [Run the setup script](operator-guide.md#run-the-setup-script) |
 | E | throwaway account, every new window | Paste the token. It is never saved to disk, so you do this again whenever you open a new window. | [The token, per session](operator-guide.md#the-token-per-session) |
 
 ## 2. What to run
 
-**You need:** a Mac or Linux machine, a Claude subscription, the tools from step C, and an afternoon.
+**You need:** a Mac or Linux machine, a Claude subscription, the tools from step D, and an afternoon.
 
 **About cost:** a subscription doesn't send you a bill. The dollar amounts below are estimates of what the same work would cost at API prices, and the budget caps use them. Runs still count against your plan's 5-hour and weekly usage limits.
 

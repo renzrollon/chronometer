@@ -46,6 +46,7 @@ const {
   builtinSkillsRow,
   checkoutVarsOf,
   claudeRow,
+  collect,
   countRows,
   depsRequirement,
   depsRow,
@@ -71,10 +72,12 @@ const {
   otherHomesRow,
   phaseConfigRow,
   probesRow,
+  profileNeed,
   redactShellText,
   requirementsFor,
   row,
   staticToolRow,
+  targetCheck,
   targetRequirement,
   targetRow,
   targetRowIds,
@@ -1658,6 +1661,91 @@ describe('main with several targets', () => {
     assert.match(result.byId['target.griddle'].detail, /tasks\/NOPE\/task\.json/)
     assert.match(result.stderr, /tasks\/NOPE\/task\.json could not be read/)
     rmSync(join(world.root, 'phases', 'e2e-ghost.json'))
+  })
+
+  // design D13: `collect` hands back the facts its rows were built from.
+  describe('needs', () => {
+    const zshHere = path => path === '/bin/zsh' || existsSync(path)
+    const stubLogin = () => ({ status: 0, stdout: '/stub/bin/node\nv99.0.0\n', stderr: '' })
+
+    test('a plan-mode phase on a kettle task needs no uv and no openspec, the phase CLI, and one target', async () => {
+      const root = makeRoot('needs-plan', { phases: { 'e2e-needs-plan': { arms: ['plan-mode'], tasks: ['T1'] } } })
+      const { needs } = await collect({ phaseArg: 'e2e-needs-plan', env: envFor(root), exists: noLoginShell })
+      assert.equal(needs.phase, 'e2e-needs-plan')
+      assert.deepEqual(needs.tools.uv, { needed: false, pin: null })
+      assert.deepEqual(needs.tools.openspec, { needed: false, pin: null })
+      assert.deepEqual(needs.tools.claude, { needed: true, pin: CLI })
+      for (const tool of ['jscpd', 'knip', 'eslint']) assert.deepEqual(needs.tools[tool], { needed: true, pin: STATIC_PINS[tool] })
+      assert.equal(needs.targets.length, 1)
+      const [kettle] = needs.targets
+      assert.equal(kettle.target, 'kettle')
+      assert.deepEqual(kettle.manifests.map(manifest => manifest.task), ['T1'])
+      assert.equal(kettle.repo, join(world.base, 'no-kettle'))
+      assert.equal(kettle.fromVariable, true)
+      assert.ok(kettle.checkout.some(finding => finding.kind === 'checkout-missing'))
+      assert.ok(Array.isArray(kettle.run))
+      const unset = await collect({ phaseArg: 'e2e-needs-plan', env: envFor(root, { KETTLE_REPO: '' }), exists: noLoginShell })
+      assert.equal(unset.needs.targets[0].fromVariable, false)
+      assert.equal(unset.needs.targets[0].repo, join(world.home, 'IdeaProjects', 'kettle'))
+    })
+
+    test('arms that pin two OpenSpec versions give openspec a null pin; one pin gives that pin', async () => {
+      const root = makeRoot('needs-pins', { phases: { 'e2e-needs-two': { arms: ['openspec', 'interlock'], tasks: ['T1'] }, 'e2e-needs-one': { arms: ['openspec'], tasks: ['T1'] } } })
+      const arm = join(root, 'arms', 'openspec', 'arm.json')
+      writeFileSync(arm, JSON.stringify({ ...JSON.parse(readFileSync(arm, 'utf8')), pins: { openspec: '2.4.0' } }))
+      const two = await collect({ phaseArg: 'e2e-needs-two', env: envFor(root), exists: noLoginShell })
+      assert.deepEqual(two.needs.tools.openspec, { needed: true, pin: null })
+      assert.equal(two.rows.find(entry => entry.id === 'tool.openspec').status, 'fail')
+      const one = await collect({ phaseArg: 'e2e-needs-one', env: envFor(root), exists: noLoginShell })
+      assert.deepEqual(one.needs.tools.openspec, { needed: true, pin: '2.4.0' })
+    })
+
+    test('a target whose floor is above the running Node gives that floor; tool.node passes with the PATH option and a stub node at it, and fails without it', async () => {
+      const floorNode = join(world.base, 'floor-node')
+      mkdirSync(floorNode)
+      writeFileSync(join(floorNode, 'node'), '#!/bin/sh\necho v99.0.0\n')
+      chmodSync(join(floorNode, 'node'), 0o755)
+      const env = envFor(roots.future, { FUTURE_REPO: griddle.repo })
+      const base = { phaseArg: 'e2e-future', env, exists: zshHere, loginSpawn: stubLogin }
+      const without = await collect(base)
+      assert.deepEqual(without.needs.node, { floor: '99.0.0', setBy: ['target future'] })
+      const failing = without.rows.find(entry => entry.id === 'tool.node')
+      assert.equal(failing.status, 'fail', 'A newer Node than the one running the setup')
+      assert.ok(failing.detail.includes(`doctor PATH: ${process.execPath} ${process.version.slice(1)}`), failing.detail)
+      const withPath = await collect({ ...base, nodePath: [floorNode, env.PATH].join(delimiter) })
+      const passing = withPath.rows.find(entry => entry.id === 'tool.node')
+      assert.equal(passing.status, 'pass', passing.detail)
+      assert.ok(passing.detail.includes(`doctor PATH: ${join(floorNode, 'node')} 99.0.0`), passing.detail)
+      assert.deepEqual(withPath.needs.node, without.needs.node)
+    })
+
+    test('the exported target check fails for a checkout that holds the pinned ref and lacks a task source commit', () => {
+      const target = { ...GRIDDLE, name: 'pinned', repo: { env: 'PINNED_REPO', default: join(world.base, 'no-pinned') }, snapshots: { start: { ref: 'main', commit: griddle.base.slice(0, 12) } } }
+      const env = envFor(roots.two, { PINNED_REPO: griddle.repo })
+      const manifest = commit => ({ task: 'P1', target: 'pinned', snapshot: 'start', commit })
+      const missing = targetCheck({ target, manifests: [manifest('f'.repeat(40))], env })
+      assert.equal(missing.id, 'target.pinned')
+      assert.equal(missing.status, 'fail')
+      assert.ok(missing.detail.includes(`${griddle.repo}: the task source commit fffffff is missing`), missing.detail)
+      assert.ok(!missing.detail.includes('main'), 'the pinned ref resolves')
+      const held = targetCheck({ target, manifests: [manifest(griddle.base)], env })
+      assert.equal(held.status, 'pass', held.detail)
+      const unused = targetCheck({ target, manifests: [], env })
+      assert.equal(unused.status, 'n/a')
+    })
+
+    test('~/.bash_login without ~/.bash_profile gives sourceFrom as that file; the other shells have none', async () => {
+      const home = newHome()
+      writeFileSync(join(home, '.bash_login'), 'true\n')
+      const noZsh = path => path === '/bin/bash' || path === join(home, '.bash_login')
+      assert.deepEqual(profileNeed({ exists: noZsh, home }), { shell: 'bash', file: '.profile', sourceFrom: '.bash_login' })
+      const { needs } = await collect({ phaseArg: 'e2e-pv', env: doctorEnv({ home }), exists: noZsh, loginSpawn: () => ({ status: 1, stdout: '', stderr: '' }) })
+      assert.deepEqual(needs.profile, { shell: 'bash', file: '.profile', sourceFrom: '.bash_login' })
+      const both = path => path === '/bin/bash' || path === join(home, '.bash_login') || path === join(home, '.bash_profile')
+      assert.equal(profileNeed({ exists: both, home }).sourceFrom, '.bash_profile')
+      assert.deepEqual(profileNeed({ exists: path => path === '/bin/zsh', home }), { shell: 'zsh', file: '.zprofile', sourceFrom: null })
+      assert.deepEqual(profileNeed({ exists: () => false, home }), { shell: null, file: null, sourceFrom: null })
+    })
   })
 })
 

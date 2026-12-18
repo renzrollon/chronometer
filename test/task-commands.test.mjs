@@ -16,7 +16,7 @@ import { after, describe, test } from 'node:test'
 
 import { main as gradeMain } from '../bin/grade.mjs'
 import { main as targetsMain } from '../bin/targets.mjs'
-import { main, oracleCacheFile, runOracleSuite } from '../bin/tasks.mjs'
+import { main, oracleCacheFile, oracleCached, oracleCheck, runOracleSuite } from '../bin/tasks.mjs'
 import { CODE_ROOT, loadTargets } from '../lib/targets.mjs'
 
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'chrono-task-commands-')))
@@ -279,6 +279,36 @@ describe('oracle cache and snapshots are per target', () => {
     assert.match(id, new RegExp(`^${f.base.slice(0, 12)}-[0-9a-f]{8}$`))
     assert.ok(existsSync(join(snapshots, id, 'app', 'src', 'thing.mjs')))
     assert.equal(readFileSync(join(snapshots, id, 'app', 'src', 'thing.mjs'), 'utf8'), SOURCE_BASE)
+  })
+})
+
+describe('oracleCached: whether oracleCheck would reuse a pass, asked without running anything', () => {
+  const manifest = { task: 'fx-1', snapshot: 's', hidden: ['a.test.mjs'], sha256: { 'a.test.mjs': 'a'.repeat(64) } }
+  const dir = join(TMP, 'oracle-cached')
+  const cacheFile = join(dir, 'oracle-cache.json')
+  const pass = () => oracleCheck({ manifest, snapshotHash: 'h1', cacheFile, run: async () => ({ passed: true, output: '' }) })
+
+  test('with no cache file it is false and no file appears', () => {
+    const missing = join(dir, 'none', 'oracle-cache.json')
+    assert.equal(oracleCached({ manifest, snapshotHash: 'h1', cacheFile: missing }), false)
+    assert.equal(existsSync(missing), false)
+    assert.equal(oracleCached({ manifest, snapshotHash: 'h1', cacheFile: undefined }), false)
+  })
+
+  test('after a cached pass it is true, and false for another snapshot hash or another manifest', async () => {
+    assert.equal((await pass()).passed, true)
+    const before = readFileSync(cacheFile)
+    assert.equal(oracleCached({ manifest, snapshotHash: 'h1', cacheFile }), true)
+    assert.deepEqual(readFileSync(cacheFile), before, 'a true answer writes nothing')
+    assert.equal(oracleCached({ manifest, snapshotHash: 'h2', cacheFile }), false)
+    assert.deepEqual(readFileSync(cacheFile), before, 'a false answer writes nothing')
+    assert.equal(oracleCached({ manifest: { ...manifest, hidden: [] }, snapshotHash: 'h1', cacheFile }), false)
+    assert.deepEqual(readFileSync(cacheFile), before)
+  })
+
+  test('it agrees with oracleCheck: a call that is true is the call that reuses the pass', async () => {
+    const reused = await oracleCheck({ manifest, snapshotHash: 'h1', cacheFile, run: async () => { throw new Error('must not run') } })
+    assert.equal(reused.cached, true)
   })
 })
 
