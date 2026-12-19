@@ -64,10 +64,18 @@ while [ $# -gt 0 ]; do
     --prefix) prefix="$2"; shift; mkdir -p "$prefix/bin" ;;
     @anthropic-ai/claude-code@*) cp '${stubs}/claude' "$prefix/bin/claude" ;;
     jscpd@*|knip@*|eslint@*) cp '${stubs}/'"\${1%@*}" "$prefix/bin/" ;;
+    typescript@*) rm -rf "$prefix/node_modules/@typescript-eslint/parser/node_modules/typescript" "$prefix/node_modules/eslint-plugin-sonarjs/node_modules/typescript"; mkdir -p "$prefix/node_modules/typescript"; echo '{"version":"'"\${1##*@}"'"}' > "$prefix/node_modules/typescript/package.json" ;; # the one copy that both load (design 4: checked, see Context)
+    eslint-plugin-sonarjs@*|@typescript-eslint/parser@*) mkdir -p "$prefix/node_modules/\${1%@*}"; echo '{"version":"'"\${1##*@}"'"}' > "$prefix/node_modules/\${1%@*}/package.json" ;;
   esac
   shift
 done
 `
+
+const LINT = ['eslint-plugin-sonarjs', '@typescript-eslint/parser', 'typescript']
+/** The three lint packages as folders with only a package.json, at their pins unless `versions` says otherwise, as npm leaves them beside eslint. */
+function lintPackagesAt(modules, versions = {}) {
+  for (const name of LINT) write(join(modules, name, 'package.json'), `${JSON.stringify({ name, version: versions[name] ?? STATIC[name] })}\n`)
+}
 
 function phaseOf(id, work, overrides = {}) {
   return {
@@ -81,7 +89,7 @@ function phaseOf(id, work, overrides = {}) {
  * `ready`: the profile block, the tools and the checkout are in place and the task is prepared.
  * `answer`: the result of a harness command in place of running it, or nothing.
  */
-function world({ ready = false, checkout = ready, loginFile = '.zprofile', allowed, node, install = false, tasks = { 'fx-1': 'start' }, phase = {}, answer = () => undefined } = {}) {
+function world({ ready = false, lintPackages = true, checkout = ready, loginFile = '.zprofile', allowed, node, install = false, tasks = { 'fx-1': 'start' }, phase = {}, answer = () => undefined } = {}) {
   const base = mkdtempSync(join(TMP, 'w-'))
   const home = join(base, 'homes', 'me')
   const root = join(base, 'root')
@@ -104,6 +112,7 @@ function world({ ready = false, checkout = ready, loginFile = '.zprofile', allow
   if (ready) {
     writeFileSync(join(home, '.zprofile'), `${profileBlock()}\n`)
     for (const tool of TOOLS) write(join(home, '.npm-global', 'bin', tool), toolStub(logs, tool), 0o755)
+    if (lintPackages) lintPackagesAt(join(home, '.npm-global', 'node_modules'))
     cpSync(preparedCache(), join(root, '.cache'), { recursive: true })
   }
 
@@ -147,7 +156,7 @@ function makePartial(dest, full) {
 const SNAPSHOT = 'node targets/fixture/snapshot.mjs start'
 const ORACLE = 'node bin/tasks.mjs oracle fx-1'
 const GRADE = 'node bin/grade.mjs oracle fx-1'
-const NPM = `npm install --global --prefix ~/.npm-global @anthropic-ai/claude-code@${CLI} jscpd@${STATIC.jscpd} knip@${STATIC.knip} eslint@${STATIC.eslint}`
+const NPM = `npm install --global --prefix ~/.npm-global @anthropic-ai/claude-code@${CLI} jscpd@${STATIC.jscpd} knip@${STATIC.knip} eslint@${STATIC.eslint} ${LINT.map(name => `${name}@${STATIC[name]}`).join(' ')}`
 const isClone = line => line.startsWith('git ')
 const listOf = (text, heading) => text.slice(text.lastIndexOf(`${heading}:`)).split('\n\n')[0]
 const changed = w => ({ home: treeOf(w.home), root: treeOf(w.root) })
@@ -308,6 +317,40 @@ describe('The plan is shown before it is carried out', () => {
     assert.deepEqual(result.commands, [GRADE])
     assert.deepEqual(result.downloads, [])
     assert.deepEqual(changed(w), before)
+  })
+})
+
+describe('The lint packages are installed with eslint', () => {
+  const PACKAGES_ONLY = `npm install --global --prefix ~/.npm-global ${LINT.map(name => `${name}@${STATIC[name]}`).join(' ')}`
+
+  test('A runner set up before the packages were pinned: one npm step names the three, no eslint, and the row passes after it', async () => {
+    const w = world({ ready: true, lintPackages: false })
+    const result = await w.run(['--yes'])
+    assert.equal(result.code, 0, result.text)
+    assert.deepEqual(result.commands, [PACKAGES_ONLY, GRADE])
+    assert.ok(!result.commands[0].includes('eslint@'), 'eslint itself is at its pin and is not installed again')
+    assert.equal(result.rows['tool.eslint-packages'], 'pass', result.text)
+    assert.ok(!listOf(result.text, 'For you to do').includes('tool.eslint-packages'), 'the row is not left for a person')
+    assert.ok(!listOf(result.text, 'Left for the run').includes('tool.eslint-packages'))
+  })
+
+  test('A package off its pin is replaced by the same command, and the packages already at their pins leave no step', async () => {
+    const w = world({ ready: true, lintPackages: false })
+    lintPackagesAt(join(w.home, '.npm-global', 'node_modules'), { typescript: '5.9.3' })
+    write(join(w.home, '.npm-global', 'node_modules', '@typescript-eslint', 'parser', 'node_modules', 'typescript', 'package.json'), '{"version":"5.9.3"}\n')
+    const result = await w.run(['--yes'])
+    assert.deepEqual(result.commands, [PACKAGES_ONLY, GRADE])
+    assert.equal(result.rows['tool.eslint-packages'], 'pass', result.text)
+    const again = await w.run()
+    assert.deepEqual(again.commands, [GRADE], 'at their pins, the plan holds no step that names them')
+  })
+
+  test('A fresh account: one npm command installs eslint and the three packages together', async () => {
+    const w = world()
+    const result = await w.run(['--dry-run', '--source', `fixture=${FULL.repo}`], { answers: ['disposable'] })
+    const npm = new Set(result.text.split('\n').filter(line => line.includes('npm install --global')).map(line => line.trim()))
+    assert.equal(npm.size, 1, 'one command')
+    assert.ok([...npm][0].endsWith(`eslint@${STATIC.eslint} ${LINT.map(name => `${name}@${STATIC[name]}`).join(' ')}`), [...npm][0])
   })
 })
 

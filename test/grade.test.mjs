@@ -17,7 +17,7 @@
 //                        A stored run dir holds meta.json {baseline, gradingBase, head, commits[{sha, subject}]
 //                        newest first, remotes, worktrees, oracle?} and run.bundle.
 //   lib/runners/node-test.mjs  argv({files}) -> argv array running `node --test` on exactly those files
-//   graders/static-tools.json   {"jscpd": "5.4.0", "knip": "6.40.0", "eslint": "10.12.0"}
+//   graders/static-tools.json   the three tools and the three lint packages with their pins (task 2.2 of measure-code-quality)
 //   lib/grade-run.mjs    gradeRun({runDir, snapshotDir, hiddenDir, hiddenPaths, allowed, workRoot})
 //                        -> {criteria, tally}. Reads CHRONOMETER_DISPOSABLE_RUNNER and PATH from
 //                        process.env at call time; tools run with cwd set to the checkout.
@@ -29,10 +29,12 @@
 
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { execFileSync, spawnSync } from 'node:child_process'
 import {
   appendFileSync,
   chmodSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -54,9 +56,11 @@ import { createWorkdir, rebuildRun, writeBundle } from '../lib/workdir.mjs'
 import { outcomeFields, verdict } from '../graders/hidden.mjs'
 import { argv as nodeTestArgv } from '../lib/runners/node-test.mjs'
 import { gradeScope } from '../graders/scope.mjs'
-import { gradeRun, oracleFailures } from '../lib/grade-run.mjs'
+import { main as gradeMain } from '../bin/grade.mjs'
+import { gradeRun, oracleFailures, tallyGraded } from '../lib/grade-run.mjs'
+import { MEASUREMENT_IDS } from '../lib/change-quality.mjs'
 import { loadTargets } from '../lib/targets.mjs'
-import { STATIC_TOOLS, gradeDuplication } from '../graders/static.mjs'
+import { ESLINT_CONFIG, JSCPD_FORMATS, SPANS_RULE_ID, STATIC_TOOLS, gradeDuplication, gradeStatic, lintPackageProblems, lintPackageVersions, maxComplexity, measureStatic, parseLintFiles } from '../graders/static.mjs'
 
 // --- scaffolding -------------------------------------------------------------
 
@@ -119,11 +123,17 @@ function writeTree(dir, files) {
   }
 }
 
-function executable(dir, name, body) {
+/**
+ * A fake tool. It is run once here, before any grader times it: the first exec of a new file can
+ * take longer than a grader's timeout while several suites run (macOS scans it), which would time
+ * out the wrong command. `warm` is an argument list that the fake answers at once and without effect.
+ */
+function executable(dir, name, body, { warm = ['--version'] } = {}) {
   mkdirSync(dir, { recursive: true })
   const file = join(dir, name)
   writeFileSync(file, body)
   chmodSync(file, 0o755)
+  execFileSync(file, warm, { stdio: 'ignore' })
   return dir
 }
 
@@ -221,7 +231,23 @@ const CHECKOUTS = join(ROOT, 'checkouts')
 const NODE_BIN = join(ROOT, 'node-bin')
 const PATH_PLAIN = [NODE_BIN, dirname(execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()), '/usr/bin', '/bin'].join(':')
 
-function fakeEslint(dir, versionLine) {
+/**
+ * The lint packages an eslint at `dir/eslint` resolves, each as a folder with only a `package.json`
+ * at its pin (a fake eslint is no node program, so the packages stand beside it). `omit` leaves
+ * some out, `versions` sets another version, and `privateTypescript` puts a copy of `typescript`
+ * of its own under the parser (`parser`) or under the plugin (`plugin`).
+ */
+function lintPackages(dir, { omit = [], versions = {}, privateTypescript = {} } = {}) {
+  const put = (folder, name, version) => writeTree(folder, { 'package.json': JSON.stringify({ name, version }) + '\n' })
+  for (const name of ['eslint-plugin-sonarjs', '@typescript-eslint/parser', 'typescript']) {
+    if (!omit.includes(name)) put(join(dir, 'node_modules', name), name, versions[name] ?? STATIC_TOOLS[name])
+  }
+  if (privateTypescript.parser) put(join(dir, 'node_modules', '@typescript-eslint', 'parser', 'node_modules', 'typescript'), 'typescript', privateTypescript.parser)
+  if (privateTypescript.plugin) put(join(dir, 'node_modules', 'eslint-plugin-sonarjs', 'node_modules', 'typescript'), 'typescript', privateTypescript.plugin)
+}
+
+function fakeEslint(dir, versionLine, packages = {}) {
+  lintPackages(dir, packages)
   return executable(
     dir,
     'eslint',
@@ -365,6 +391,26 @@ describe('criterion records', () => {
     ]
     assert.deepEqual(tallyCriteria(list), { met: 2, applicable: 4, notApplicable: 1, unobserved: 1 })
     assert.deepEqual(tallyCriteria([]), { met: 0, applicable: 0, notApplicable: 0, unobserved: 0 })
+  })
+
+  it('tallies a graded run with its measurements apart: one that was taken is not met, one that was not is not unobserved', () => {
+    const list = [
+      criterion('integrity', { status: STATUS.PASS }),
+      criterion('scope', { status: STATUS.FAIL }),
+      criterion('own-suite', { status: STATUS.UNOBSERVED, detail: 'the dependency copy is not available' }),
+      criterion('changelog', { status: STATUS.NOT_APPLICABLE }),
+      criterion('artifacts', { status: STATUS.PASS }),
+      criterion('duplication', { status: STATUS.UNOBSERVED, detail: 'jscpd not found on PATH' }),
+      criterion('unused-exports', { status: STATUS.PASS }),
+      criterion('complexity', { status: STATUS.PASS }),
+      criterion('change-complexity', { status: STATUS.PASS }),
+      criterion('change-duplication', { status: STATUS.UNOBSERVED, detail: 'jscpd not found on PATH' })
+    ]
+    assert.deepEqual(tallyGraded(list), { met: 1, applicable: 3, notApplicable: 1, unobserved: 1, measured: 4, unmeasured: 2 })
+    assert.deepEqual(tallyGraded([]), { met: 0, applicable: 0, notApplicable: 0, unobserved: 0, measured: 0, unmeasured: 0 })
+    assert.deepEqual(tallyGraded(undefined), tallyGraded([]))
+    // every measurement id is kept out, so a new one cannot enter the pass count unseen
+    assert.equal(tallyGraded(MEASUREMENT_IDS.map((id) => criterion(id, { status: STATUS.PASS }))).met, 0)
   })
 })
 
@@ -642,9 +688,18 @@ describe('hidden-test command and tool pins', () => {
     assert.ok(!argv.some((part) => /npm|package\.json/.test(part)))
   })
 
-  it('graders/static-tools.json pins the three static tools', () => {
+  // outcome-grading: Static deltas, Lint packages at their pins. The three lint packages are pinned
+  // beside the three tools (measure-code-quality design 4, D7).
+  it('graders/static-tools.json pins the three static tools and the three lint packages', () => {
     const pins = JSON.parse(readFileSync(join(REPO, 'graders/static-tools.json'), 'utf8'))
-    assert.deepEqual(pins, { jscpd: '5.4.0', knip: '6.40.0', eslint: '10.12.0' })
+    assert.deepEqual(pins, {
+      jscpd: '5.4.0',
+      knip: '6.40.0',
+      eslint: '10.12.0',
+      'eslint-plugin-sonarjs': '4.2.3',
+      '@typescript-eslint/parser': '8.76.0',
+      typescript: '6.0.3'
+    })
   })
 })
 
@@ -758,7 +813,13 @@ describe('hidden fail-to-pass and pass-to-pass', () => {
       assert.equal(c.met, c.status === 'pass' ? true : c.status === 'n/a' ? null : false, c.id)
       if (c.status === 'unobserved') assert.ok(c.detail && c.detail.length > 0, c.id + ' carries no reason')
     }
-    assert.deepEqual(result.tally, tallyCriteria(result.criteria))
+    // the measurements are counted apart: the four counts are those of the judged criteria alone
+    const judged = result.criteria.filter((c) => !MEASUREMENT_IDS.includes(c.id))
+    const measurements = result.criteria.filter((c) => MEASUREMENT_IDS.includes(c.id))
+    assert.equal(measurements.length, MEASUREMENT_IDS.length, 'every measurement is among the criteria')
+    assert.deepEqual(result.tally, tallyGraded(result.criteria))
+    assert.deepEqual(result.tally, { ...tallyCriteria(judged), measured: measurements.filter((c) => c.status === 'pass').length, unmeasured: measurements.filter((c) => c.status !== 'pass').length })
+    assert.equal(result.tally.met, judged.filter((c) => c.status === 'pass').length, 'no measurement is counted as met')
   })
 
   it('records 7 of 9 as fraction 7/9, all-or-nothing fail, and the two failing names', async () => {
@@ -1282,6 +1343,63 @@ describe('static deltas', () => {
     assert.ok(c.detail.includes('eslint') && c.detail.includes('v10.12.0'), c.detail)
   })
 
+  // outcome-grading, Measurement criteria read measured, "The grade command prints measured": the line of
+  // bin/grade.mjs prints the word for a measurement that was taken, and no pass follows one
+  it('prints complexity=measured and artifacts=measured on the line of bin/grade.mjs', async () => {
+    const root = join(ROOT, 'cli-root')
+    const sha = (text) => createHash('sha256').update(text).digest('hex')
+    const hiddenText = HIDDEN_SOLD_OUT['test/sold-out.test.mjs']
+    mkdirSync(join(root, 'arms'), { recursive: true })
+    cpSync(join(ARMS_ROOT, 'arms'), join(root, 'arms'), { recursive: true })
+    mkdirSync(join(root, 'tasks', 'T1'), { recursive: true })
+    writeFileSync(join(root, 'tasks', 'T1', 'task.json'), JSON.stringify({ task: 'T1', target: 'kettle', snapshot: 'baseline', commit: '4a65c70', hidden: ['test/sold-out.test.mjs'], sha256: { 'test/sold-out.test.mjs': sha(hiddenText) } }) + '\n')
+    writeFileSync(join(root, 'tasks', 'T1', 'allowed.txt'), ALLOWED.join('\n') + '\n')
+    writeTree(join(root, '.cache', 'kettle', 'T1'), HIDDEN_SOLD_OUT)
+    cpSync(SNAPSHOT, join(root, '.cache', 'kettle', 'snapshots', 'baseline'), { recursive: true })
+
+    const runDir = await staticRun()
+    const bin = fakeEslint(join(ROOT, 'bin-eslint-cli'), 'v10.12.0')
+    const lines = []
+    const code = await withEnv(
+      { PATH: bin + ':' + PATH_PLAIN, CHRONOMETER_DISPOSABLE_RUNNER: '1', CHRONOMETER_ROOT: root },
+      () => gradeMain(['run', runDir, '--task', 'T1', '--work-root', CHECKOUTS], { env: process.env, log: (line) => lines.push(line) })
+    )
+    assert.equal(code, 0, lines.join('\n'))
+    const line = lines.find((l) => l.includes('complexity='))
+    assert.ok(line, lines.join('\n'))
+    assert.match(line, /\bcomplexity=measured\b/)
+    assert.match(line, /\bartifacts=measured\b/)
+    assert.match(line, /\bchange-complexity=(measured|unobserved)\b/)
+    assert.match(line, /\bchange-duplication=unobserved\b/)
+    for (const id of ['artifacts', 'duplication', 'unused-exports', 'complexity', 'change-complexity', 'change-duplication']) {
+      assert.doesNotMatch(line, new RegExp(`\\b${id}=pass\\b`), id)
+    }
+  })
+
+  // outcome-grading, Change complexity, "The base tree cannot be measured": a grading base that cannot be
+  // checked out leaves the three whole-tree criteria unobserved with that reason, and the two per-change
+  // criteria are still graded, from HEAD, with a reason of their own
+  it('still grades the two per-change criteria when the grading base cannot be checked out', async () => {
+    const source = await staticRun()
+    const runDir = join(ROOT, 'run-base-missing')
+    cpSync(source, runDir, { recursive: true })
+    const metaFile = join(runDir, 'meta.json')
+    const meta = JSON.parse(readFileSync(metaFile, 'utf8'))
+    writeFileSync(metaFile, JSON.stringify({ ...meta, gradingBase: 'f'.repeat(40) }, null, 2) + '\n')
+    const bin = fakeEslint(join(ROOT, 'bin-eslint-nobase'), 'v10.12.0')
+    const result = await grade(runDir, { path: bin + ':' + PATH_PLAIN })
+    for (const id of ['duplication', 'unused-exports', 'complexity']) {
+      assert.equal(byId(result, id).status, 'unobserved', id)
+      assert.match(byId(result, id).detail, /could not be checked out/, id)
+    }
+    for (const id of ['change-complexity', 'change-duplication']) {
+      const c = byId(result, id)
+      assert.equal(c.status, 'unobserved', id)
+      assert.ok(c.detail && c.detail.length > 0, id)
+    }
+    assert.equal(byId(result, 'change-duplication').detail, 'jscpd not found on PATH', 'jscpd was asked about HEAD, not skipped')
+  })
+
   it('is unobserved when the tool reports a version other than its pin, naming both', async () => {
     const bin = fakeEslint(join(ROOT, 'bin-eslint-drift'), 'v9.9.0')
     const c = byId(await grade(await staticRun(), { path: bin + ':' + PATH_PLAIN }), 'complexity')
@@ -1290,8 +1408,7 @@ describe('static deltas', () => {
   })
 
   // A jscpd that answers --version with its pin, writes a clean report into --output, then runs `tail`.
-  // It is run once with --warm first: the first exec of a new file can take longer than the timeout
-  // (macOS scans it), which would time out the wrong command.
+  // Its first run (see `executable`) is with --warm, because a test here makes --version hang.
   const fakeJscpd = (dir, { version = `echo ${STATIC_TOOLS.jscpd}`, tail = 'exit 0' } = {}) => {
     executable(
       dir,
@@ -1301,9 +1418,9 @@ describe('static deltas', () => {
         `if [ "$1" = "--version" ]; then ${version}; exit 0; fi\n` +
         'out=""; prev=""\nfor a in "$@"; do [ "$prev" = "--output" ] && out="$a"; prev="$a"; done\n' +
         'mkdir -p "$out"\nprintf \'{"statistics":{"total":{"duplicatedLines":0,"percentage":0}}}\' > "$out/jscpd-report.json"\n' +
-        `${tail}\n`
+        `${tail}\n`,
+      { warm: ['--warm'] }
     )
-    execFileSync(join(dir, 'jscpd'), ['--warm'])
     return dir
   }
   const duplication = (bin) =>
@@ -1324,6 +1441,425 @@ describe('static deltas', () => {
     const c = duplication(fakeJscpd(join(ROOT, 'bin-jscpd-version-hang'), { version: 'exec sleep 5' }))
     assert.equal(c.status, STATUS.UNOBSERVED)
     assert.match(c.detail, /^jscpd --version did not finish: timed out after 1000 ms/)
+  })
+})
+
+// --- the whole-tree side of the per-change measures ----------------------------------
+// outcome-grading: Static deltas, Lint packages at their pins (measure-code-quality tasks 2.2).
+// Fake tools only; the case that needs the real ones skips without them.
+
+const complexityOf = (result) => result.criteria.find((c) => c.id === 'complexity')
+
+describe('lint packages at their pins', () => {
+  let counter = 0
+  const tree = (files = {}) => {
+    const dir = join(ROOT, `lint-tree-${counter++}`)
+    mkdirSync(dir, { recursive: true })
+    writeTree(dir, files)
+    return dir
+  }
+  // an eslint that prints the report in the tree it runs in, or fails when the tree holds FAIL
+  const reportEslint = (name, packages) => {
+    const dir = join(ROOT, `bin-${name}`)
+    lintPackages(dir, packages)
+    return executable(
+      dir,
+      'eslint',
+      '#!/bin/sh\n' +
+        'if [ "$1" = "--version" ]; then echo v' + STATIC_TOOLS.eslint + '; exit 0; fi\n' +
+        'if [ -e "$PWD/FAIL" ]; then echo "Oops, something went wrong" >&2; exit 2; fi\n' +
+        'cat "$PWD/eslint.json"\nexit 1\n'
+    )
+  }
+  const complexityReport = (...messages) => JSON.stringify([{ filePath: '/x/src/a.mjs', messages: messages.map((message) => ({ ruleId: 'complexity', severity: 2, message })) }])
+  const run = (bin, dirs = {}, options = {}) => {
+    const baseDir = dirs.baseDir ?? tree({ 'eslint.json': complexityReport("Function 'a' has a complexity of 2. Maximum allowed is 0.") })
+    const headDir = dirs.headDir ?? tree({ 'eslint.json': complexityReport("Function 'a' has a complexity of 5. Maximum allowed is 0.") })
+    return measureStatic({ baseDir, headDir, parentEnv: { PATH: bin + ':' + PATH_PLAIN }, timeoutMs: 5000, target: { name: 'fixt', staticTools: ['eslint'] }, ...options })
+  }
+
+  it('measures complexity when every package is at its pin, and records what it found', () => {
+    const result = run(reportEslint('pins-ok'))
+    const c = complexityOf(result)
+    assert.equal(c.status, STATUS.PASS, c.detail)
+    assert.deepEqual([c.base, c.head, c.delta], [2, 5, 3])
+    assert.deepEqual(c.lintPackages, {
+      'eslint-plugin-sonarjs': STATIC_TOOLS['eslint-plugin-sonarjs'],
+      '@typescript-eslint/parser': STATIC_TOOLS['@typescript-eslint/parser'],
+      typescript: { parser: STATIC_TOOLS.typescript, plugin: STATIC_TOOLS.typescript }
+    })
+  })
+
+  it('is unobserved, with a reason that names the package, when eslint-plugin-sonarjs is missing', () => {
+    const result = run(reportEslint('pin-missing-plugin', { omit: ['eslint-plugin-sonarjs'] }))
+    const c = complexityOf(result)
+    assert.equal(c.status, STATUS.UNOBSERVED)
+    assert.match(c.detail, /eslint-plugin-sonarjs not found beside eslint \(pin 4\.2\.3\)/)
+    assert.equal(c.delta, undefined)
+    assert.equal(result.outputs.eslint.status, 'unobserved', 'eslint is not run when a package is missing')
+    assert.equal(result.outputs.eslint.base, undefined)
+  })
+
+  it('is unobserved when the parser is missing', () => {
+    const c = complexityOf(run(reportEslint('pin-missing-parser', { omit: ['@typescript-eslint/parser'] })))
+    assert.equal(c.status, STATUS.UNOBSERVED)
+    assert.match(c.detail, /@typescript-eslint\/parser not found beside eslint \(pin 8\.76\.0\)/)
+  })
+
+  it('is unobserved when a package is at another version, with the version found and the pin', () => {
+    const c = complexityOf(run(reportEslint('pin-drift-parser', { versions: { '@typescript-eslint/parser': '8.0.1' } })))
+    assert.equal(c.status, STATUS.UNOBSERVED)
+    assert.match(c.detail, /@typescript-eslint\/parser 8\.0\.1 is not its pin 8\.76\.0/)
+  })
+
+  it('is unobserved when the typescript that the parser loads is another version, naming typescript, the version and the pin', () => {
+    const c = complexityOf(run(reportEslint('pin-private-parser-ts', { privateTypescript: { parser: '5.9.3' } })))
+    assert.equal(c.status, STATUS.UNOBSERVED)
+    assert.match(c.detail, /typescript as @typescript-eslint\/parser loads it 5\.9\.3 is not its pin 6\.0\.3/)
+    assert.doesNotMatch(c.detail, /as eslint-plugin-sonarjs loads it/, 'the copy the plugin loads is at its pin')
+  })
+
+  it('is unobserved when the typescript that the plugin loads is another version', () => {
+    const c = complexityOf(run(reportEslint('pin-private-plugin-ts', { privateTypescript: { plugin: '5.9.3' } })))
+    assert.equal(c.status, STATUS.UNOBSERVED)
+    assert.match(c.detail, /typescript as eslint-plugin-sonarjs loads it 5\.9\.3 is not its pin 6\.0\.3/)
+  })
+
+  it('names every package that is off, in one reason', () => {
+    const c = complexityOf(run(reportEslint('pin-two-off', { omit: ['typescript'], versions: { 'eslint-plugin-sonarjs': '4.0.0' } })))
+    assert.equal(c.status, STATUS.UNOBSERVED)
+    assert.match(c.detail, /eslint-plugin-sonarjs 4\.0\.0 is not its pin 4\.2\.3/)
+    assert.match(c.detail, /typescript as @typescript-eslint\/parser loads it not found beside eslint \(pin 6\.0\.3\)/)
+  })
+
+  it('reads the versions beside the real path of the eslint program, a symlink included', () => {
+    const real = reportEslint('pin-real')
+    const link = join(ROOT, 'bin-pin-link')
+    mkdirSync(link, { recursive: true })
+    symlinkSync(join(real, 'eslint'), join(link, 'eslint'))
+    assert.equal(lintPackageVersions(join(link, 'eslint'))['eslint-plugin-sonarjs'], STATIC_TOOLS['eslint-plugin-sonarjs'])
+  })
+
+  it('finds nothing for an eslint that is not there, and the problems then name every package', () => {
+    const found = lintPackageVersions(join(ROOT, 'no-such-dir', 'eslint'))
+    assert.deepEqual(found, { 'eslint-plugin-sonarjs': null, '@typescript-eslint/parser': null, typescript: { parser: null, plugin: null } })
+    assert.equal(lintPackageProblems(found).length, 4)
+  })
+
+  it('reads a pin that the pins object lacks as a problem, not as a pass', () => {
+    const found = lintPackageVersions(join(reportEslint('pin-lacks'), 'eslint'))
+    const pins = { ...STATIC_TOOLS }
+    delete pins.typescript
+    const problems = lintPackageProblems(found, pins)
+    assert.equal(problems.length, 2)
+    assert.match(problems[0], /graders\/static-tools\.json pins no version for typescript/)
+  })
+
+  it('does not change what eslint is asked for: the pinned config alone, no lookup, every file of the tree', () => {
+    const argvLog = join(ROOT, 'bin-argv', 'argv.log')
+    const dir = join(ROOT, 'bin-argv')
+    lintPackages(dir)
+    executable(dir, 'eslint', `#!/bin/sh\nif [ "$1" = "--version" ]; then echo v${STATIC_TOOLS.eslint}; exit 0; fi\nprintf '%s\\n' "$@" > ${argvLog}\necho '[]'\nexit 0\n`)
+    run(dir)
+    const args = readFileSync(argvLog, 'utf8').split('\n')
+    assert.ok(args.includes('--no-config-lookup'))
+    assert.equal(args[args.indexOf('-c') + 1], ESLINT_CONFIG)
+  })
+
+  describe('the outputs of both trees', () => {
+    const base = () => tree({ 'eslint.json': complexityReport("Function 'a' has a complexity of 2. Maximum allowed is 0.") })
+    const head = () => tree({ 'eslint.json': complexityReport("Function 'a' has a complexity of 5. Maximum allowed is 0.") })
+
+    it('returns the eslint report of the base tree and of HEAD to the caller', () => {
+      const { outputs } = run(reportEslint('out-both'), { baseDir: base(), headDir: head() })
+      assert.equal(outputs.eslint.status, 'ok')
+      assert.equal(outputs.eslint.base.ok, true)
+      assert.equal(outputs.eslint.head.ok, true)
+      assert.match(outputs.eslint.base.report[0].messages[0].message, /complexity of 2\./)
+      assert.match(outputs.eslint.head.report[0].messages[0].message, /complexity of 5\./)
+      assert.deepEqual(outputs.eslint.lintPackages.typescript, { parser: STATIC_TOOLS.typescript, plugin: STATIC_TOOLS.typescript })
+    })
+
+    it('measures HEAD when the eslint run on the base tree failed: complexity is unobserved, the head output stays', () => {
+      const result = run(reportEslint('out-base-fails'), { baseDir: tree({ FAIL: '' }), headDir: head() })
+      const c = complexityOf(result)
+      assert.equal(c.status, STATUS.UNOBSERVED)
+      assert.match(c.detail, /^eslint exited 2: Oops, something went wrong/)
+      assert.equal(result.outputs.eslint.status, 'unobserved')
+      assert.equal(result.outputs.eslint.base.ok, false)
+      assert.match(result.outputs.eslint.base.reason, /eslint exited 2/)
+      assert.equal(result.outputs.eslint.head.ok, true)
+      assert.match(result.outputs.eslint.head.report[0].messages[0].message, /complexity of 5\./)
+    })
+
+    it('keeps the base output when HEAD failed', () => {
+      const result = run(reportEslint('out-head-fails'), { baseDir: base(), headDir: tree({ FAIL: '' }) })
+      assert.equal(complexityOf(result).status, STATUS.UNOBSERVED)
+      assert.equal(result.outputs.eslint.base.ok, true)
+      assert.equal(result.outputs.eslint.head.ok, false)
+    })
+
+    it('gives gradeStatic the same three criteria, in the same order, as before', () => {
+      const bin = reportEslint('out-order')
+      const options = { baseDir: base(), headDir: head(), parentEnv: { PATH: bin + ':' + PATH_PLAIN }, timeoutMs: 5000 }
+      const criteria = gradeStatic({ ...options, target: { name: 'fixt', staticTools: ['eslint'] } })
+      assert.deepEqual(criteria.map((c) => c.id), ['duplication', 'unused-exports', 'complexity'])
+      assert.deepEqual(criteria, measureStatic({ ...options, target: { name: 'fixt', staticTools: ['eslint'] } }).criteria)
+    })
+
+    it('has no output for a tool the target does not list, with the reason', () => {
+      const { outputs } = run(reportEslint('out-unlisted'), {}, { target: { name: 'griddle', staticTools: [] } })
+      assert.equal(outputs.eslint.status, 'unobserved')
+      assert.equal(outputs.eslint.reason, 'not configured for target griddle')
+      assert.equal(outputs.jscpd.reason, 'not configured for target griddle')
+    })
+  })
+})
+
+describe('jscpd over every production file type', () => {
+  let counter = 0
+  const tree = (files = {}) => {
+    const dir = join(ROOT, `jscpd-tree-${counter++}`)
+    mkdirSync(dir, { recursive: true })
+    writeTree(dir, files)
+    return dir
+  }
+  const CLONES = {
+    statistics: { total: { duplicatedLines: 30, percentage: 4.5 } },
+    duplicates: [{ format: 'typescript', lines: 15, firstFile: { name: 'src/a.ts', start: 1, end: 15 }, secondFile: { name: 'src/b.ts', start: 3, end: 17 } }]
+  }
+  // a jscpd that copies the report in the tree it runs in into --output, logs its arguments, and fails when the tree holds FAIL
+  const reportJscpd = (name) => {
+    const dir = join(ROOT, `bin-${name}`)
+    executable(
+      dir,
+      'jscpd',
+      '#!/bin/sh\n' +
+        `if [ "$1" = "--version" ]; then echo ${STATIC_TOOLS.jscpd}; exit 0; fi\n` +
+        'printf \'%s\\n\' "$@" > "$(dirname "$0")/argv.log"\n' +
+        'if [ -e "$PWD/FAIL" ]; then echo "jscpd broke" >&2; exit 2; fi\n' +
+        'out=""; prev=""\nfor a in "$@"; do [ "$prev" = "--output" ] && out="$a"; prev="$a"; done\n' +
+        'mkdir -p "$out"\ncp "$PWD/jscpd.json" "$out/jscpd-report.json"\n'
+    )
+    return dir
+  }
+  const run = (bin, dirs, target = { name: 'fixt', staticTools: ['jscpd'] }) =>
+    measureStatic({ baseDir: dirs.baseDir, headDir: dirs.headDir, target, parentEnv: { PATH: bin + ':' + PATH_PLAIN }, timeoutMs: 5000 })
+  const dup = (result) => result.criteria.find((c) => c.id === 'duplication')
+
+  it('asks for javascript, jsx, typescript and tsx', () => {
+    assert.equal(JSCPD_FORMATS, 'javascript,jsx,typescript,tsx')
+    const bin = reportJscpd('jscpd-formats')
+    run(bin, { baseDir: tree({ 'jscpd.json': JSON.stringify(CLONES) }), headDir: tree({ 'jscpd.json': JSON.stringify(CLONES) }) })
+    const args = readFileSync(join(bin, 'argv.log'), 'utf8').split('\n')
+    assert.equal(args[args.indexOf('--format') + 1], 'javascript,jsx,typescript,tsx')
+    assert.ok(!args.includes('javascript'), 'the old format list is gone')
+  })
+
+  it('returns the HEAD report with its list of clones, and measures the number from the statistics', () => {
+    const bin = reportJscpd('jscpd-clones')
+    const result = run(bin, { baseDir: tree({ 'jscpd.json': JSON.stringify({ statistics: { total: { duplicatedLines: 10, percentage: 1 } } }) }), headDir: tree({ 'jscpd.json': JSON.stringify(CLONES) }) })
+    assert.deepEqual([dup(result).base, dup(result).head, dup(result).delta], [10, 30, 20])
+    assert.deepEqual(result.outputs.jscpd.head.report.duplicates, CLONES.duplicates)
+    assert.equal(result.outputs.jscpd.status, 'ok')
+  })
+
+  it('still gives duplication when the report holds no list of clones', () => {
+    const bin = reportJscpd('jscpd-no-list')
+    const bare = JSON.stringify({ statistics: { total: { duplicatedLines: 7, percentage: 1 } } })
+    const result = run(bin, { baseDir: tree({ 'jscpd.json': bare }), headDir: tree({ 'jscpd.json': bare }) })
+    assert.equal(dup(result).status, STATUS.PASS, dup(result).detail)
+    assert.equal(dup(result).head, 7)
+    assert.equal(result.outputs.jscpd.head.report.duplicates, undefined)
+  })
+
+  it('measures HEAD when the run on the base tree failed: duplication is unobserved, the HEAD report stays', () => {
+    const bin = reportJscpd('jscpd-base-fails')
+    const result = run(bin, { baseDir: tree({ FAIL: '' }), headDir: tree({ 'jscpd.json': JSON.stringify(CLONES) }) })
+    assert.equal(dup(result).status, STATUS.UNOBSERVED)
+    assert.match(dup(result).detail, /^jscpd wrote no readable report \(exit 2\)/)
+    assert.equal(result.outputs.jscpd.base.ok, false)
+    assert.equal(result.outputs.jscpd.head.ok, true)
+    assert.deepEqual(result.outputs.jscpd.head.report, CLONES)
+  })
+
+  it('names jscpd as not found on PATH in the output as well', () => {
+    const result = run(join(ROOT, 'no-bin'), { baseDir: tree(), headDir: tree() })
+    assert.equal(dup(result).detail, 'jscpd not found on PATH')
+    assert.equal(result.outputs.jscpd.reason, 'jscpd not found on PATH')
+  })
+})
+
+describe('griddle is measured without knip', () => {
+  it('measures duplication and complexity over a TypeScript tree and leaves unused exports unobserved', () => {
+    const bin = join(ROOT, 'bin-griddle')
+    fakeEslint(bin, 'v10.12.0')
+    executable(
+      bin,
+      'jscpd',
+      '#!/bin/sh\n' +
+        `if [ "$1" = "--version" ]; then echo ${STATIC_TOOLS.jscpd}; exit 0; fi\n` +
+        'out=""; prev=""\nfor a in "$@"; do [ "$prev" = "--output" ] && out="$a"; prev="$a"; done\n' +
+        'n=$(grep -rh dup src 2>/dev/null | wc -l | tr -d " ")\n' +
+        'mkdir -p "$out"\nprintf \'{"statistics":{"total":{"duplicatedLines":%s,"percentage":0}}}\' "$n" > "$out/jscpd-report.json"\n'
+    )
+    const baseDir = join(ROOT, 'griddle-base')
+    const headDir = join(ROOT, 'griddle-head')
+    writeTree(baseDir, { 'src/a.ts': 'export const a = 1\n' })
+    writeTree(headDir, { 'src/a.ts': 'export const a = 1\n', 'src/b.ts': 'export function b(n: number) {\n  if (n) return 1\n  return 2\n}\nexport const dup = 1\n' })
+    const [duplication, knip, complexity] = measureStatic({
+      baseDir,
+      headDir,
+      target: { name: 'griddle', staticTools: ['eslint', 'jscpd'] },
+      parentEnv: { PATH: bin + ':' + PATH_PLAIN },
+      timeoutMs: 5000
+    }).criteria
+    assert.deepEqual([duplication.status, duplication.base, duplication.head, duplication.delta], [STATUS.PASS, 0, 1, 1])
+    assert.deepEqual([complexity.status, complexity.base, complexity.head, complexity.delta], [STATUS.PASS, 1, 2, 1])
+    assert.equal(knip.status, STATUS.UNOBSERVED)
+    assert.equal(knip.detail, 'not configured for target griddle')
+  })
+})
+
+describe('the complexity of a whole tree is unchanged by the new rules', () => {
+  const message = (ruleId, text, line = 1) => ({ ruleId, line, column: 1, message: text })
+  const report = [
+    {
+      filePath: '/work/src/a.mjs',
+      messages: [
+        message('complexity', "Function 'a' has a complexity of 3. Maximum allowed is 0."),
+        message('complexity', 'Class field initializer has a complexity of 4. Maximum allowed is 0.'),
+        message('complexity', 'Class static block has a complexity of 2. Maximum allowed is 0.'),
+        message('sonarjs/cognitive-complexity', 'Refactor this function to reduce its Cognitive Complexity from 19 to the 0 allowed.'),
+        message(SPANS_RULE_ID, '{"functions":[],"tokens":{}} complexity of 99')
+      ]
+    },
+    { filePath: '/work/src/b.ts', messages: [message('complexity', "Method 'm' has a complexity of 4. Maximum allowed is 0.")] }
+  ]
+
+  it('is the largest value of the complexity rule alone, the class kinds included, as before', () => {
+    assert.deepEqual(maxComplexity(report, '/work'), { max: 4, file: 'src/a.mjs' })
+  })
+
+  it('does not read the cognitive rule or the span report as a cyclomatic value', () => {
+    const cognitive = [{ filePath: '/work/x.mjs', messages: [message('sonarjs/cognitive-complexity', 'from 40 to the 0 allowed. complexity of 40')] }]
+    assert.deepEqual(maxComplexity(cognitive, '/work'), { max: 0, file: null })
+  })
+
+  it('reads a TypeScript file like any other', () => {
+    assert.deepEqual(maxComplexity([report[1]], '/work'), { max: 4, file: 'src/b.ts' })
+  })
+})
+
+describe('the lint files an eslint report holds', () => {
+  const spans = { functions: [{ id: 1, start: { line: 1, column: 8 }, end: { line: 3, column: 2 } }], tokens: { 1: [null, 1, 1], 2: [1], 3: [1] } }
+  const cyclomatic = { ruleId: 'complexity', line: 1, column: 8, message: "Function 'f' has a complexity of 2. Maximum allowed is 0." }
+  const cognitive = { ruleId: 'sonarjs/cognitive-complexity', line: 1, column: 17, message: 'Refactor this function to reduce its Cognitive Complexity from 1 to the 0 allowed.' }
+  const report = [
+    { filePath: '/work/src/a.mjs', messages: [{ ruleId: SPANS_RULE_ID, line: 1, column: 1, message: JSON.stringify(spans) }, cyclomatic, cognitive, { ruleId: null, message: 'a warning' }] },
+    { filePath: '/work/src/bad.ts', messages: [{ ruleId: null, fatal: true, severity: 2, line: 2, column: 5, message: 'Parsing error: Unexpected token' }] },
+    { filePath: '/work/src/odd.mjs', messages: [] }
+  ]
+
+  it('returns per file the functions, the tokens of each code line and the messages of the two complexity rules', () => {
+    const [file] = parseLintFiles(report, '/work')
+    assert.deepEqual(file, { path: 'src/a.mjs', functions: spans.functions, tokens: spans.tokens, messages: [cyclomatic, cognitive] })
+  })
+
+  it('names a file that could not be parsed, with eslint\'s words, and never guesses its functions', () => {
+    const files = parseLintFiles(report, '/work')
+    assert.deepEqual(files[1], { path: 'src/bad.ts', error: 'Parsing error: Unexpected token' })
+    assert.equal(files[2].path, 'src/odd.mjs')
+    assert.match(files[2].error, /no functions/)
+  })
+
+  it('names a file whose span report is JSON of another shape, and gives it no functions', () => {
+    const shaped = (message) => parseLintFiles([{ filePath: '/work/src/a.mjs', messages: [{ ruleId: SPANS_RULE_ID, line: 1, column: 1, message }, cyclomatic] }], '/work')[0]
+    const error = 'the span report lacks its function list or its token map'
+    for (const message of ['{}', '5', '"spans"', '[]', JSON.stringify({ tokens: spans.tokens }), JSON.stringify({ functions: {}, tokens: {} }), JSON.stringify({ functions: [] }), JSON.stringify({ functions: [], tokens: null })]) {
+      assert.deepEqual(shaped(message), { path: 'src/a.mjs', error }, message)
+    }
+    assert.match(shaped('null').error, /no functions/, 'a null report is no report')
+    assert.deepEqual(shaped(JSON.stringify({ functions: [], tokens: {} })), { path: 'src/a.mjs', functions: [], tokens: {}, messages: [cyclomatic] })
+  })
+})
+
+describe('graders/eslint.config.mjs', () => {
+  const config = readFileSync(ESLINT_CONFIG, 'utf8')
+
+  it('matches every JavaScript and TypeScript file type', () => {
+    for (const extension of ['js', 'mjs', 'cjs', 'jsx', 'ts', 'mts', 'cts', 'tsx']) assert.ok(config.includes(`'**/*.${extension}'`), `no pattern for .${extension}`)
+  })
+
+  it('holds the two complexity rules at 0 and the inline rule, and keeps inline comments off', () => {
+    assert.ok(config.includes("complexity: ['error', { max: 0 }]"))
+    assert.ok(config.includes("'sonarjs/cognitive-complexity': ['error', 0]"))
+    assert.ok(config.includes(`chronometer/\${SPANS_RULE}`) && SPANS_RULE_ID === 'chronometer/spans')
+    assert.ok(config.includes('noInlineConfig: true'))
+  })
+
+  it('reads no project of the tree: the parser gets no project option', () => {
+    assert.doesNotMatch(config, /project(Service)?\s*:/)
+  })
+
+  it('resolves the plugin and the parser from the running eslint, and imports no package by name', () => {
+    assert.match(config, /createRequire\(realpathSync\(process\.argv\[1\]\)\)/)
+    assert.doesNotMatch(config, /^import .* from '(?!node:|\.)/m)
+  })
+})
+
+// The case that needs the real tools: eslint and the three lint packages at their pins on PATH.
+const REAL_ESLINT = (() => {
+  try {
+    const found = spawnSync('sh', ['-c', 'command -v eslint'], { encoding: 'utf8' }).stdout.trim()
+    if (found === '') return { skip: 'eslint is not on PATH' }
+    const printed = execFileSync(found, ['--version'], { encoding: 'utf8' }).match(/\d+\.\d+\.\d+/)?.[0]
+    if (printed !== STATIC_TOOLS.eslint) return { skip: `eslint is ${printed}, not its pin ${STATIC_TOOLS.eslint}` }
+    const problems = lintPackageProblems(lintPackageVersions(found))
+    return problems.length > 0 ? { skip: problems.join('; ') } : { skip: false }
+  } catch (error) {
+    return { skip: `eslint cannot be run: ${error.message}` }
+  }
+})()
+
+describe('real tools: the config on every file type', { skip: REAL_ESLINT.skip }, () => {
+  const FILES = {
+    'src/a.mjs': 'export function renderSheet(rows) {\n  if (rows.length > 3) rows.pop()\n  return rows.map(row => row.id)\n}\nexport class Box {\n  items = []\n  handler = (x) => {\n    if (x) return 1\n  }\n  static { if (globalThis.x) Box.y = 1 }\n}\nconst q = `select\n  1\n\n  from t`\n',
+    'src/b.cjs': 'module.exports = function (a) { return a ? 1 : 2 }\n',
+    'src/c.jsx': 'export const C = ({ a }) => <p>{a ? 1 : 2}</p>\n',
+    'src/d.ts': 'export function f(a: number): number {\n  if (a) return 1\n  return 2\n}\n',
+    'src/e.mts': 'export const e = (a: number): number => (a ? 1 : 2)\n',
+    'src/f.cts': 'export function g(a: number) { return a || 1 }\n',
+    'src/g.tsx': 'export const G = ({ a }: { a: number }) => <p>{a ? 1 : 2}</p>\n',
+    // the run cannot switch the measure off: a config of its own, and a comment that disables the rule
+    'src/off.mjs': '/* eslint-disable complexity, sonarjs/cognitive-complexity */\nexport function off(a) {\n  // eslint-disable-next-line complexity\n  if (a) { if (a > 1) return 1 }\n  return 2\n}\n',
+    'eslint.config.mjs': 'export default [{ rules: { complexity: "off" } }]\n',
+    'tsconfig.json': '{ "compilerOptions": { "strict": true }, "include": ["nothing"] }\n'
+  }
+
+  it('reports the functions of every file type, and a run cannot switch the measure off', () => {
+    const dir = join(ROOT, 'real-tree')
+    writeTree(dir, FILES)
+    const result = measureStatic({ baseDir: dir, headDir: dir, target: { name: 'fixt', staticTools: ['eslint'] }, parentEnv: process.env, timeoutMs: 120_000 })
+    const c = complexityOf(result)
+    assert.equal(c.status, STATUS.PASS, c.detail)
+    const files = parseLintFiles(result.outputs.eslint.head.report, dir)
+    assert.deepEqual(files.filter((file) => file.error).map((file) => `${file.path}: ${file.error}`), [], 'a file did not parse')
+    const byPath = Object.fromEntries(files.map((file) => [file.path, file]))
+    for (const path of ['src/a.mjs', 'src/b.cjs', 'src/c.jsx', 'src/d.ts', 'src/e.mts', 'src/f.cts', 'src/g.tsx', 'src/off.mjs']) assert.ok(byPath[path], `${path} was not linted`)
+    // a one-line callback: the tokens of the line belong to the callback and to the function around it
+    const a = byPath['src/a.mjs']
+    assert.equal(a.functions.length, 3, JSON.stringify(a.functions))
+    const owners = new Set(a.tokens[3].filter((id) => id !== null))
+    assert.equal(owners.size, 2)
+    // a template literal of several lines: the blank line is no code line, the others are
+    assert.deepEqual([12, 13, 14, 15].map((line) => line in a.tokens), [true, true, false, true])
+    // the function with the disable comments is measured as any other
+    const off = byPath['src/off.mjs']
+    assert.ok(off.messages.some((m) => m.ruleId === 'complexity' && /complexity of 3\./.test(m.message)), JSON.stringify(off.messages))
+    assert.ok(off.messages.some((m) => m.ruleId === 'sonarjs/cognitive-complexity'))
+    // a class field's arrow function starts where the field starts
+    assert.ok(a.functions.some((fn) => fn.start.line === 7 && fn.start.column === 3), JSON.stringify(a.functions))
   })
 })
 

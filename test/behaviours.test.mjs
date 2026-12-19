@@ -300,6 +300,32 @@ describe('the hidden grader records behaviours', () => {
     assert.deepEqual(hidden, { status: 'unobserved', reason: 'not run' })
   })
 
+  // eval-report, Quality measures of rows graded before: "A new row", "A run that was never graded"
+  test('the row always holds the quality field: the values of a criterion that was taken', () => {
+    const taken = criterion('change-complexity', { status: STATUS.PASS, detail: 'words', addedCodeLines: 40, touchedFunctions: 3 })
+    const { quality } = gradeFields([taken], { status: 'graded', reason: null })
+    const entry = quality['change-complexity']
+    assert.equal(entry.status, 'pass')
+    assert.deepEqual([entry.addedCodeLines, entry.touchedFunctions], [40, 3])
+    assert.ok(!('id' in entry) && !('detail' in entry), 'the values only')
+    assert.deepEqual(quality['change-duplication'], { status: 'unobserved', reason: 'the grader recorded no change-duplication' })
+  })
+
+  test('an unobserved criterion keeps its reason in the quality field', () => {
+    const lacking = criterion('change-duplication', { status: STATUS.UNOBSERVED, detail: 'jscpd not found on PATH' })
+    const { quality } = gradeFields([lacking], { status: 'graded', reason: null })
+    assert.deepEqual(quality['change-duplication'], { status: 'unobserved', reason: 'jscpd not found on PATH' })
+  })
+
+  test('a run no grader ran for has both entries unobserved with the reason in grading', () => {
+    const grading = { status: 'unobserved', reason: 'the run ended before its scaffold commit, so it has no grading base' }
+    assert.deepEqual(gradeFields([], grading).quality, {
+      'change-complexity': { status: 'unobserved', reason: grading.reason },
+      'change-duplication': { status: 'unobserved', reason: grading.reason }
+    })
+    assert.deepEqual(Object.keys(gradeFields([]).quality).sort(), ['change-complexity', 'change-duplication'])
+  })
+
   test('exemptHiddenPaths lists the hidden paths the snapshot holds', () => {
     const snapshotDir = join(ROOT, '.cache', 'kettle', 'snapshots', 'baseline')
     assert.deepEqual(exemptHiddenPaths({ hiddenPaths: ['README.md', HIDDEN_PATH], snapshotDir }), ['README.md'])

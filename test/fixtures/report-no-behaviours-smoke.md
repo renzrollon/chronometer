@@ -32,6 +32,27 @@ Only `ok` runs are scored. Capped, stalled, harness_failure and contaminated run
 | griddle-5-openspec-1 | griddle-5 | openspec | 1 | ok |  | 40/40 | 4.570 | 140.4 |
 | griddle-5-openspec-2 | griddle-5 | openspec | 2 | ok |  | 38/40 | 4.940 | 147.7 |
 
+## Quality of the added code
+
+These measures describe the code that a run added. They are not a verdict. A run that did less of the task adds fewer lines, so read each measure beside the hidden result. 10 and 15 are SonarSource's default limits for cyclomatic and cognitive complexity, and no study sets them. No computed measure of design exists, so design is judged. `docs/code-quality.md` says what each measure is and how to check one by hand.
+
+**Quality measures (medians over scored runs)** (smoke)
+
+| Task | Arm | scored | added code lines | touched functions | largest cyclomatic | functions above 10 | of them above 10 before | largest cognitive | functions above 15 | erosion | cloned added lines | cloned share |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| griddle-5 | vibe | 2 | – | – | – | – | – | – | – | – | – | – |
+| griddle-5 | plan-mode | 2 | – | – | – | – | – | – | – | – | – | – |
+| griddle-5 | openspec | 2 | – | – | – | – | – | – | – | – | – | – |
+| T5 | vibe | 2 | – | – | – | – | – | – | – | – | – | – |
+| T5 | plan-mode | 2 | – | – | – | – | – | – | – | – | – | – |
+| T5 | openspec | 1 | – | – | – | – | – | – | – | – | – | – |
+
+Of 11 scored runs, 0 had measures read from a regrade (`grades.json`) and 11 had none. A run without a value is left out of that median and counted in its cell, never read as 0; `–` means that no scored run had one.
+
+- No change-complexity, change-duplication for 11 runs (griddle-5 6, T5 5): the row holds no quality field and grades.json holds no regrade of this measure
+
+A smoke phase has no quality comparison.
+
 ## Per-stage
 
 No run has a step record.

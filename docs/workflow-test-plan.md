@@ -1,6 +1,6 @@
 # Workflow test plan
 
-Setup, run order, reading the results and cleanup are in [`docs/operator-guide.md`](operator-guide.md). Follow it top to bottom to run the plan-mode arm and get a process score and an outcome score for it, compared against `vibe`. This file holds what is specific to plan-mode (§1) and the reference behind the guide.
+Setup, run order, reading the results and cleanup are in [`docs/operator-guide.md`](operator-guide.md). The guide is written around the open tasks; to run the plan-mode pair, use the same steps with `plan-mode-smoke` and `plan-mode-vs-vibe` as the phases. This file holds what is specific to plan-mode (§1) and the reference behind the guide.
 
 §2 to §6 are reference: what the runner must satisfy, what each other arm does, and what to check after a run. You don't need them to finish the guide.
 
@@ -17,8 +17,8 @@ Every shared step lives in the guide. This table maps the steps that other parts
 | 1 | Get a long-lived token | guide, "What you need" |
 | 2 to 4 | Create the runner account, install the tools, get the code, set the token | guide §1 and §2 |
 | 5 | Check the runner | guide §3: `node bin/doctor.mjs phases/plan-mode-smoke.json` |
-| 6 | Build and prove the tasks | guide §3 |
-| 7 | Probes | guide §4, plus the check below |
+| 6 | Build and prove the tasks | guide §2: the setup script does it |
+| 7 | Probes | `builtin-skills` as in guide §3, then `node bin/probe.mjs exit-plan-mode --max-budget-usd 2 --max-turns 10`, plus the check below |
 | 8 | Smoke run: one plan-mode run on T1 | guide §4, plus the gate below |
 | 9 | Comparison run: `plan-mode-vs-vibe`, 30 runs | guide §4 |
 | 10 | Judge and report | guide §4 |
@@ -94,6 +94,7 @@ The guide (§1 to §3) builds a runner that meets every row, and `node bin/docto
 | 9 | The disposable marker | `env.disposable-marker` | `echo $CHRONOMETER_DISPOSABLE_RUNNER` | `1` | the driver refuses without it; it also gates the four graders that execute run code |
 | 10 | uv at the pin | `tool.uv` | `uv --version` | `0.12.24` exactly | the version check in `arms/spec-kit/setup.sh` fails the setup on any other version |
 | 11 | jscpd, knip, eslint | `tool.jscpd`, `tool.knip`, `tool.eslint` | `--version` each | `5.4.0`, `6.40.0`, `10.12.0` | the static deltas; any other version records `unobserved` |
+| 11a | The lint packages beside eslint | `tool.eslint-packages` | `npm ls -g eslint-plugin-sonarjs @typescript-eslint/parser typescript` | eslint-plugin-sonarjs `4.2.3`, @typescript-eslint/parser `8.76.0`, typescript `6.0.3` | `graders/static-tools.json`; `graders/eslint.config.mjs` loads them through eslint, and a package that is missing or off its pin fails the row and makes `complexity` `unobserved`; the setup installs all three with eslint |
 | 12 | OpenSpec CLI | `tool.openspec` | `openspec --version` | `2.3.0` exactly | `pins.openspec` in `arms/interlock/arm.json` and `arms/openspec/arm.json`; `arms/interlock/setup.sh` and `arms/openspec/setup.sh` both fail on any other version, and on a Node older than 22.20.0, which row 4 alone does not catch |
 | 13 | Network | `net.api`, `net.github`, `net.pypi` | — | open egress from the runner account | the API for every arm; `github.com` for the interlock, mattpocock, pstack, superpowers and spec-kit clones; `pypi.org` and `files.pythonhosted.org` for spec-kit. Proxy variables are dropped from the child environment, so egress must be direct |
 | 14 | The kettle checkout | `target.kettle` | `for r in 'demo-baseline^{commit}' '4a65c70^{commit}'; do git -C ~/IdeaProjects/kettle rev-parse --short "$r"; done` | `18a56de`, `4a65c70` | tasks are cut from these; kettle source is read into `.cache/` and never committed |

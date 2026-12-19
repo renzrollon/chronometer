@@ -33,6 +33,7 @@ import { TMP_PATTERNS, WORK_ROOT_PATTERNS } from '../bin/clean.mjs'
 import { ROW_IDS } from '../bin/doctor.mjs'
 import { USAGE_LIMIT_EXIT } from '../bin/run.mjs'
 import { STATIC_TOOLS } from '../graders/static.mjs'
+import { MEASUREMENT_IDS } from '../lib/change-quality.mjs'
 import { TASK_SOURCE_COMMIT } from '../lib/catalog.mjs'
 import { READINESS_PROBE_IDS } from '../lib/probe-ids.mjs'
 import { BLOCK_CLOSE, BLOCK_OPEN, profileBlock } from '../lib/setup-plan.mjs'
@@ -198,15 +199,6 @@ export function literalExports(text, authVar) {
     .filter(entry => pattern.test(entry.text))
 }
 
-/** `name@version` for each package on the guide's `npm install -g` line(s). Scoped names keep their `@`. */
-export function npmInstallPins(text) {
-  const pins = {}
-  for (const line of text.split('\n').filter(line => /\bnpm install -g\b/.test(line))) {
-    for (const match of line.matchAll(/(?:^|\s)((?:@[\w.-]+\/)?[\w.-]+)@(\d[\w.-]*)/g)) pins[match[1]] = match[2]
-  }
-  return pins
-}
-
 /** Row ids named in the first column of the guide's "When a step fails" table. */
 export function failureTableIds(section) {
   const ids = []
@@ -252,9 +244,7 @@ describe('docs/operator-guide.md: one path, in order', () => {
   test('has the preamble before section 1 and the closing sections after section 6', () => {
     const all = headingsOf(GUIDE_LINES).map(entry => entry.text)
     assert.equal(all[0], '## What you need')
-    // operator-guide: Packs comparison from an existing runner. The packs comparison is the last section, after
-    // the three-way section and the open tasks.
-    assert.deepEqual(all.slice(-4), ['## When a step fails', '## The three-way comparison', '## The open tasks', '## The packs comparison'])
+    assert.deepEqual(all.slice(-2), ['## When a step fails', '## Other phases'])
   })
 
   test('README.md links to the guide and carries no npm install -g line', () => {
@@ -281,6 +271,18 @@ describe('docs/operator-guide.md: one path, in order', () => {
     }
   })
 
+  test('every link into a section of the guide names a heading that exists', () => {
+    const anchors = new Set(GUIDE_LINES.filter(text => /^#{2,4} /.test(text)).map(text => text.replace(/^#+ /, '').toLowerCase().replace(/[^\w\s-]/g, '').trim().replace(/\s/g, '-')))
+    let links = 0
+    for (const [file, text] of [...DOCS, ['docs/eli5.md', read('docs', 'eli5.md')]]) {
+      for (const match of text.matchAll(/\]\((?:docs\/)?operator-guide\.md#([^)\s]+)\)/g)) {
+        links += 1
+        assert.ok(anchors.has(match[1]), `${file} links to #${match[1]}, which is not a heading of the guide`)
+      }
+    }
+    assert.ok(links >= 4, `only ${links} links found; the scan may be broken`)
+  })
+
   test('every node bin/<name>.mjs command in a block names a file that exists', () => {
     const named = new Set()
     for (const block of BLOCKS) for (const match of block.text.matchAll(/\bnode\s+(bin\/[\w.-]+\.mjs)/g)) named.add(match[1])
@@ -298,10 +300,6 @@ describe('docs/operator-guide.md: getting the code', () => {
     }
   })
 
-  test('tells the owner to push every branch and tag', () => {
-    assert.ok(section.includes('git push --all') && section.includes('git push --tags'))
-  })
-
   test('no command block uses --single-branch or --depth', () => {
     for (const block of BLOCKS) {
       for (const flag of ['--single-branch', '--depth']) {
@@ -312,7 +310,7 @@ describe('docs/operator-guide.md: getting the code', () => {
 
   test('every git clone carries -c credential.helper=', () => {
     const clones = gitClones(BLOCKS)
-    assert.ok(clones.length >= 2, `only ${clones.length} git clone found; the scan may be broken`)
+    assert.ok(clones.length >= 1, `only ${clones.length} git clone found; the scan may be broken`)
     for (const clone of clones) assert.match(clone.text, /-c credential\.helper=(?:\s|$)/, `line ${clone.line} clones without -c credential.helper=: ${clone.text}`)
   })
 
@@ -325,21 +323,12 @@ describe('docs/operator-guide.md: getting the code', () => {
 describe('docs/operator-guide.md: installing', () => {
   const section = sectionOf(GUIDE_LINES, HEADINGS[1])
 
-  test('maps uname to both darwin and linux for the Node download', () => {
-    assert.match(section, /uname -s/)
-    assert.match(section, /Darwin\)\s*OS=darwin/)
-    assert.match(section, /Linux\)\s*OS=linux/)
-    assert.match(section, /nodejs\.org\/dist\/[^\s"]*\$OS-\$CPU/)
-  })
-
   test('no Node download URL in the guide hard-codes one OS-architecture pair', () => {
     for (const [index, text] of GUIDE_LINES.entries()) {
       assert.ok(!/nodejs\.org\/[^\s"']*(?:darwin|linux)-(?:x64|arm64|armv7l)/.test(text), `line ${index + 1} hard-codes an OS-architecture pair: ${text.trim()}`)
     }
   })
 
-  // operator-guide: The setup script is presented in the installing section. The section gained the script's
-  // subsection, which names neither system, so the two account blocks are looked for where they are.
   test('gives a block for a macOS account and one for a Linux machine', () => {
     const account = fencedBlocks(subsectionOf('### Create the account').split('\n')).map(block => block.text)
     assert.ok(account.some(text => text.includes('sysadminctl -addUser')), 'no macOS account block')
@@ -358,9 +347,6 @@ function subsectionOf(heading) {
 
 /** The Node version `setup.sh` pins, from its one line (design D12). */
 const bootstrapNode = text => text.match(/^NODE_VERSION="(\d+\.\d+\.\d+)"$/m)?.[1]
-
-/** The Node versions on the download lines of a text. */
-export const nodeDownloads = text => [...new Set([...text.matchAll(/nodejs\.org\/dist\/v(\d+\.\d+\.\d+)\//g)].map(match => match[1]))]
 
 const atLeast = (version, floor) => {
   const [have, want] = [version, floor].map(text => text.split('.').map(Number))
@@ -381,21 +367,16 @@ describe('docs/operator-guide.md: the setup script', () => {
   const pinned = bootstrapNode(read('setup.sh'))
   const script = subsectionOf('### Run the setup script')
 
-  test('The script comes before the by-hand blocks, and after the account-creation blocks', () => {
+  test('The script runs after the account-creation blocks, for the phase of the next run, with both bundles', () => {
     const at = pattern => blocks.findIndex(block => pattern.test(block.text))
-    const run = at(/^\s*runner\$ sh setup\.sh$/m)
+    const run = at(/^\s*runner\$ sh setup\.sh open-tasks --source kettle=\S+\.bundle --source griddle=\S+\.bundle$/m)
     assert.notEqual(run, -1, 'no block runs sh setup.sh')
     assert.ok(Math.max(at(/sysadminctl -addUser/), at(/useradd -m/)) < run, 'the script comes before an account block')
-    assert.ok(run < at(/nodejs\.org\/dist/), 'a Node download block comes before the script')
-    assert.ok(blocks.some(block => /^\s*runner\$ sh setup\.sh <phase>$/m.test(block.text)), 'no block names a phase')
-    assert.match(subsectionOf('### Install Node, the tools and the profile'), /the same steps as the setup script, done manually/)
   })
 
-  test('The guide and the script install the same Node', () => {
+  test('The guide and the script name the same Node', () => {
     assert.ok(pinned, 'setup.sh has no NODE_VERSION line')
-    const downloads = nodeDownloads(section)
-    assert.deepEqual(downloads, [pinned], `section 2 downloads Node ${downloads.join(', ')} and setup.sh pins ${pinned}`)
-    assert.ok(script.includes(`Node ${pinned}`), `the subsection does not name Node ${pinned}`)
+    assert.ok(section.includes(`| Node.js | ${pinned} installed`), `the pins table does not name Node ${pinned}`)
   })
 
   test("The script's Node meets every floor an arm sets, and the harness floor", () => {
@@ -409,27 +390,24 @@ describe('docs/operator-guide.md: the setup script', () => {
     assert.deepEqual(unmet, [], unmet.map(entry => `${entry.who} needs Node ${entry.floor}, and setup.sh pins ${pinned}`).join('; '))
   })
 
-  test('the two version checks see a difference', () => {
-    assert.deepEqual(nodeDownloads('https://nodejs.org/dist/v22.21.0/SHASUMS256.txt https://nodejs.org/dist/v22.20.0/x'), ['22.21.0', '22.20.0'])
+  test('the floor check sees a difference', () => {
     assert.deepEqual(unmetFloors('22.20.0', [{ who: 'a', floor: '22.21' }, { who: 'b', floor: '22.9.0' }]), [{ who: 'a', floor: '22.21' }])
   })
 
   test('The guide never hands the token to the script', () => {
     const running = BLOCKS.filter(block => runsSetup(block.text))
-    assert.ok(running.length >= 2)
+    assert.ok(running.length >= 1)
     for (const block of running) for (const authVar of AUTH_VARS) assert.ok(!block.text.includes(authVar), `the block at line ${block.line} names ${authVar}`)
   })
 
-  test('says what the script asks, what it does not do and what its three lists mean', () => {
-    assert.match(script, /It asks three things/)
-    for (const word of ['type `disposable`', 'bundle file', 'a yes to its plan']) assert.ok(script.includes(word), word)
-    assert.match(script, /does not create the account/)
-    assert.match(script, /does not ask for the token/)
-    assert.match(script, /runs nothing that costs/)
-    for (const name of ['What the setup did', 'For you to do', 'Left for the run']) {
+  test('says what the script asks, what it does not do and when it is done', () => {
+    for (const word of ['type `disposable`', 'a bundle file or a folder, never a URL', 'a yes to its plan']) assert.ok(script.includes(word), word)
+    assert.match(script, /does not create the account, does not ask for the token and runs nothing that costs/)
+    for (const name of ['For you to do', 'Left for the run']) {
       assert.ok(script.includes(`*${name}*`), name)
       assert.ok(read('bin', 'setup.mjs').includes(`'${name}:'`), `bin/setup.mjs prints no "${name}" list`)
     }
+    assert.match(script, /open a new login window/)
   })
 
   test('The README no longer denies an installer: it names setup.sh, links to the subsection and runs it in no block', () => {
@@ -441,20 +419,6 @@ describe('docs/operator-guide.md: the setup script', () => {
     assert.match(readme, /^\| `node bin\/setup\.mjs /m)
   })
 
-  // operator-guide: The guide states what the script cannot do
-  test('The limits are in the subsection', () => {
-    assert.ok(script.includes('--source <target>=<path>'))
-    assert.match(script, /a bundle file or a folder that holds a clone/)
-    assert.match(script, /does not clone from a URL\. A clone by URL stays the by-hand step of section 1/)
-    assert.match(script, /no source for a target, the script ends with that target listed as yours to provide/)
-    assert.match(script, /takes effect in a new login window: open one before the next command/)
-  })
-
-  test('sections 1 and 3 and the opening say the same', () => {
-    assert.match(sectionOf(GUIDE_LINES, HEADINGS[0]), /clones a target, such as kettle or griddle, from a bundle file or from a folder/)
-    assert.match(sectionOf(GUIDE_LINES, HEADINGS[2]), /The setup script ends with the doctor's rows/)
-    assert.ok(!GUIDE.includes('Nothing in it asks you to choose'))
-  })
 })
 
 describe('docs/operator-guide.md: names every pin the code enforces', () => {
@@ -489,17 +453,9 @@ describe('docs/operator-guide.md: names every pin the code enforces', () => {
     })
   }
 
-  test('each version on the npm install -g line equals its pin', () => {
-    const installed = npmInstallPins(GUIDE)
+  test('every phase pins one CLI, the one the guide names', () => {
     const cli = [...new Set(readdirJson('phases').filter(name => name.endsWith('.json')).map(file => readJson('phases', file).cli))]
-    assert.equal(cli.length, 1, `the phases pin more than one CLI (${cli.join(', ')}); the guide installs one`)
-    const pins = { claude: cli[0], openspec: readJson('arms', 'interlock', 'arm.json').pins.openspec, ...STATIC_TOOLS }
-    const want = Object.fromEntries(Object.entries(NPM_PACKAGES).map(([tool, name]) => [name, pins[tool]]))
-    assert.deepEqual(installed, want)
-  })
-
-  test('the npm install reader keeps scoped names and reads each version', () => {
-    assert.deepEqual(npmInstallPins('runner$ npm install -g @scope/pkg@1.2.3 tool@4.5.6\nnpm install x@9'), { '@scope/pkg': '1.2.3', tool: '4.5.6' })
+    assert.equal(cli.length, 1, `the phases pin more than one CLI (${cli.join(', ')}); the guide names one`)
   })
 
   test('a bumped static-tool pin is reported by tool and new version', () => {
@@ -519,15 +475,6 @@ describe('docs/operator-guide.md: names every pin the code enforces', () => {
 
 describe('docs/operator-guide.md: secrets and target paths stay out of login profiles', () => {
   const profileBlocks = BLOCKS.filter(isProfileBlock)
-
-  // The by-hand route keeps both blocks beside the setup script (operator-guide: The setup script is presented
-  // in the installing section).
-  test('finds the profile blocks of both shapes', () => {
-    const byHand = fencedBlocks(subsectionOf('### Install Node, the tools and the profile').split('\n')).filter(isProfileBlock)
-    assert.equal(byHand.length, profileBlocks.length, 'a profile block sits outside the by-hand steps')
-    assert.ok(profileBlocks.some(block => block.text.includes('.zprofile')), 'no ~/.zprofile block found')
-    assert.ok(profileBlocks.some(block => /\.(?:bash_)?profile\b/.test(block.text) && !block.text.includes('.zprofile')), 'no ~/.profile block found')
-  })
 
   test('no profile block holds CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_ or KETTLE_REPO', () => {
     for (const block of profileBlocks) {
@@ -591,7 +538,7 @@ describe('docs/operator-guide.md: says when the eval runs', () => {
     assert.match(firstParagraph, /driver/)
     assert.match(firstParagraph, /throwaway copy/)
     assert.match(firstParagraph, /grades/)
-    assert.match(firstParagraph, /implement nothing in kettle before, during or after a phase/)
+    assert.match(firstParagraph, /implement nothing in kettle or griddle before, during or after a phase/)
   })
 
   test('gives the order probes, smoke phase, comparison phase, judge, report', () => {
@@ -602,9 +549,11 @@ describe('docs/operator-guide.md: says when the eval runs', () => {
     assert.deepEqual(at, [...at].sort((x, y) => x - y))
   })
 
-  test('uses the plan-mode phases as the worked example', () => {
-    assert.ok(section.includes('phases/plan-mode-smoke.json'))
-    assert.ok(section.includes('phases/plan-mode-vs-vibe.json'))
+  test('a limit does not end the phase: the same command, the 75 loop, the ceiling and the capped rows', () => {
+    assert.match(section, /run the same command again/)
+    assert.ok(section.includes(`node bin/run.mjs open-tasks; code=$?; [ "$code" -eq ${USAGE_LIMIT_EXIT} ] || break`))
+    assert.match(section, /raise `ceilingUsd`/)
+    assert.match(section, /recorded as `capped` and is never retried/)
   })
 })
 
@@ -623,14 +572,67 @@ describe('docs/operator-guide.md: explains the results', () => {
     assert.deepEqual(missing, [], `section 5 does not explain: ${missing.join(', ')}`)
   })
 
-  test('explains the four values and the four labels', () => {
-    for (const word of ['pass', 'fail', 'unobserved', 'n/a', 'underpowered', 'uncalibrated', 'partial', 'smoke']) {
+  test('every criterion is explained, the two per-change measures among them', () => {
+    const ids = scanCriterionIds()
+    for (const required of ['change-complexity', 'change-duplication']) {
+      assert.ok(ids.includes(required), `the scan did not find ${required}: graders/change-quality.mjs must hold it as a literal`)
+      assert.ok(section.includes(`\`${required}\``), `section 5 does not explain ${required}`)
+    }
+  })
+
+  test('a measurement is not explained as a pass: one row holds every measurement id and the word measured, and no other row holds one', () => {
+    const rows = section.split('\n').filter(line => line.startsWith('|'))
+    const holding = id => rows.filter(line => line.includes(`\`${id}\``))
+    const row = holding('complexity')
+    assert.equal(row.length, 1, 'exactly one row holds complexity')
+    for (const id of MEASUREMENT_IDS) assert.deepEqual(holding(id), row, `the row of complexity is not the one row that holds ${id}`)
+    assert.match(row[0], /`measured`/)
+    // the sentence above the table says what the word means
+    assert.match(section, /reads `measured` where a pass would/)
+  })
+
+  test('explains the four values and the five labels', () => {
+    for (const word of ['pass', 'fail', 'unobserved', 'n/a', 'underpowered', 'uncalibrated', 'chosen afterwards', 'partial', 'smoke']) {
       assert.ok(section.includes(`\`${word}\``) || section.includes(`**\`${word}\`**`), `section 5 does not explain ${word}`)
     }
   })
 
+  test('says what chosen afterwards means, and how many labels a judged column needs', () => {
+    const label = word => section.split('\n').find(line => line.startsWith(`- **\`${word}\`**`)) ?? assert.fail(`no line for ${word}`)
+    assert.match(label('chosen afterwards'), /picked after the phase had rows/)
+    assert.match(label('uncalibrated'), /at least 8 labelled runs, or 8 labelled pairs/)
+  })
+
+  test('The guide says what the judge sees', () => {
+    const judged = section.split('\n').find(line => line.startsWith('- **Judged**')) ?? assert.fail('section 5 has no Judged line')
+    assert.match(judged, /judge reads the brief, the contract/)
+    assert.match(judged, /information only: hidden tests stay the measure of correctness/)
+    for (const file of ['docs/operator-guide.md', 'README.md', 'docs/eli5.md']) assert.doesNotMatch(read(file), /(?:does not|never) sees? the (?:brief|task)/i, file)
+  })
+
+  test('names the quality section, its page and the kept judge file', () => {
+    assert.match(section, /\*\*Quality of the added code\*\*/)
+    assert.ok(section.includes('](code-quality.md)'))
+    assert.ok(section.includes('`judge.1.json`'))
+  })
+
   test('shows bin/summary.mjs as the per-run reading', () => {
     assert.ok(section.includes('node bin/summary.mjs'))
+  })
+})
+
+describe('docs/code-quality.md', () => {
+  const page = read('docs', 'code-quality.md')
+
+  test('README.md links to it, and it explains each compared measure', () => {
+    assert.ok(read('README.md').includes('(docs/code-quality.md)'))
+    for (const word of ['Added code lines', 'Erosion', 'Cloned added lines', 'Cyclomatic complexity', 'Cognitive complexity']) assert.ok(page.includes(`**${word}`) || page.includes(`| ${word} |`), word)
+  })
+
+  test('every source carries a mark', () => {
+    const rows = page.split('\n').filter(line => /^\| .*(?:arXiv|ICSME|Softw\.|METR|SlopCodeBench)/.test(line))
+    assert.ok(rows.length >= 15, `${rows.length} source rows`)
+    for (const line of rows) assert.match(line, /\| (?:fetched again|read once|unconfirmed) \|$/, line)
   })
 })
 
@@ -667,7 +669,7 @@ describe('docs/operator-guide.md: cleanup says what kettle needs', () => {
   const section = sectionOf(GUIDE_LINES, HEADINGS[5])
 
   test('says the kettle checkout needs no reset or fresh clone, and why', () => {
-    assert.match(section, /needs no reset/i)
+    assert.match(section, /need no reset/i)
     assert.match(section, /only reads the kettle checkout/)
     assert.match(section, /Do not re-clone/)
   })
@@ -687,8 +689,6 @@ describe('docs/operator-guide.md: cleanup says what kettle needs', () => {
     assert.ok(kept.includes(`\`${disposable}\``), disposable)
     assert.match(kept, /rm -rf [^\n]*~\/opt\/node [^\n]*~\/opt\/node26 /)
     for (const file of ['.zprofile', '.profile', '.bash_profile', '.bash_login']) assert.ok(kept.includes(`~/${file}`), file)
-    const left = section.slice(section.indexOf('**What a phase leaves on the machine:**'), section.indexOf('**The commands.**'))
-    assert.ok(left.includes(BLOCK_OPEN) && left.includes('~/opt/node<major>'), left)
   })
 })
 
@@ -699,13 +699,14 @@ describe('docs/operator-guide.md: griddle as a bundle, and its Node pin', () => 
   const section = sectionOf(GUIDE_LINES, HEADINGS[0])
   const griddleDir = join(REPO, 'targets', 'griddle')
 
-  test('a bundle is made with --all on the owner machine and cloned from the file into the GRIDDLE_REPO default', () => {
+  test('both targets arrive as bundles made with --all, and their tags are fetched into the default checkouts', () => {
     const blocks = fencedBlocks(section.split('\n'))
     const text = blocks.map(block => block.text).join('\n')
-    assert.match(text, /owner\$ .*git .*bundle create \S+ --all/)
-    const target = readJson('targets', 'griddle', 'target.json')
-    const defaultPath = target.repo.default
-    assert.match(text, new RegExp(`runner\\$ git -c credential\\.helper= clone \\S+\\.bundle ${defaultPath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+    for (const name of ['kettle', 'griddle']) {
+      const path = readJson('targets', name, 'target.json').repo.default
+      assert.ok(text.includes(`owner$ git -C ${path} bundle create ~/${name}.bundle --all`), `no bundle of ${name}`)
+      assert.ok(text.includes(`runner$ git -C ${path} fetch ~/${name}.bundle 'refs/tags/*:refs/tags/*'`), `no fetch of ${name}`)
+    }
     assert.ok(existsSync(griddleDir))
   })
 
@@ -728,272 +729,86 @@ describe('docs/operator-guide.md: griddle as a bundle, and its Node pin', () => 
     assert.equal(pins[0].value, readJson('targets', 'griddle', 'target.json').node)
     assert.deepEqual(missingPins(GUIDE, pins), [])
     assert.equal(missingPins(GUIDE.replaceAll('26.0.0', '25.0.0'), pins).length, 1)
-    assert.match(sectionOf(GUIDE_LINES, HEADINGS[1]), /Node\.js for griddle \| 26\.0\.0 \(Node 26\)/)
+    assert.match(sectionOf(GUIDE_LINES, HEADINGS[1]), /Node\.js for griddle \| 26\.0\.0/)
   })
 })
 
-describe('docs/operator-guide.md: The three-way comparison', () => {
-  const HEADING = '## The three-way comparison'
-  const section = sectionOf(GUIDE_LINES, HEADING)
-  const blocks = fencedBlocks(section.split('\n'))
-  const commands = blocks.flatMap(block => block.text.split('\n')).map(line => line.replace(/^runner\$ |^operator\$ /, '').trim())
+describe('docs/operator-guide.md: the next run, the open tasks', () => {
+  const commands = BLOCKS.flatMap(block => block.text.split('\n')).map(line => line.trim().replace(/^(?:runner|operator|owner)\$ /, '')).filter(Boolean)
   const at = (pattern, from = 0) => {
     const index = commands.findIndex((line, position) => position >= from && pattern.test(line))
     assert.notEqual(index, -1, `no command matches ${pattern} after position ${from}`)
     return index
   }
+  const running = sectionOf(GUIDE_LINES, HEADINGS[3])
 
-  test('is followed only by the open tasks and the packs comparison, so the old closing section is gone', () => {
-    // operator-guide: Packs comparison from an existing runner. `The packs comparison` is the last section, after
-    // `The open tasks`, which follows this one.
-    const all = headingsOf(GUIDE_LINES).map(entry => entry.text)
-    assert.equal(all.at(-1), '## The packs comparison')
-    assert.equal(all.at(-2), '## The open tasks')
-    assert.equal(all.at(-3), HEADING)
-    assert.ok(!GUIDE.includes('## Other target repositories'))
-  })
-
-  test('the command blocks run from the archive to the report, in order', () => {
+  // operator-guide: The steps are in order
+  test('the commands run from the adoption to the report, in order', () => {
     const order = [
-      /^tar .*\bruns\b.*\bresults\b.*\bprobes\b/,
-      /^git fetch\b/,
-      /^git reset --hard\b/,
-      /^node bin\/targets\.mjs install griddle --online$/,
-      /^node bin\/targets\.mjs install griddle --task griddle-5 --online$/,
-      /^node bin\/targets\.mjs selftest griddle$/,
-      /^node bin\/tasks\.mjs oracle all$/,
-      /^node bin\/grade\.mjs oracle all$/,
+      /node \.cache\/authoring\/open-tasks\/adopt\.mjs$/,
+      /bundle create \S+ --all$/,
+      /^tar .*\bruns results probes$/,
+      /^git fetch origin && git reset --hard origin\/main$/,
+      /^sh setup\.sh open-tasks\b/,
+      /^node bin\/doctor\.mjs --network open-tasks$/,
       /^node bin\/probe\.mjs builtin-skills\b/,
-      /^node bin\/doctor\.mjs three-way-smoke$/,
-      /^node bin\/probe\.mjs project-skill --phase three-way-smoke$/,
-      /^node bin\/probe\.mjs openspec-chain --phase three-way-smoke$/,
-      /^node bin\/probe\.mjs plugin-slash --phase three-way-smoke$/,
-      /^node bin\/probe\.mjs interlock-chain --phase three-way-smoke$/,
-      /node bin\/run\.mjs three-way-smoke$/,
-      /node bin\/run\.mjs three-way$/,
-      /node bin\/judge\.mjs three-way$/,
-      /^node bin\/report\.mjs three-way$/,
-    ]
-    let from = 0
-    for (const pattern of order) from = at(pattern, from) + 1
-  })
-
-  test('the first step archives runs, results and probes, and says clean --state deletes them and is not to be run first', () => {
-    assert.ok(at(/^tar /) < at(/^git fetch/))
-    const text = section.slice(0, section.indexOf('**2.'))
-    assert.ok(text.includes('node bin/clean.mjs --state'))
-    assert.match(text, /deletes `runs\/`, `results\/` and `probes\/`/)
-    assert.match(text, /not to be run first/)
-  })
-
-  test('the checkout is updated by fetch and hard reset after the backup, not pull, and the reset drops local commits', () => {
-    const text = section.slice(section.indexOf('**2.'), section.indexOf('**3.'))
-    assert.match(text, /Do not pull/)
-    assert.match(text, /rewritten history/)
-    assert.match(text, /drops local commits, such as caps/)
-    assert.ok(section.indexOf('**1.') < section.indexOf('**2.'))
-    assert.ok(!commands.some(line => /^git pull\b/.test(line)))
-  })
-
-  test('the tasks are proved on the new Node, and a cached oracle check is said not to record it', () => {
-    assert.match(section, /v26\.0\.0/)
-    assert.ok(at(/^node bin\/grade\.mjs oracle all$/) > at(/^node bin\/targets\.mjs install griddle --online$/))
-    assert.match(section, /cached oracle check does not record the Node it passed on/)
-  })
-
-  test('both installs pass --online, and griddle-5 and griddle-6 share the second entry', () => {
-    const installs = commands.filter(line => /^node bin\/targets\.mjs install\b/.test(line))
-    assert.equal(installs.length, 2)
-    for (const line of installs) assert.ok(line.endsWith('--online'), line)
-    assert.match(section, /`griddle-5` and `griddle-6`, which share it/)
-  })
-
-  test('the self-test is to be run in a plain terminal, outside a sandboxed session, and says why', () => {
-    assert.match(section, /plain terminal, not inside a sandboxed session/)
-    assert.match(section, /vitest writes temporary files/)
-  })
-
-  test('the caps step sits between the two phases: read the per-stage rows, set the four caps, commit, and the driver refuses until then', () => {
-    const smoke = at(/node bin\/run\.mjs three-way-smoke$/)
-    const full = at(/node bin\/run\.mjs three-way$/)
-    assert.ok(smoke < full)
-    const between = section.slice(section.indexOf('**10.'), section.indexOf('**12.'))
-    assert.match(between, /per-stage rows of the report/)
-    for (const cap of ['ceilingUsd', 'stepBudgetUsd', 'stepMaxTurns', 'stepWallClockMinutes']) assert.ok(between.includes(cap), cap)
-    assert.match(between, /commit the file/)
-    assert.match(between, /driver refuses it, naming each/)
-  })
-
-  test('lower caps need new verdicts: the four probes are rerun with --phase three-way', () => {
-    const text = section.slice(section.indexOf('**11.'), section.indexOf('**12.'))
-    for (const probe of ['project-skill', 'openspec-chain', 'plugin-slash', 'interlock-chain']) assert.ok(text.includes(probe), probe)
-    assert.match(text, /--phase three-way`/)
-    assert.match(text, /recorded under higher limits is refused/)
-  })
-
-  test('a smoke cap that stops a chain probe is raised in three-way-smoke and committed, before the phase has a row', () => {
-    assert.match(section, /`interlock-chain` or `openspec-chain` stops at a cap of `three-way-smoke`/)
-    assert.match(section, /raise that cap in `phases\/three-way-smoke\.json`, commit the file and rerun the probe, before the phase has a row/)
-  })
-
-  test('the vibe and plan-mode runs of griddle-1 are checked before three-way starts', () => {
-    const text = section.slice(section.indexOf('**10.'), section.indexOf('**11.'))
-    assert.match(text, /`vibe` and `plan-mode` runs of `griddle-1`/)
-    assert.match(text, /changed source files and made no spec edits/)
-    assert.match(text, /do not start `three-way`/)
-  })
-
-  test('a limit does not end the phase: the 75 loop, the ceiling and the capped rows', () => {
-    const text = section.slice(section.indexOf('**When the phase stops at a limit.**'))
-    assert.ok(text.includes(String(USAGE_LIMIT_EXIT)))
-    assert.match(text, /while true; do .*node bin\/run\.mjs three-way; code=\$\?; \[ "\$code" -eq 75 \] \|\| break/)
-    assert.match(text, /Raise `ceilingUsd`.*run the same command/)
-    assert.match(text, /recorded as `capped` and is never retried/)
-    assert.match(text, /per-step caps, the tasks and the targets stay as they are/)
-  })
-
-  test('T5 and T8 against the pilot: hidden results and cost compare with two caveats; scope, integrity and arm committed do not', () => {
-    assert.match(section, /Hidden results and cost are comparable with the finished plan-mode pilot, with two caveats: the pilot ran on an older Node, and at Claude Code's default effort/)
-    assert.match(section, /pin `"effort": "high"`/)
-    assert.match(section, /`scope`, `integrity` and `arm committed` are not comparable, because their rules changed/)
-  })
-
-  test('the judge cost is not measured, the dry run counts the group calls, and a rerun asks only for what is missing', () => {
-    assert.match(section, /The judge's cost is not measured/)
-    assert.match(section, /latest scored run of each task/)
-    assert.match(section, /two group calls per task/)
-    assert.match(section, /`--dry-run` prints the count/)
-    assert.match(section, /asks only for what is missing/)
-  })
-
-  test('the reading section explains the table of pairs and the per-stage table', () => {
-    const reading = sectionOf(GUIDE_LINES, HEADINGS[4])
-    assert.match(reading, /#### The table of pairs/)
-    assert.match(reading, /#### The per-stage table/)
-    assert.match(reading, /\*Mean diff\* is \*Arm\* minus \*Against\*/)
-    assert.match(reading, /median \/ maximum/)
-  })
-
-  test('the guide no longer says that griddle is unused, not ready, or judged not at all', () => {
-    assert.ok(!/no task or (?:shipped )?phase uses griddle/i.test(GUIDE.replace(/\n/g, ' ')))
-    assert.ok(!/scores kettle runs only/.test(GUIDE))
-    assert.ok(!/not ready for a phase/.test(GUIDE))
-  })
-
-  test('README.md points to the section', () => {
-    assert.ok(read('README.md').includes('docs/operator-guide.md#the-three-way-comparison'))
-  })
-})
-
-describe('docs/operator-guide.md: The open tasks', () => {
-  const HEADING = '## The open tasks'
-  const section = sectionOf(GUIDE_LINES, HEADING)
-  const blocks = fencedBlocks(section.split('\n'))
-  const commands = blocks.flatMap(block => block.text.split('\n')).map(line => line.trim().replace(/^runner\$ |^operator\$ /, '')).filter(Boolean)
-  const OPEN = ['T11', 'T12', 'T13', 'griddle-7']
-  const at = (pattern, from = 0) => {
-    const index = commands.findIndex((line, position) => position >= from && pattern.test(line))
-    assert.notEqual(index, -1, `no command matches ${pattern} after position ${from}`)
-    return index
-  }
-
-  // operator-guide: The open tasks from an existing runner; The steps are in order
-  test('the command blocks run from the update to the report, in the order of the requirement', () => {
-    const order = [
-      /^git merge --ff-only origin\/main$/,
-      /^git -C \S*kettle fetch --tags origin$/,
-      /^git -C \S*griddle fetch \S+\.bundle 'refs\/tags\/\*:refs\/tags\/\*'$/,
-      ...OPEN.flatMap(id => [new RegExp(`^node bin/tasks\\.mjs precheck ${id}$`), new RegExp(`^node bin/tasks\\.mjs oracle ${id}$`), new RegExp(`^node bin/grade\\.mjs oracle ${id}$`)]),
-      /^node bin\/doctor\.mjs open-tasks-pilot$/,
+      /^node bin\/doctor\.mjs open-tasks$/,
       /node bin\/run\.mjs open-tasks-pilot$/,
       /^node bin\/report\.mjs open-tasks-pilot$/,
-      /^node bin\/doctor\.mjs open-tasks$/,
       /node bin\/run\.mjs open-tasks$/,
       /node bin\/judge\.mjs open-tasks$/,
       /^node bin\/report\.mjs open-tasks$/
     ]
     let from = 0
     for (const pattern of order) from = at(pattern, from) + 1
+    assert.ok(!commands.some(line => /^git pull\b/.test(line)), 'the guide pulls')
   })
 
-  test('the first update is a fast-forward that refuses a diverged history', () => {
-    assert.ok(!commands.some(line => /^git (pull|reset)\b/.test(line)), 'the update is a fast-forward only')
-    const text = section.slice(section.indexOf('**1.'), section.indexOf('**2.'))
-    assert.match(text, /fast-forward only/)
-    assert.match(text, /A history that has diverged is refused/)
+  // The phase files arrive with the adoption, so the arms are named here. phase-zero-probes: Declared probes gate.
+  test('every probe the four arms declare is run for open-tasks, the chains with the cap flags', () => {
+    for (const arm of ['vibe', 'plan-mode', 'openspec', 'interlock']) {
+      for (const id of readJson('arms', arm, 'arm.json').probes ?? []) {
+        const line = commands[at(new RegExp(`^node bin/probe\\.mjs ${id} --phase open-tasks\\b`))]
+        if (id.endsWith('-chain')) assert.ok(line.endsWith(CHAIN_FLAGS), line)
+      }
+    }
   })
 
-  // operator-guide: Griddle's new tag arrives as a bundle
-  test('griddle\'s tag comes with a new bundle, fetched into the existing checkout and never cloned, with no URL', () => {
-    const text = section.slice(section.indexOf('**3.'), section.indexOf('**4.'))
-    assert.match(text, /comes with a new bundle, made on the owner's machine as in section 1/)
-    assert.match(text, /Do not clone it/)
-    assert.ok(!commands.some(line => /\bclone\b/.test(line)))
-    for (const line of commands.filter(text => /griddle/i.test(text))) assert.ok(!/(https?:\/\/|git@|ssh:\/\/)/.test(line), line)
-  })
-
-  test('kettle\'s tags are fetched before the tasks are proved', () => {
-    assert.ok(at(/fetch --tags origin$/) < at(/^node bin\/tasks\.mjs precheck T11$/))
-    assert.match(section, /tags named `eval\/<id>`/)
+  test('the backup comes before the reset, and says why not to pull', () => {
+    const section = sectionOf(GUIDE_LINES, HEADINGS[0])
+    assert.match(section, /back up first, because the reset drops local commits\. Do not pull/)
   })
 
   // operator-guide: The costs are marked as estimates
-  test('the costs are about 11 USD and about 120 USD, scaled from three-way and not measured', () => {
-    assert.match(section, /about 11 USD/)
-    assert.match(section, /about 120 USD/)
-    assert.match(section, /scaled from the three-way runs/)
-    assert.match(section, /They are estimates, not measurements/)
-    assert.match(GUIDE, /\| `open-tasks-pilot` \| 4 runs.*about \$11, scaled from the three-way runs, not measured/)
-    assert.match(GUIDE, /\| `open-tasks` \| 20 runs.*about \$120, scaled from the three-way runs, not measured/)
+  test('the costs are estimates, scaled from the three-way runs', () => {
+    assert.match(GUIDE, /\| `open-tasks-pilot` \|[^\n]*\| 4 \| about \$11 \|/)
+    assert.match(GUIDE, /\| `open-tasks` \|[^\n]*\| 20 \| about \$120 \|/)
+    assert.match(GUIDE, /scaled from the three-way runs, not measured/)
   })
 
   // operator-guide: The pilot is read before the comparison
-  test('every unmet behaviour of the pilot is read in the run\'s own code before open-tasks starts', () => {
-    const text = section.slice(section.indexOf('**6.'), section.indexOf('**7.'))
-    assert.match(text, /every behaviour that the pilot left unmet has been read in the run's own code/)
+  test('the pilot is read before the comparison: a wrong test, an easy task, and no change after the first row', () => {
+    const text = running.slice(running.indexOf('**2. Read the pilot'), running.indexOf('**3. Run the comparison'))
+    assert.match(text, /every behaviour that `vibe` left unmet/)
     assert.match(text, /whether the run or the test is wrong/)
-    assert.ok(at(/^node bin\/report\.mjs open-tasks-pilot$/) < at(/^node bin\/doctor\.mjs open-tasks$/))
-  })
-
-  test('a wrong test is widened and re-pinned with adopt.mjs --again, regraded for free, and the report keeps the old row', () => {
-    const text = section.slice(section.indexOf('**6.'), section.indexOf('**7.'))
     assert.match(text, /adopt\.mjs --again <id>/)
-    assert.match(text, /new commit in the target and new pins/)
-    assert.match(text, /reruns the precheck, the oracle check and the oracle grade/)
-    assert.match(text, /commit the new pins, push a new kettle tag or carry a new griddle bundle, fetch it on the runner/)
-    assert.match(text, /grade the pilot run again without paying for a new one/)
-    assert.ok(commands.includes('node bin/grade.mjs run <run-dir>'))
-    assert.match(text, /in that run's `grades\.json` and in what `bin\/grade\.mjs` prints/)
     assert.match(text, /The pilot's report keeps the old row/)
-  })
-
-  test('a task that vibe meets in full cannot show a better arm, and is left out or kept for cost and quality', () => {
-    const text = section.slice(section.indexOf('**6.'), section.indexOf('**7.'))
-    assert.match(text, /meets every behaviour of a task, the task cannot show a better arm on correctness/)
-    assert.match(text, /leave it out of `phases\/open-tasks\.json` before that phase has a row, or keep it for cost and for code quality/)
-  })
-
-  test('no test is changed after open-tasks has rows', () => {
-    const text = section.slice(section.indexOf('**6.'), section.indexOf('**7.'))
+    assert.match(text, /Take it out of `phases\/open-tasks\.json`, or keep it for cost and code quality/)
     assert.match(text, /Do not change a test after `open-tasks` has rows/)
-    assert.match(text, /graded by a test that was fitted to their answers/)
   })
 
-  test('the preamble and the cost table name the open tasks, and README.md lists them', () => {
-    assert.match(GUIDE, /see "The open tasks" at the end/)
+  test('README.md lists the open tasks, and the changelog holds one entry for them', () => {
     const readme = read('README.md')
-    for (const id of OPEN) assert.ok(readme.includes(`| ${id} |`), `README.md lists no ${id} row`)
-    assert.match(readme, /open task/i)
-    assert.match(readme, /The open tasks/)
-  })
-
-  test('the changelog holds one entry for the open tasks', () => {
+    for (const id of ['T11', 'T12', 'T13', 'griddle-7']) assert.ok(readme.includes(`| ${id} |`), `README.md lists no ${id} row`)
     const entries = read('CHANGELOG.md').split('\n').filter(line => /^- /.test(line) && /open tasks/i.test(line) && /T11/.test(line))
     assert.equal(entries.length, 1)
   })
 })
 
 // --- the packs comparison and the readiness probes ---------------------------------------------
+
+/** The cap flags of a chain probe, which no phase ceiling bounds. */
+const CHAIN_FLAGS = '--max-budget-usd 10 --max-turns 200 --timeout-minutes 45'
 
 const NUMBER_WORDS = Object.freeze({ one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 })
 
@@ -1049,13 +864,11 @@ describe('docs/operator-guide.md: the readiness probes are counted by the code',
     for (const id of ['project-skill', 'plugin-slash-user-only', 'spec-kit-chain', 'superpowers-chain', 'mattpocock-chain', 'plugin-slash', 'interlock-chain']) {
       assert.ok(wanted.includes(id), `phase-0 no longer declares ${id}: update this test`)
     }
-    const guideLine = sectionOf(GUIDE_LINES, HEADINGS[3]).split('\n').find(line => line.includes('`phase-0` lists the three packs'))
-    assert.ok(guideLine, 'section 4 has no sentence on what phase-0 needs')
     const readmeLine = read('README.md').split('\n').find(line => line.startsWith('3. `node bin/probe.mjs all`'))
     assert.ok(readmeLine, 'README.md run order has no step 3')
     const planLine = read('docs', 'workflow-test-plan.md').split('\n').find(line => line.startsWith('`node bin/probe.mjs all` runs four probes'))
     assert.ok(planLine, 'the test plan has no §3 opening paragraph')
-    for (const [name, line] of [['the guide section 4', guideLine], ['README.md step 3', readmeLine], ['the test plan §3', planLine]]) {
+    for (const [name, line] of [['README.md step 3', readmeLine], ['the test plan §3', planLine]]) {
       assert.deepEqual(unnamedProbes(line, wanted), [], `${name} leaves out a probe that phase-0 needs`)
     }
   })
@@ -1064,11 +877,6 @@ describe('docs/operator-guide.md: the readiness probes are counted by the code',
     const wanted = declaredProbes('phase-0')
     assert.deepEqual(unnamedProbes('`phase-0` needs `plugin-slash` and `interlock-chain`', wanted).includes('mattpocock-chain'), true)
     assert.deepEqual(unnamedProbes(wanted.map(id => `\`${id}\``).join(' '), wanted), [])
-  })
-
-  test('the guide section 4 says the chains take the flags of the packs comparison', () => {
-    const line = sectionOf(GUIDE_LINES, HEADINGS[3]).split('\n').find(text => text.includes('`phase-0` lists the three packs'))
-    assert.match(line, /Run each by name with `--phase phase-0`, the chains with the cap flags of "The packs comparison"/)
   })
 
   test('the test plan counts the pack chains, their worst cases and the ceiling that does not apply to a probe', () => {
@@ -1092,147 +900,32 @@ describe('docs/operator-guide.md: the readiness probes are counted by the code',
   })
 })
 
-describe('docs/operator-guide.md: The packs comparison', () => {
-  const HEADING = '## The packs comparison'
-  const section = sectionOf(GUIDE_LINES, HEADING)
-  const blocks = fencedBlocks(section.split('\n'))
-  const commands = blocks.flatMap(block => block.text.split('\n')).map(line => line.trim().replace(/^runner\$ |^operator\$ /, '')).filter(Boolean)
-  const FLAGS = '--max-budget-usd 10 --max-turns 200 --timeout-minutes 45'
-  const at = (pattern, from = 0) => {
-    const index = commands.findIndex((line, position) => position >= from && pattern.test(line))
-    assert.notEqual(index, -1, `no command matches ${pattern} after position ${from}`)
-    return index
-  }
-  // The text of a step: from its bold lead to the next bold lead.
-  const stepText = lead => {
-    const start = section.indexOf(lead)
-    assert.notEqual(start, -1, `the section has no "${lead}"`)
-    const next = section.indexOf('\n**', start + lead.length)
-    return section.slice(start, next === -1 ? undefined : next)
-  }
+describe('docs/operator-guide.md: The other phases', () => {
+  const section = sectionOf(GUIDE_LINES, '## Other phases')
+  const commands = fencedBlocks(section.split('\n')).flatMap(block => block.text.split('\n')).map(line => line.replace(/^runner\$ /, '').trim())
 
-  // operator-guide: Packs comparison from an existing runner; The steps are in order
-  test('the command blocks run from the doctor to the report, the chains with the cap flags', () => {
-    const order = [
-      /^node bin\/doctor\.mjs packs-smoke$/,
-      /^node bin\/probe\.mjs project-skill --phase packs-smoke$/,
-      /^node bin\/probe\.mjs plugin-slash --phase packs-smoke$/,
-      /^node bin\/probe\.mjs plugin-slash-user-only --phase packs-smoke$/,
-      new RegExp(`^node bin/probe\\.mjs spec-kit-chain --phase packs-smoke ${FLAGS}$`),
-      new RegExp(`^node bin/probe\\.mjs superpowers-chain --phase packs-smoke ${FLAGS}$`),
-      new RegExp(`^node bin/probe\\.mjs mattpocock-chain --phase packs-smoke ${FLAGS}$`),
-      /node bin\/run\.mjs packs-smoke$/,
-      /^node bin\/doctor\.mjs packs$/,
-      /node bin\/run\.mjs packs$/,
-      /node bin\/judge\.mjs packs$/,
-      /^node bin\/report\.mjs packs$/
-    ]
-    let from = 0
-    for (const pattern of order) from = at(pattern, from) + 1
-    // The three single-call probes take no cap flag.
-    for (const line of commands.filter(text => /probe\.mjs (project-skill|plugin-slash)/.test(text))) assert.ok(!line.includes('--max-'), line)
-  })
-
-  test('is the last section of the guide, after the open tasks', () => {
-    assert.equal(headingsOf(GUIDE_LINES).at(-1).text, HEADING)
-  })
-
-  // operator-guide: The section says what it builds on
-  test('names the three-way steps that come first, the backup among them, and uv at its pin', () => {
-    const intro = section.slice(0, section.indexOf('**1.'))
-    assert.match(intro, /preparation steps of "The three-way comparison": steps 1 to 7/)
-    assert.match(intro, /backup of `runs\/`, `results\/` and `probes\/` \(step 1, before anything else\)/)
-    assert.match(intro, /spec-kit also needs `uv` at its pin, 0\.12\.24/)
-    assert.ok(collectPins().some(pin => pin.value === '0.12.24' && pin.near === 'uv'), 'uv is no longer pinned at 0.12.24')
-  })
-
-  test('the two phases are named with their runs and caps, and the caps are called a choice', () => {
-    const intro = section.slice(0, section.indexOf('**1.'))
-    assert.match(intro, /`packs-smoke` is the three packs on T1 and `griddle-1`, 6 runs/)
-    assert.match(intro, /30 USD, 400 turns and 90 minutes, a gate limit of 3 and a ceiling of 240 USD/)
-    assert.match(intro, /`packs` is `vibe` and the three packs on T5, T8, `griddle-5` and `griddle-6`, 16 runs/)
-    assert.match(intro, /100 USD, 2000 turns and 120 minutes/)
-    assert.match(intro, /The caps are a choice, not a measurement/)
+  test('every shipped phase is named, the open tasks in the running section and the rest here', () => {
+    for (const file of readdirJson('phases').filter(name => name.endsWith('.json') && !name.startsWith('open-tasks'))) {
+      assert.ok(section.includes(`\`${file.replace(/\.json$/, '')}\``), `"Other phases" does not name ${file}`)
+    }
   })
 
   // operator-guide: The probe step states what the chains may cost
-  test('each chain has a worst case at the flags, no ceiling bounds a probe, and the expected cost is one T1 run, unmeasured', () => {
-    const text = stepText('**What the chains may cost.**')
-    assert.match(text, /no phase ceiling bounds a probe/)
-    assert.match(text, /`spec-kit-chain` 200 USD/)
-    assert.match(text, /`superpowers-chain` 110 USD/)
-    assert.match(text, /`mattpocock-chain` 160 USD/)
-    assert.match(text, /number of calls times 10 USD/)
-    assert.match(text, /about one T1 run, and it is unmeasured/)
-  })
-
-  test('the doctor\'s and the driver\'s printed chain command is not to be run, because it carries no cap flag', () => {
-    const text = stepText('**Run the three chains with the commands above')
-    assert.match(text, /not with the one that the doctor or the driver prints/)
-    assert.match(text, /carries no cap flag/)
-    assert.match(text, /smoke phase's caps/)
-    assert.match(text, /600, 330 and 480 USD/)
+  test('every probe of the packs is run by name, the chains with the cap flags and their worst case', () => {
+    for (const id of declaredProbes('packs-smoke')) {
+      const flags = id.endsWith('-chain') ? ` ${CHAIN_FLAGS}` : ''
+      assert.ok(commands.includes(`node bin/probe.mjs ${id} --phase packs-smoke${flags}`), id)
+    }
+    assert.match(section, /no phase ceiling covers a probe/)
+    for (const worst of ['200 USD for `spec-kit-chain`', '110 USD for `superpowers-chain`', '160 USD for `mattpocock-chain`']) assert.ok(section.includes(worst), worst)
+    assert.match(section, /not the ones the doctor prints, which carry no cap/)
   })
 
   // operator-guide: An arm that cannot finish is taken out
-  test('a no from a chain takes the arm out of both packs phase files, commits, and notes it in NOTES.md', () => {
-    const text = stepText('**2. Read each answer.**')
-    assert.match(text, /`no` from a chain,\*\* at a stage that is neither `not fired` nor `capped`: take the arm out of `phases\/packs-smoke\.json` and `phases\/packs\.json`, commit, and note the answer in the arm's `NOTES\.md`/)
-    assert.match(text, /For `superpowers-chain`, that means taking `superpowers` out of both/)
-    assert.match(text, /before either phase has a row/)
-  })
-
-  test('a no from a single-call probe takes the arm out, and rewriting the prompts is a recipe change that reruns every probe', () => {
-    const text = stepText('**2. Read each answer.**')
-    assert.match(text, /`plugin-slash-user-only` answering `no` on its resumed form says that `mattpocock`'s commands would not run in that form: take `mattpocock` out of both phase files, commit, and note the answer in its `NOTES\.md`/)
-    assert.match(text, /Rewriting the arm's prompts instead is a recipe change of its own, after which every probe of the arm is run again/)
-  })
-
-  test('unobserved is rerun, and the arm is not judged by it', () => {
-    const text = stepText('**2. Read each answer.**')
-    assert.match(text, /\*\*`unobserved`:\*\*[^\n]*Rerun the probe\. The arm is not judged by it/)
-  })
-
-  test('a cap is raised by flag up to the smoke cap, then in the phase file up to the cap of packs, with the worst case worked out first', () => {
-    const text = stepText('**2. Read each answer.**')
-    const cap = text.split('\n').find(line => line.startsWith('- **A cap:**'))
-    assert.ok(cap, 'no line on a cap')
-    assert.match(cap, /Raise that cap's flag, to no more than the same cap of `packs-smoke` \(30 USD, 400 turns, 90 minutes\), and rerun the probe/)
-    assert.match(cap, /Work out the chain's worst case at the raised cap before each rerun, because the cost grows with it/)
-    assert.match(cap, /raise the cap in `phases\/packs-smoke\.json`, to no more than the same cap of `packs`, before that phase has a row, and commit the file first/)
-    assert.match(cap, /At the cap of `packs` the worst case of `spec-kit-chain` is 2000 USD/)
-    assert.match(cap, /A chain still capped at the cap of `packs` takes the arm out, as a `no` does/)
-  })
-
-  // operator-guide: The arm did not fire
-  test('not fired is no verdict on the workflow: a missing plugin points at the clone and the setup, extra skills at the runner or expectedSkills', () => {
-    const text = stepText('**2. Read each answer.**')
-    const fired = text.split('\n').find(line => line.startsWith('- **`not fired`:**'))
-    assert.ok(fired, 'no line on not fired')
-    assert.match(fired, /no verdict on the arm's workflow, so the arm is not taken out on it/)
-    assert.match(fired, /For a missing plugin, check the arm's clone and the setup's output/)
-    assert.match(fired, /For extra skills, find where they came from: the runner's own skills, or a pattern missing from the arm's `expectedSkills`, which is a recipe fix of its own/)
-    assert.match(fired, /Then rerun the probe/)
-  })
-
-  // operator-guide: A pack fails in the smoke phase
-  test('a smoke run that did not end ok is read before packs, and the arm is taken out of packs alone or fixed and smoked again in a new phase file', () => {
-    const text = stepText('**3. Run the smoke phase and read it.**')
-    assert.match(text, /`audit\.json` `autonomy`/)
-    assert.match(text, /repeat counts in `steps\/<n>\/turns\.json`/)
-    assert.match(text, /`setup\.log`/)
-    assert.match(text, /did not end `ok`, read that run before `packs`/)
-    assert.match(text, /take the arm out of `phases\/packs\.json` alone, which has no row yet, and note why in its `NOTES\.md`/)
-    assert.match(text, /fix its recipe or cap, rerun its probes when the recipe changed, and smoke it again in a new phase file of its own, because `packs-smoke` already has rows/)
-  })
-
-  // operator-guide: The packs results are read through vibe
-  test('a pack is set beside an arm of three-way by each one\'s difference from vibe, and no p-value covers the pair', () => {
-    const text = stepText('**Reading the packs beside the three-way arms.**')
-    assert.match(text, /compares arms within one phase only, and each phase has its own `vibe` runs/)
-    assert.match(text, /by each one's difference from `vibe` in its own phase/)
-    assert.match(text, /Check first that the two sets of `vibe` runs agree/)
-    assert.match(text, /No p-value covers such a pair/)
+  test('a no takes the arm out; unobserved and not fired are no verdict; packs are read through vibe', () => {
+    assert.match(section, /\*\*`no`:\*\* take the arm out of both phase files before either has a row/)
+    assert.match(section, /\*\*`unobserved` or `not fired`:\*\* not a verdict on the arm/)
+    assert.match(section, /each arm's difference from `vibe` in its own phase\. No p-value covers such a pair/)
   })
 
   test('README.md links to the section, and points to its probes first', () => {

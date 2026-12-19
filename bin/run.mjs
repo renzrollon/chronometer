@@ -1176,8 +1176,30 @@ function modelUsageOf({ recompute, runDir, steps }) {
   return Object.keys(usage).length ? { modelUsage: usage, reason: null } : { modelUsage: null, reason: 'no transcript or result envelope named a model' }
 }
 
-/** The ledger's per-run grade fields, read from the graders' criteria. */
-export function gradeFields(criteria) {
+const QUALITY_CRITERIA = ['change-complexity', 'change-duplication']
+
+/**
+ * The `quality` field of a row: one entry for each per-change criterion, its values when the grader
+ * took them, else `{ status: 'unobserved', reason }`. A run no grader ran for gets both entries
+ * unobserved with the reason of `grading`, so a row without the field means one written before it.
+ */
+function qualityField(byId, grading) {
+  const notGraded = grading?.reason ?? 'no grader ran for this run'
+  return Object.fromEntries(
+    QUALITY_CRITERIA.map(id => {
+      const found = byId[id]
+      if (found && found.status !== 'unobserved') {
+        const { id: _id, detail: _detail, ...values } = found
+        return [id, values]
+      }
+      const reason = found ? found.detail || `${id} was unobserved` : grading?.status === 'graded' ? `the grader recorded no ${id}` : notGraded
+      return [id, { status: 'unobserved', reason }]
+    })
+  )
+}
+
+/** The ledger's per-run grade fields, read from the graders' criteria; `grading` says why none ran. */
+export function gradeFields(criteria, grading = null) {
   const byId = Object.fromEntries(criteria.map(c => [c.id, c]))
   const hiddenCriterion = byId['hidden-fail-to-pass']
   const hidden =
@@ -1200,7 +1222,7 @@ export function gradeFields(criteria) {
     .filter(c => c && c.status === 'pass' && typeof c.delta === 'number')
     .map(c => ({ id: c.id, tool: c.tool, version: c.version, base: c.base, head: c.head, delta: c.delta }))
   const scopeClasses = scope?.scopeClasses ?? null
-  return { hidden, outOfScopeLines, ...(scopeClasses ? { scopeClasses } : {}), artifactBytes, static: statics }
+  return { hidden, outOfScopeLines, ...(scopeClasses ? { scopeClasses } : {}), artifactBytes, static: statics, quality: qualityField(byId, grading) }
 }
 
 /**
@@ -1343,7 +1365,7 @@ async function finishRun({ ctx, run, log }) {
     capture: capture ? { problems: capture.problems } : { problems: ['nothing was captured: the run ended before its scaffold commit'] },
     grading,
     criteria: criteriaMap,
-    ...gradeFields(criteria)
+    ...gradeFields(criteria, grading)
   }
   appendRow(ctx.ledgerFile, row)
   log(`${cellName}: ${status}${reason ? ` (${reason})` : ''}; ${cost.usd === null ? 'cost unobserved' : `$${cost.usd.toFixed(2)}`}`)

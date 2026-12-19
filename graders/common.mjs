@@ -90,23 +90,29 @@ function gitEnv() {
 }
 
 /**
- * The parsed unified diff of `base` against HEAD in a checkout: `git diff base HEAD`, no renames
+ * The unified diff of `base` against HEAD in a checkout, as text: `git diff base HEAD`, no renames
  * (a rename is a delete plus an add, so a moved baseline test file reads as a lost one), zero
- * context. Throws git's own words when the diff cannot be read.
+ * context. With `ignoreSpace`, white space is ignored (`--ignore-all-space`): a file that changed in
+ * white space only is then left out, which is what the per-change measures read to match a function
+ * to its base version (measure-code-quality design 3). Throws git's own words when the diff cannot
+ * be read.
  */
-export function readDiff(dir, base, head = 'HEAD') {
-  let text
+export function readDiffText(dir, base, head = 'HEAD', { ignoreSpace = false } = {}) {
   try {
-    text = execFileSync(
+    return execFileSync(
       'git',
-      ['-c', 'core.quotepath=off', 'diff', '--no-color', '--no-ext-diff', '--no-renames', '-U0', base, head, '--'],
+      ['-c', 'core.quotepath=off', 'diff', '--no-color', '--no-ext-diff', '--no-renames', '-U0', ...(ignoreSpace ? ['--ignore-all-space'] : []), base, head, '--'],
       { cwd: dir, encoding: 'utf8', env: gitEnv(), stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 }
     )
   } catch (error) {
     const detail = (error.stderr && String(error.stderr).trim()) || error.message
     throw new Error(`git could not diff ${base} against ${head}: ${detail}`)
   }
-  return parseUnifiedDiff(text)
+}
+
+/** The parsed unified diff of `base` against HEAD (`readDiffText`); the option is `ignoreSpace`, off by default. */
+export function readDiff(dir, base, head = 'HEAD', options) {
+  return parseUnifiedDiff(readDiffText(dir, base, head, options))
 }
 
 /** Any path the integrity grader treats as test code: under a test directory, or a test file. */

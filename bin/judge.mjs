@@ -30,9 +30,11 @@
 //
 // Output, next to the run's own files: `runs/<stamp>/<task>/<arm>/<rep>/judge.json`
 //
-//   { schema: 'chronometer.judge/1', runId, task, arm, rep, phase, judgeModel,
+//   { schema: 'chronometer.judge/2', runId, task, arm, rep, phase, judgeModel,
 //     excluded: null | { reason },                 judge-overlap, model-usage-unobserved, diff-unobserved
-//     absolute: { status: 'ok', scores, verdict } | { status: 'unobserved', reason, raw } | null,
+//     absolute: { status: 'ok', scores, verdict, reasons?, unmet? } | { status: 'unobserved', reason, raw } | null,
+//                                                   `reasons` and `unmet` are stored only for a run judged alone;
+//                                                   a grouped run takes its reasons from the group entries
 //     pairs: [ { dimension, runs: [x, y], winner: 'A' | 'B' | 'tie' | null, status, reason?,
 //                orders: { forward: {status, winner|reason, nonce, costUsd}, reverse: {...} } } ],
 //                                                   A is the first-listed run `x` in every winner,
@@ -40,9 +42,17 @@
 //                                                   stored in both runs' files. One group call answers
 //                                                   every pair and dimension of its order, so its nonce
 //                                                   and cost repeat across them
-//     groups: [ { order, runs, labels, status, scores|reason, nonce, costUsd } ],
+//     groups: [ { order, runs, labels, status, scores|reason, reasons, unmet, nonce, costUsd } ],
 //                                                   the group calls this run was in, `runs` in
-//                                                   presentation order and `scores[dimension][label]`
+//                                                   presentation order and `scores[dimension][label]`.
+//                                                   `reasons[dimension][label]` is { order, status: 'ok', text,
+//                                                   file, line, cut, mark, place? } or { order, status: 'absent',
+//                                                   reason }, with mark `anchored` (and its place), `unanchored`
+//                                                   or `no line`; `unmet[label]` is a list of { quote, why, mark }
+//                                                   with mark `quoted` or `unquoted`, an empty list when the block
+//                                                   listed none, and null when it held no list. The same entry
+//                                                   stands in the file of every run of the group; a reader takes
+//                                                   its own label from it
 //     friction: null | { status: 'ok', events } | { status: 'unobserved', reason, raw },
 //     cost: { absoluteUsd, frictionUsd, unobserved: [reason] },
 //     calls: [ { kind, dimension?, order?, nonce, costUsd, costReason? } ] }
@@ -59,17 +69,26 @@
 // Importing this module runs nothing.
 
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { loadRules } from '../lib/catalog.mjs'
 import { cleanChildEnv, loginShellArgv } from '../lib/env.mjs'
 import { harnessRoot } from '../lib/grade-run.mjs'
 import {
+  ABSOLUTE_DIFF_FILE,
   armScrubTerms,
+  changedPaths,
   combineOrders,
+  groupFileName,
+  isQuoted,
+  originalPolicy,
+  reasonMark,
+  stripArtifactHunks,
+  TASK_BRIEF_FILE,
+  TASK_CONTRACT_FILE,
   parseAbsoluteJudgment,
   parseFrictionJudgment,
   parseJudgeEnvelope,
@@ -83,17 +102,23 @@ import { assertScratchRootOutside, realish, runProtectedRoots } from '../lib/scr
 import { createConfigDir } from '../lib/workdir.mjs'
 import { DIMENSIONS, loadBriefs, loadConventions } from '../judge/rubric.mjs'
 import { loadTargets, snapshotOf } from '../lib/targets.mjs'
+import { JUDGE_SCHEMA, JUDGE_SCHEMA_1, readJudgeFile } from '../lib/judge-file.mjs'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 
-export const JUDGE_SCHEMA = 'chronometer.judge/1'
 export const DEFAULT_JUDGE_MODEL = 'claude-fable-5-1'
 export const DEFAULT_AUTH_VAR = 'CLAUDE_CODE_OAUTH_TOKEN'
 export const DEFAULT_TIMEOUT_MINUTES = 15
-/** A group call reads several diffs with the Read tool before it answers, so it gets longer. */
+/** A call that reads files with the Read tool, a group call or an absolute call, gets longer. */
 export const DEFAULT_GROUP_TIMEOUT_MINUTES = 45
-/** Turns for a group call: a read per chunk of every diff, then the answer. */
+/** Turns for a call that reads files, before one more for each file: a read per chunk, then the answer. */
 export const GROUP_MAX_TURNS = 60
+/** No call gets more turns than this, however many files it holds. */
+export const MAX_TURNS_CAP = 200
+/** The turns of a call that reads `fileCount` files: 60 plus one for each, at most 200. */
+export const turnBound = fileCount => Math.min(MAX_TURNS_CAP, GROUP_MAX_TURNS + Math.max(0, Number.isInteger(fileCount) ? fileCount : 0))
+/** The time limit of a call, in milliseconds: friction reads one transcript; the others read files. */
+export const callTimeoutMs = (kind, timeoutMinutes) => (timeoutMinutes ?? (kind === 'friction' ? DEFAULT_TIMEOUT_MINUTES : DEFAULT_GROUP_TIMEOUT_MINUTES)) * 60_000
 /** The closed list of reasons a run is left out of judging, as judge.json records them. */
 export const EXCLUDE_REASONS = Object.freeze(['judge-overlap', 'model-usage-unobserved', 'diff-unobserved', 'superseded'])
 /** The friction read sends at most this many characters of transcript, the tail kept. */
@@ -197,30 +222,30 @@ export function loadRun(row, { runsDir, root = ROOT, friction = false } = {}) {
   return run
 }
 
-/** The stored judge.json of a run, or null. */
-export function readJudgeFile(dir) {
-  const parsed = dir ? tryJson(join(dir, 'judge.json')) : null
-  return parsed && parsed.schema === JUDGE_SCHEMA ? parsed : null
-}
-
 // --- the judge call -------------------------------------------------------------
 
 /**
- * The judge's command-line arguments. With files, the call may read them and nothing else: Read is
- * its only tool, and dontAsk refuses every permission it would have to ask for, a read outside its
- * working directory included. Without files it has one turn.
+ * The judge's command-line arguments. With files (a group call and an absolute call alike), the
+ * call may read them and nothing else: Read is its only tool, dontAsk refuses every permission it
+ * would have to ask for, a read outside its working directory included, and its turns are
+ * `turnBound(fileCount)`. Without files it has one turn.
  */
-export function judgeArgs({ model, withFiles = false }) {
+export function judgeArgs({ model, withFiles = false, fileCount = 0 }) {
   const base = ['-p', '--output-format', 'json', '--model', model, '--strict-mcp-config']
   return withFiles
-    ? [...base, '--tools', 'Read', '--permission-mode', 'dontAsk', '--max-turns', String(GROUP_MAX_TURNS)]
+    ? [...base, '--tools', 'Read', '--permission-mode', 'dontAsk', '--max-turns', String(turnBound(fileCount))]
     : [...base, '--max-turns', '1']
 }
+
+/** Whether a judge file name stays inside the working directory: a relative path with no `..`, no empty part and no backslash. */
+const isSafeFileName = name =>
+  typeof name === 'string' && name !== '' && !isAbsolute(name) && !name.includes('\\') && !name.includes('\0') && name.split('/').every(part => part !== '' && part !== '.' && part !== '..')
 
 /**
  * One isolated judge call. Returns `{ stdout, stderr, exitCode, timedOut, error }`; never rejects.
  * The working directory is a new directory outside every protected root, holding only `files`
- * (name to text, for a group call), and the config directory is new, so nothing the judge could
+ * (name to text, in folders where the name has them, such as `original/src/a.mjs`; a name that
+ * leaves the directory is refused), and the config directory is new, so nothing the judge could
  * read or write belongs to a run or to this repository.
  */
 export async function callJudge({ prompt, files = null, model, claudePath, parentEnv, authVar, timeoutMs, scratchBase = tmpdir(), roots }) {
@@ -231,14 +256,17 @@ export async function callJudge({ prompt, files = null, model, claudePath, paren
     mkdirSync(scratchBase, { recursive: true })
     cwd = mkdtempSync(join(realish(scratchBase), 'chrono-judge-'))
     assertScratchRootOutside(cwd, roots)
-    const withFiles = Boolean(files && Object.keys(files).length)
-    for (const [name, text] of Object.entries(files ?? {})) {
-      if (name !== basename(name)) throw new Error(`a judge file name must be a bare name: ${name}`)
-      writeFileSync(join(cwd, name), text)
+    const names = Object.keys(files ?? {})
+    const withFiles = names.length > 0
+    for (const name of names) {
+      const target = isSafeFileName(name) ? resolve(cwd, name) : null
+      if (!target || !target.startsWith(`${resolve(cwd)}${sep}`)) throw new Error(`a judge file name must be a bare name or a path under the working directory: ${name}`)
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(target, files[name])
     }
     cfg = createConfigDir({ base: scratchBase })
     const env = cleanChildEnv({ parentEnv, authVar, runEnv: { CLAUDE_CONFIG_DIR: cfg } })
-    const argv = loginShellArgv(claudePath, judgeArgs({ model, withFiles }))
+    const argv = loginShellArgv(claudePath, judgeArgs({ model, withFiles, fileCount: names.length }))
     return await new Promise(resolvePromise => {
       const state = { stdout: '', stderr: '', exitCode: null, timedOut: false, error: null }
       let settled = false
@@ -295,7 +323,7 @@ const unobserved = (reason, raw = null) => ({ status: 'unobserved', reason, raw 
  * Turn one finished call into a parsed judgment plus its cost record. The cost is the envelope's
  * own `total_cost_usd`; when the envelope has none the call is `costUsd: null` with the reason.
  */
-export function interpretCall(call, prompt, parse) {
+export function interpretCall(call, prompt, parse, { maxTurns = null } = {}) {
   const envelope = parseJudgeEnvelope(call.stdout)
   const cost = envelope.costUsd !== null
     ? { costUsd: envelope.costUsd }
@@ -303,11 +331,34 @@ export function interpretCall(call, prompt, parse) {
   let judgment
   if (call.timedOut) judgment = unobserved('the judge call hit its wall-clock limit', call.stdout.slice(-2000))
   else if (call.error) judgment = unobserved(`the judge call failed to start: ${call.error}`)
+  else if (envelope.subtype === 'error_max_turns') {
+    judgment = unobserved(`the judge call reached its limit of ${maxTurns === null ? 'turns' : `${maxTurns} turns`} before it answered`, (envelope.text ?? call.stdout).slice(-2000))
+  }
   else if (envelope.text === null) judgment = unobserved(envelope.reason ?? `the judge returned no result text (exit ${call.exitCode}, subtype ${envelope.subtype ?? 'none'})`, call.stdout.slice(-2000) || call.stderr)
   else if (envelope.isError) judgment = unobserved(`the judge returned an error result (subtype ${envelope.subtype ?? 'none'})`, envelope.text)
   else judgment = parse(envelope.text)
   return { judgment, ...cost }
 }
+
+// --- reasons and unmet lists as stored ---------------------------------------------
+
+/**
+ * One parsed reason as the judge file keeps it: with the order it came from and a mark, found
+ * against the very text of the diff file the judge read. An absent reason stays absent, with why.
+ */
+export function storedReason(parsed, diffText, order) {
+  if (parsed?.status !== 'ok') return { order, status: 'absent', reason: parsed?.reason ?? 'the block held no reason for it' }
+  const { mark, place } = reasonMark(diffText, parsed)
+  return { order, status: 'ok', text: parsed.text, file: parsed.file, line: parsed.line, cut: parsed.cut, mark, ...(place ? { place } : {}) }
+}
+
+/** An unmet list as stored: each claim marked `quoted` when its quote is in the brief or the contract; null stays null. */
+export function storedUnmet(list, taskTexts) {
+  if (!Array.isArray(list)) return null
+  return list.map(claim => ({ quote: claim.quote, why: claim.why, mark: isQuoted(claim.quote, taskTexts) ? 'quoted' : 'unquoted' }))
+}
+
+const taskTextsOf = files => [files?.[TASK_BRIEF_FILE], files?.[TASK_CONTRACT_FILE]].filter(text => typeof text === 'string')
 
 // --- one batch ------------------------------------------------------------------
 
@@ -387,6 +438,94 @@ export async function resolveJudgeFacts({ root, tasks, rulesOf = loadRules }) {
   }
   if (problems.length) throw new Error(`the judge refuses to start, before any call:\n  ${problems.join('\n  ')}`)
   return byTask
+}
+
+/** The task's brief and contract under the harness root, and for each one that is missing or empty, the problem it makes. */
+function readTaskFile(root, task, name) {
+  const file = join(root, 'tasks', task, name)
+  const text = TASK_ID.test(task) ? tryRead(file) : null
+  if (text === null) return { problem: `task ${task}: ${name} is missing (${file})` }
+  if (text.trim() === '') return { problem: `task ${task}: ${name} is empty (${file})` }
+  return { text }
+}
+
+/**
+ * The brief and the contract of every listed task, read under the harness root. Throws, naming
+ * every problem, when one is missing or empty: the judge scores the quality of the code against a
+ * task it can read, and a call without the task would be a different judgment.
+ *
+ * @returns {Map<string, { brief: string, contract: string }>}
+ */
+export function resolveTaskFiles({ root, tasks }) {
+  const byTask = new Map()
+  const problems = []
+  for (const task of [...new Set(tasks)].sort()) {
+    const brief = readTaskFile(root, task, 'brief.md')
+    const contract = readTaskFile(root, task, 'contract.md')
+    for (const read of [brief, contract]) if (read.problem) problems.push(read.problem)
+    if (!brief.problem && !contract.problem) byTask.set(task, { brief: brief.text, contract: contract.text })
+  }
+  if (problems.length) throw new Error(`the judge refuses to start, before any call:\n  ${problems.join('\n  ')}`)
+  return byTask
+}
+
+/**
+ * The version the task's snapshot has of each source file a run's stripped diff changes, for
+ * `prepareJudgeBatch`: `{ path: text }`, or `{ path: null }` for a file that is not text. A file
+ * the snapshot lacks is left out (a file the run adds has none), a path that is not safe or not a
+ * source file is never read (see `originalPolicy`), and nothing but a regular file is read. A file
+ * over the size cap is still returned, so the prompt can name it as not shown.
+ */
+export function readOriginals({ snapshotDir, diff, cache = new Map() }) {
+  const originals = {}
+  if (typeof diff !== 'string' || !snapshotDir) return originals
+  for (const path of changedPaths(stripArtifactHunks(diff))) {
+    if (!originalPolicy(path).include) continue
+    const file = join(snapshotDir, path)
+    if (!cache.has(file)) cache.set(file, readOriginal(file))
+    const text = cache.get(file)
+    if (text !== undefined) originals[path] = text
+  }
+  return originals
+}
+
+function readOriginal(file) {
+  try {
+    if (!lstatSync(file).isFile()) return undefined
+    const bytes = readFileSync(file)
+    if (bytes.includes(0)) return null
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch (error) {
+    return error?.code === 'ENOENT' || error?.code === 'ENOTDIR' ? undefined : null
+  }
+}
+
+/** The snapshot directory of a task, or null when its manifest names none or the target is not declared. */
+function snapshotDirOf(task, root, targets) {
+  const manifest = readTaskManifest(task, root)
+  const name = typeof manifest?.target === 'string' ? manifest.target : null
+  if (name === null || !Object.hasOwn(targets, name)) return null
+  try {
+    return snapshotOf({ root, target: targets[name], manifest }).dir
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Move a judge file of schema 1 out of the way before a new one is written: to `judge.1.json`, or
+ * the first free `judge.1.2.json`, `judge.1.3.json`, ... so that no kept file is overwritten.
+ * Returns the name it was moved to, or null when the directory holds no such file.
+ */
+export function keepSchema1(dir) {
+  const stored = readJudgeFile(dir)
+  if (stored?.schema !== JUDGE_SCHEMA_1) return null
+  for (let n = 1; ; n += 1) {
+    const name = n === 1 ? 'judge.1.json' : `judge.1.${n}.json`
+    if (existsSync(join(dir, name))) continue
+    renameSync(join(dir, 'judge.json'), join(dir, name))
+    return name
+  }
 }
 
 const notJudgedText = notJudged => (notJudged.length ? `; not judged: ${notJudged.map(e => `${e.id} (${e.reason})`).join(', ')}` : '')
@@ -481,7 +620,8 @@ export async function judgeBatch({
         const outcome = interpretCall(
           await call({ prompt: prompt.prompt, files: prompt.files, nonce: prompt.nonce, kind: 'group' }),
           prompt.prompt,
-          text => parseGroupJudgment(text, prompt.nonce, { dimensions: prompt.dimensions, labels: prompt.labels })
+          text => parseGroupJudgment(text, prompt.nonce, { dimensions: prompt.dimensions, labels: prompt.labels }),
+          { maxTurns: turnBound(Object.keys(prompt.files ?? {}).length) }
         )
         totals.calls += 1
         const { judgment } = outcome
@@ -490,7 +630,19 @@ export async function judgeBatch({
           runs: prompt.runs,
           labels: prompt.labels,
           ...(judgment.status === 'ok'
-            ? { status: 'ok', scores: judgment.scores, verdicts: judgment.verdicts, ...(Object.keys(judgment.problems).length ? { problems: judgment.problems } : {}) }
+            ? {
+                status: 'ok',
+                scores: judgment.scores,
+                verdicts: judgment.verdicts,
+                ...(Object.keys(judgment.problems).length ? { problems: judgment.problems } : {}),
+                reasons: Object.fromEntries(
+                  prompt.dimensions.map(dimension => [
+                    dimension,
+                    Object.fromEntries(prompt.labels.map(label => [label, storedReason(judgment.reasons?.[dimension]?.[label], prompt.files?.[groupFileName(label)], prompt.order)]))
+                  ])
+                ),
+                unmet: Object.fromEntries(prompt.labels.map(label => [label, storedUnmet(judgment.unmet?.[label], taskTextsOf(prompt.files))]))
+              }
             : { status: 'unobserved', reason: judgment.reason, raw: judgment.raw }),
           nonce: prompt.nonce,
           costUsd: outcome.costUsd,
@@ -518,9 +670,18 @@ export async function judgeBatch({
         totals.reused += 1
         continue
       }
-      const outcome = interpretCall(await call({ prompt: prompt.prompt, nonce: prompt.nonce, kind: 'absolute' }), prompt.prompt, text => parseAbsoluteJudgment(text, prompt.nonce, { dimensions }))
+      const outcome = interpretCall(await call({ prompt: prompt.prompt, files: prompt.files, nonce: prompt.nonce, kind: 'absolute' }), prompt.prompt, text => parseAbsoluteJudgment(text, prompt.nonce, { dimensions }), {
+        maxTurns: turnBound(Object.keys(prompt.files ?? {}).length)
+      })
       totals.calls += 1
-      file.absolute = outcome.judgment
+      file.absolute =
+        outcome.judgment.status === 'ok'
+          ? {
+              ...outcome.judgment,
+              reasons: Object.fromEntries(dimensions.map(dimension => [dimension, storedReason(outcome.judgment.reasons?.[dimension], prompt.files?.[ABSOLUTE_DIFF_FILE], 'absolute')])),
+              unmet: storedUnmet(outcome.judgment.unmet, taskTextsOf(prompt.files))
+            }
+          : outcome.judgment
       file.cost.absoluteUsd = outcome.costUsd
       file.calls.push({ kind: 'absolute', nonce: prompt.nonce, costUsd: outcome.costUsd, ...(outcome.costReason ? { costReason: outcome.costReason } : {}) })
       if (outcome.costReason) file.cost.unobserved.push(`absolute: ${outcome.costReason}`)
@@ -535,7 +696,7 @@ export async function judgeBatch({
         totals.reused += 1
         continue
       }
-      const outcome = interpretCall(await call({ prompt: prompt.prompt, nonce: prompt.nonce, kind: 'friction' }), prompt.prompt, text => parseFrictionJudgment(text, prompt.nonce))
+      const outcome = interpretCall(await call({ prompt: prompt.prompt, nonce: prompt.nonce, kind: 'friction' }), prompt.prompt, text => parseFrictionJudgment(text, prompt.nonce), { maxTurns: 1 })
       totals.calls += 1
       // Friction is stored apart from outcome scores: its own key, never folded into `absolute`.
       file.friction = outcome.judgment
@@ -682,8 +843,6 @@ export async function main(argv, env = process.env) {
   const authVar = options.authVar ?? phase.authVar ?? DEFAULT_AUTH_VAR
   const runsDir = resolve(options.runsDir ?? join(root, 'runs'))
   const ledger = resolve(options.ledger ?? join(root, 'results', 'runs.jsonl'))
-  const timeoutMs = (options.timeoutMinutes ?? DEFAULT_TIMEOUT_MINUTES) * 60_000
-  const groupTimeoutMs = (options.timeoutMinutes ?? DEFAULT_GROUP_TIMEOUT_MINUTES) * 60_000
 
   const rows = readRows(ledger).filter(row => row.phase === phase.id)
   if (rows.length === 0) {
@@ -692,20 +851,34 @@ export async function main(argv, env = process.env) {
   }
   // Refuses, before any call and in a dry run too, on a snapshot that is not built or a section the target names that is not in it.
   const facts = await resolveJudgeFacts({ root, tasks: rows.map(row => row.task) })
+  // The same refusal for the task a judged run was made for: its brief and its contract must be there.
+  const taskFiles = resolveTaskFiles({ root, tasks: rows.map(row => row.task).filter(task => facts.get(task)?.facts) })
+  const targets = loadTargets(root)
+  const originalsCache = new Map()
   const runs = rows.map(row => {
     const entry = facts.get(row.task)
+    const run = loadRun(row, { runsDir, root, friction: options.friction })
+    const judged = Boolean(entry?.facts)
     return {
-      ...loadRun(row, { runsDir, root, friction: options.friction }),
+      ...run,
       target: entry?.target ?? null,
-      ...(entry?.facts ? { conventions: entry.facts.conventions, description: entry.facts.description } : {})
+      ...(judged
+        ? {
+            conventions: entry.facts.conventions,
+            description: entry.facts.description,
+            ...taskFiles.get(row.task),
+            originals: readOriginals({ snapshotDir: snapshotDirOf(row.task, root, targets), diff: run.diff, cache: originalsCache })
+          }
+        : {})
     }
   })
   const briefs = loadBriefs()
   const extraTerms = catalogScrubTerms(root)
   const existing = new Map()
   for (const run of runs) {
+    // An answer of schema 1 answered another prompt: it is never reused.
     const stored = readJudgeFile(run.dir)
-    if (stored) existing.set(run.id, stored)
+    if (stored?.schema === JUDGE_SCHEMA) existing.set(run.id, stored)
   }
 
   if (options.dryRun) {
@@ -726,7 +899,7 @@ export async function main(argv, env = process.env) {
   cleanChildEnv({ parentEnv: env, authVar, runEnv: {} })
   const roots = runProtectedRoots({ root, env })
   const call = ({ prompt, files, kind }) =>
-    callJudge({ prompt, files, model: judgeModel, claudePath: claude.path, parentEnv: env, authVar, timeoutMs: kind === 'group' ? groupTimeoutMs : timeoutMs, roots })
+    callJudge({ prompt, files, model: judgeModel, claudePath: claude.path, parentEnv: env, authVar, timeoutMs: callTimeoutMs(kind, options.timeoutMinutes), roots })
 
   const { files, totals, excluded, notJudged } = await judgeBatch({
     runs,
@@ -746,7 +919,10 @@ export async function main(argv, env = process.env) {
   const byId = new Map(runs.map(run => [run.id, run]))
   for (const [id, file] of files) {
     const run = byId.get(id)
-    if (run?.dir && existsSync(run.dir)) writeJson(join(run.dir, 'judge.json'), file)
+    if (run?.dir && existsSync(run.dir)) {
+      keepSchema1(run.dir)
+      writeJson(join(run.dir, 'judge.json'), file)
+    }
   }
   const cost = judgeCostOf(files.values())
   const summary = {

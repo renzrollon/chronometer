@@ -1,7 +1,9 @@
 // The report counts behaviours where a row records them. Spec: eval-report (Behaviours in the
 // report; Correctness counts behaviours where they are declared). Runs bin/report.mjs's
-// renderReport on ledger rows the test writes; the byte-identical case reads a fixture that the
-// report code before this change rendered from the fixture rows.
+// renderReport on ledger rows the test writes. The byte-identical cases compare with two recorded
+// reports of the fixture rows. They were written again once, for measure-code-quality (eval-report
+// "Per-task table" and "Quality measures per task and arm"): the quality section was added and no
+// other line changed.
 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -173,7 +175,7 @@ describe('a task is counted on one basis', () => {
 describe('a ledger without behaviours reports as it did', () => {
   const rows = JSON.parse(readFileSync(join(FIXTURES, 'report-no-behaviours.rows.json'), 'utf8'))
 
-  test('the full report is byte-identical to the one the code before this change wrote', () => {
+  test('the full report is byte-identical to the recorded one', () => {
     const { markdown } = renderReport({ rows, phase: { id: 'fixture', repetitions: 2 } })
     assert.equal(markdown, readFileSync(join(FIXTURES, 'report-no-behaviours.md'), 'utf8'))
   })
