@@ -28,7 +28,9 @@ For each static tool the task's target lists, the grader SHALL run it on both th
 ## ADDED Requirements
 
 ### Requirement: Measurement criteria read measured
-`artifacts`, `duplication`, `unused-exports`, `complexity`, `change-complexity` and `change-duplication` are measurements: they record values and judge nothing. Wherever the harness prints the status of a criterion, a measurement that was taken SHALL print `measured`, and SHALL NOT be shown as a pass or counted in a pass rate. A measurement that was not taken stays `unobserved` with its reason. The stored record keeps its form, so a row written before this change reads the same way.
+`artifacts`, `duplication`, `unused-exports`, `complexity`, `change-complexity` and `change-duplication` are measurements: they record values and judge nothing. Wherever the harness prints the status of a criterion, a measurement that was taken SHALL print `measured`, and SHALL NOT be shown as a pass or counted in a pass rate. A measurement that was not taken stays `unobserved` with its reason. The stored record of a criterion keeps its form, so a row written before this change reads the same way. The ids are one list, in `lib/change-quality.mjs`, which every place that prints a status or counts criteria reads.
+
+The tally of a graded run SHALL count the measurements apart from the criteria that judge: a measurement that was taken under `measured`, one that was not under `unmeasured`, and neither under `met`, `applicable` or `unobserved`. A tally that holds no `measured` count was written before this change, and its `met` counts each measurement that was taken.
 
 #### Scenario: The grade command prints measured
 - **WHEN** `node bin/grade.mjs run <run-dir>` grades a run whose six measurements were all taken
@@ -37,6 +39,10 @@ For each static tool the task's target lists, the grader SHALL run it on both th
 #### Scenario: A measurement that was not taken keeps its reason
 - **WHEN** `jscpd` is not on `PATH`
 - **THEN** `duplication` and `change-duplication` are `unobserved` with the reason `jscpd not found on PATH`, and neither prints `measured`
+
+#### Scenario: The tally counts measurements apart
+- **WHEN** a graded run has four criteria that judge (one `pass`, one `fail`, one `unobserved` and one `n/a`) and six measurements, of which four were taken
+- **THEN** its tally holds 1 met of 3 applicable, 1 not applicable and 1 unobserved, with 4 measured and 2 unmeasured
 
 ### Requirement: Production code of a change
 The per-change measures SHALL cover production code only: files named `*.js`, `*.mjs`, `*.cjs`, `*.jsx`, `*.ts`, `*.mts`, `*.cts` or `*.tsx`, outside `node_modules`, outside the canonical artifact paths, and outside test code (a path under a `test` or `tests` directory, or a file named `*.test.*` or `*.spec.*`). An added line is a line that the run's diff against the grading base adds to such a file. A code line is a line that is not blank and that any part of a token covers; a comment is not a token. An added code line is an added line that is a code line.
@@ -87,7 +93,7 @@ A run touches a function when its diff adds a code line that holds a token whose
 - **THEN** `restock` is a touched function, and the class's other methods are not
 
 ### Requirement: Change complexity
-For a target that lists `eslint`, the grader SHALL record a `change-complexity` criterion from HEAD, the grading base and the run's diff. It SHALL hold the added code lines, the number of touched functions and their code lines, and erosion. For cyclomatic complexity it SHALL hold the sum, the largest value, the number of touched functions above 10 and how many of those were above 10 at the grading base; for cognitive complexity the sum, the largest value and the number above 15. It SHALL record the versions of `eslint` and of each lint package.
+For a target that lists `eslint`, the grader SHALL record a `change-complexity` criterion from HEAD, the grading base and the run's diff. It SHALL hold the added code lines, the number of touched functions and their code lines, and erosion. For cyclomatic complexity it SHALL hold the sum, the largest value, the number of touched functions above 10 and how many of those were above 10 at the grading base; for cognitive complexity the sum, the largest value and the number above 15. It SHALL record the versions of `eslint` and of each lint package. `graders/change-quality.mjs` records this criterion and `change-duplication`, from the pure measures of `lib/change-quality.mjs`.
 
 Only erosion and the count of functions above 10 at the base need the base tree. When the base tree cannot be measured, those two SHALL be absent with the reason, and every other value SHALL be recorded from HEAD. With no touched function the counts and the sums are 0, and each largest value SHALL be absent with the reason `no touched function`.
 
@@ -105,6 +111,10 @@ Only erosion and the count of functions above 10 at the base need the base tree.
 
 #### Scenario: A file that cannot be parsed is not guessed
 - **WHEN** a production file the run added cannot be parsed
+- **THEN** `change-complexity` is `unobserved`, and its reason names the file
+
+#### Scenario: A lint report of another shape is not guessed
+- **WHEN** the lint report of a production file that the run added lines to is readable JSON that holds no list of functions
 - **THEN** `change-complexity` is `unobserved`, and its reason names the file
 
 #### Scenario: A file the run left alone does not void the measure

@@ -133,7 +133,7 @@ async function runTests({ target, treeDir, snapshotDir, depsDir, env, timeoutMs 
   return { files, tests: parsed.tests, output, exitCode: run.exitCode, runner, error: run.error }
 }
 
-async function commandSelftest({ root, env, log, error, timeoutMs }, positional) {
+async function commandSelftest({ root, env, log, error, timeoutMs, scratchBase }, positional) {
   const target = targetNamed(positional[0], root)
   const started = Date.now()
   const grading = gradingEnv({ parentEnv: env })
@@ -190,7 +190,7 @@ async function commandSelftest({ root, env, log, error, timeoutMs }, positional)
   }
 
   const roots = protectedRoots({ repoRoot: root, env })
-  const base = tmpdir()
+  const base = scratchBase
   let tree = null
   try {
     assertScratchRootOutside(base, roots)
@@ -235,7 +235,12 @@ async function commandSelftest({ root, env, log, error, timeoutMs }, positional)
 
 // --- entry ----------------------------------------------------------------------
 
-export async function main(argv, { env = process.env, root = resolve(process.env.CHRONOMETER_ROOT ?? ROOT), log = console.log, error = console.error, timeoutMs = SHELL_TIMEOUT_MS } = {}) {
+/**
+ * `scratchBase` is where the self-test makes its copy of the tree, the system temporary directory
+ * unless a caller gives its own: a test does, so that it can list what a run left behind without
+ * seeing the folders of another suite.
+ */
+export async function main(argv, { env = process.env, root = resolve(process.env.CHRONOMETER_ROOT ?? ROOT), log = console.log, error = console.error, timeoutMs = SHELL_TIMEOUT_MS, scratchBase = tmpdir() } = {}) {
   let parsed
   try {
     parsed = parseArgs(argv)
@@ -245,7 +250,7 @@ export async function main(argv, { env = process.env, root = resolve(process.env
     return 2
   }
   const [command, ...rest] = parsed.positional
-  const io = { root, env, log, error, timeoutMs }
+  const io = { root, env, log, error, timeoutMs, scratchBase }
   try {
     if (command === 'list' && rest.length === 0) return commandList(io)
     if (command === 'install' && rest.length === 1) return await commandInstall(io, rest, parsed.options)

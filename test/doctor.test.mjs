@@ -1013,6 +1013,23 @@ describe('tool.eslint-packages', () => {
       const { needs } = await collect({ phaseArg: 'e2e-pv', env: doctorEnv(), exists: noLoginShell })
       assert.deepEqual(needs.tools['eslint-packages'], { needed: true, pins: PINS })
     })
+
+    // On purpose: the row and the need do not depend on the phase or on the tools a target lists, as for
+    // eslint itself. A later edit that makes eslint depend on the targets takes the packages with it.
+    test('the packages are needed whenever eslint is: with a phase, and with none', async () => {
+      for (const phaseArg of ['e2e-pv', null]) {
+        const { needs, rows } = await collect({ phaseArg, env: doctorEnv(), exists: noLoginShell })
+        assert.equal(needs.tools.eslint.needed, true, `eslint, phase ${phaseArg}`)
+        assert.equal(needs.tools['eslint-packages'].needed, needs.tools.eslint.needed, `the packages, phase ${phaseArg}`)
+        assert.ok(rows.some(entry => entry.id === 'tool.eslint-packages'), `the row, phase ${phaseArg}`)
+      }
+    })
+
+    test('every target lists eslint among its static tools, so no phase is asked for packages it does not use', () => {
+      const declared = readdirSync(join(REPO, 'targets'), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name)
+      assert.ok(declared.length > 0)
+      for (const name of declared) assert.ok(readJson('targets', name, 'target.json').staticTools?.includes('eslint'), `targets/${name}/target.json lists no eslint: set the need of the lint packages from the targets in scope`)
+    })
   })
 })
 

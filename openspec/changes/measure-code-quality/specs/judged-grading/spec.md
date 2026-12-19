@@ -271,7 +271,7 @@ The judge SHALL list, for each run, the requirements of the task it believes the
 - **THEN** the run's hidden result, its criteria and its row are as they were
 
 ### Requirement: Judge file schema 2
-A judge file written after this change SHALL carry the schema `chronometer.judge/2`. When a run directory holds a judge file of schema 1, the judge SHALL move it to `judge.1.json` before it writes, or to the first free name of `judge.1.2.json`, `judge.1.3.json` and so on, so that no kept file is overwritten. It SHALL NOT reuse an answer from it. A dry run SHALL move nothing. A stored answer of schema 2 is reused as before, with its reasons and its unmet lists. Every reader SHALL accept both schemas, and SHALL read a dimension that a file does not hold as not judged for that run, never as 0.
+A judge file written after this change SHALL carry the schema `chronometer.judge/2`. When a run directory holds a judge file of schema 1, the judge SHALL move it to `judge.1.json` before it writes, or to the first free name of `judge.1.2.json`, `judge.1.3.json` and so on, so that no kept file is overwritten. It SHALL NOT reuse an answer from it. A dry run SHALL move nothing. A stored answer of schema 2 is reused as before, with its reasons and its unmet lists. Every reader SHALL accept both schemas, and SHALL read a dimension that a file does not hold as not judged for that run, never as 0. The judge, the report and the summary read a stored judge file through `lib/judge-file.mjs`, the one place that names the two schemas.
 
 #### Scenario: The earlier judgment is kept
 - **WHEN** a run judged before this change is judged again

@@ -59,11 +59,13 @@ function lintPackages(dir, { omit = [], versions = {}, privateTypescript = {} } 
   if (privateTypescript.parser) put(join(dir, 'node_modules', '@typescript-eslint', 'parser', 'node_modules', 'typescript'), 'typescript', privateTypescript.parser)
 }
 
+/** A fake tool, run once here: the first exec of a new file can be slow while several suites run (macOS scans it), and a grader times its tools. */
 function executable(dir, name, text) {
   mkdirSync(dir, { recursive: true })
   const path = join(dir, name)
   writeFileSync(path, text)
   chmodSync(path, 0o755)
+  execFileSync(path, ['--version'], { stdio: 'ignore' })
   return dir
 }
 
@@ -236,6 +238,19 @@ describe('Change complexity', () => {
     assert.equal(statusWord(c.id, c.status), 'unobserved')
     // the duplication measure does not read the lint report
     assert.equal(d.status, STATUS.PASS, d.detail)
+  })
+
+  it('A span report of another shape is not guessed either: the measure is unobserved, and the grader does not throw', () => {
+    const source = fnSource('menu', 5)
+    const foreign = (dir) => ({ filePath: join(realpathSync(dir), 'src/menu.mjs'), messages: [{ ruleId: 'chronometer/spans', severity: 2, line: 1, column: 1, message: '{"tokens":{"1":[1]}}' }] })
+    const run = makeRun({
+      base: { files: { 'README.md': 'x\n' } },
+      head: { files: { 'README.md': 'x\n', 'src/menu.mjs': source }, eslint: (dir) => [foreign(dir)] }
+    })
+    const { complexity: c } = grade(run)
+    assert.equal(c.status, STATUS.UNOBSERVED)
+    assert.match(c.detail, /src\/menu\.mjs could not be parsed: the span report lacks its function list or its token map/)
+    assert.equal(c.touchedFunctions, undefined, 'no value is recorded beside the reason')
   })
 
   it('A file the run left alone does not void the measure', () => {

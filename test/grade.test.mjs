@@ -57,7 +57,8 @@ import { outcomeFields, verdict } from '../graders/hidden.mjs'
 import { argv as nodeTestArgv } from '../lib/runners/node-test.mjs'
 import { gradeScope } from '../graders/scope.mjs'
 import { main as gradeMain } from '../bin/grade.mjs'
-import { gradeRun, oracleFailures } from '../lib/grade-run.mjs'
+import { gradeRun, oracleFailures, tallyGraded } from '../lib/grade-run.mjs'
+import { MEASUREMENT_IDS } from '../lib/change-quality.mjs'
 import { loadTargets } from '../lib/targets.mjs'
 import { ESLINT_CONFIG, JSCPD_FORMATS, SPANS_RULE_ID, STATIC_TOOLS, gradeDuplication, gradeStatic, lintPackageProblems, lintPackageVersions, maxComplexity, measureStatic, parseLintFiles } from '../graders/static.mjs'
 
@@ -122,11 +123,17 @@ function writeTree(dir, files) {
   }
 }
 
-function executable(dir, name, body) {
+/**
+ * A fake tool. It is run once here, before any grader times it: the first exec of a new file can
+ * take longer than a grader's timeout while several suites run (macOS scans it), which would time
+ * out the wrong command. `warm` is an argument list that the fake answers at once and without effect.
+ */
+function executable(dir, name, body, { warm = ['--version'] } = {}) {
   mkdirSync(dir, { recursive: true })
   const file = join(dir, name)
   writeFileSync(file, body)
   chmodSync(file, 0o755)
+  execFileSync(file, warm, { stdio: 'ignore' })
   return dir
 }
 
@@ -384,6 +391,26 @@ describe('criterion records', () => {
     ]
     assert.deepEqual(tallyCriteria(list), { met: 2, applicable: 4, notApplicable: 1, unobserved: 1 })
     assert.deepEqual(tallyCriteria([]), { met: 0, applicable: 0, notApplicable: 0, unobserved: 0 })
+  })
+
+  it('tallies a graded run with its measurements apart: one that was taken is not met, one that was not is not unobserved', () => {
+    const list = [
+      criterion('integrity', { status: STATUS.PASS }),
+      criterion('scope', { status: STATUS.FAIL }),
+      criterion('own-suite', { status: STATUS.UNOBSERVED, detail: 'the dependency copy is not available' }),
+      criterion('changelog', { status: STATUS.NOT_APPLICABLE }),
+      criterion('artifacts', { status: STATUS.PASS }),
+      criterion('duplication', { status: STATUS.UNOBSERVED, detail: 'jscpd not found on PATH' }),
+      criterion('unused-exports', { status: STATUS.PASS }),
+      criterion('complexity', { status: STATUS.PASS }),
+      criterion('change-complexity', { status: STATUS.PASS }),
+      criterion('change-duplication', { status: STATUS.UNOBSERVED, detail: 'jscpd not found on PATH' })
+    ]
+    assert.deepEqual(tallyGraded(list), { met: 1, applicable: 3, notApplicable: 1, unobserved: 1, measured: 4, unmeasured: 2 })
+    assert.deepEqual(tallyGraded([]), { met: 0, applicable: 0, notApplicable: 0, unobserved: 0, measured: 0, unmeasured: 0 })
+    assert.deepEqual(tallyGraded(undefined), tallyGraded([]))
+    // every measurement id is kept out, so a new one cannot enter the pass count unseen
+    assert.equal(tallyGraded(MEASUREMENT_IDS.map((id) => criterion(id, { status: STATUS.PASS }))).met, 0)
   })
 })
 
@@ -786,7 +813,13 @@ describe('hidden fail-to-pass and pass-to-pass', () => {
       assert.equal(c.met, c.status === 'pass' ? true : c.status === 'n/a' ? null : false, c.id)
       if (c.status === 'unobserved') assert.ok(c.detail && c.detail.length > 0, c.id + ' carries no reason')
     }
-    assert.deepEqual(result.tally, tallyCriteria(result.criteria))
+    // the measurements are counted apart: the four counts are those of the judged criteria alone
+    const judged = result.criteria.filter((c) => !MEASUREMENT_IDS.includes(c.id))
+    const measurements = result.criteria.filter((c) => MEASUREMENT_IDS.includes(c.id))
+    assert.equal(measurements.length, MEASUREMENT_IDS.length, 'every measurement is among the criteria')
+    assert.deepEqual(result.tally, tallyGraded(result.criteria))
+    assert.deepEqual(result.tally, { ...tallyCriteria(judged), measured: measurements.filter((c) => c.status === 'pass').length, unmeasured: measurements.filter((c) => c.status !== 'pass').length })
+    assert.equal(result.tally.met, judged.filter((c) => c.status === 'pass').length, 'no measurement is counted as met')
   })
 
   it('records 7 of 9 as fraction 7/9, all-or-nothing fail, and the two failing names', async () => {
@@ -1375,8 +1408,7 @@ describe('static deltas', () => {
   })
 
   // A jscpd that answers --version with its pin, writes a clean report into --output, then runs `tail`.
-  // It is run once with --warm first: the first exec of a new file can take longer than the timeout
-  // (macOS scans it), which would time out the wrong command.
+  // Its first run (see `executable`) is with --warm, because a test here makes --version hang.
   const fakeJscpd = (dir, { version = `echo ${STATIC_TOOLS.jscpd}`, tail = 'exit 0' } = {}) => {
     executable(
       dir,
@@ -1386,9 +1418,9 @@ describe('static deltas', () => {
         `if [ "$1" = "--version" ]; then ${version}; exit 0; fi\n` +
         'out=""; prev=""\nfor a in "$@"; do [ "$prev" = "--output" ] && out="$a"; prev="$a"; done\n' +
         'mkdir -p "$out"\nprintf \'{"statistics":{"total":{"duplicatedLines":0,"percentage":0}}}\' > "$out/jscpd-report.json"\n' +
-        `${tail}\n`
+        `${tail}\n`,
+      { warm: ['--warm'] }
     )
-    execFileSync(join(dir, 'jscpd'), ['--warm'])
     return dir
   }
   const duplication = (bin) =>
@@ -1609,7 +1641,6 @@ describe('jscpd over every production file type', () => {
         'out=""; prev=""\nfor a in "$@"; do [ "$prev" = "--output" ] && out="$a"; prev="$a"; done\n' +
         'mkdir -p "$out"\ncp "$PWD/jscpd.json" "$out/jscpd-report.json"\n'
     )
-    execFileSync(join(dir, 'jscpd'), ['--version'])
     return dir
   }
   const run = (bin, dirs, target = { name: 'fixt', staticTools: ['jscpd'] }) =>
@@ -1740,6 +1771,16 @@ describe('the lint files an eslint report holds', () => {
     assert.deepEqual(files[1], { path: 'src/bad.ts', error: 'Parsing error: Unexpected token' })
     assert.equal(files[2].path, 'src/odd.mjs')
     assert.match(files[2].error, /no functions/)
+  })
+
+  it('names a file whose span report is JSON of another shape, and gives it no functions', () => {
+    const shaped = (message) => parseLintFiles([{ filePath: '/work/src/a.mjs', messages: [{ ruleId: SPANS_RULE_ID, line: 1, column: 1, message }, cyclomatic] }], '/work')[0]
+    const error = 'the span report lacks its function list or its token map'
+    for (const message of ['{}', '5', '"spans"', '[]', JSON.stringify({ tokens: spans.tokens }), JSON.stringify({ functions: {}, tokens: {} }), JSON.stringify({ functions: [] }), JSON.stringify({ functions: [], tokens: null })]) {
+      assert.deepEqual(shaped(message), { path: 'src/a.mjs', error }, message)
+    }
+    assert.match(shaped('null').error, /no functions/, 'a null report is no report')
+    assert.deepEqual(shaped(JSON.stringify({ functions: [], tokens: {} })), { path: 'src/a.mjs', functions: [], tokens: {}, messages: [cyclomatic] })
   })
 })
 

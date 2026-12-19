@@ -1228,8 +1228,10 @@ export async function collect({ phaseArg = null, network = false, env = process.
       })
     )
   }
-  // The lint packages, from the eslint just looked up. The pins go to the setup in `needs`, so that it holds none of its own.
-  toolNeeds['eslint-packages'] = { needed: true, pins: Object.fromEntries(LINT_PACKAGES.map(name => [name, typeof STATIC_TOOLS[name] === 'string' ? STATIC_TOOLS[name] : null])) }
+  // The lint packages, from the eslint just looked up. They are needed exactly when eslint is, so the two
+  // cannot part: today that is for every phase, because the doctor does not read which tools a target
+  // lists, and both targets list eslint. The pins go to the setup in `needs`, so that it holds none of its own.
+  toolNeeds['eslint-packages'] = { needed: toolNeeds.eslint.needed, pins: Object.fromEntries(LINT_PACKAGES.map(name => [name, typeof STATIC_TOOLS[name] === 'string' ? STATIC_TOOLS[name] : null])) }
   rows.push(await guarded('tool.eslint-packages', () => lintPackagesRow({ eslint: eslintParent, pins: STATIC_TOOLS })))
 
   const repos = []

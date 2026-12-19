@@ -95,7 +95,12 @@ function fixture({ install = true, lock = '{}', test: testSource = PASSING, chec
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, FIXTURE_REPO: checkout ? repo : join(repo, 'missing') }
   const out = []
   const err = []
-  const io = { env, root, log: line => out.push(line), error: line => err.push(line) }
+  // The self-test copies the tree into a folder of this fixture alone. The system temporary directory is
+  // shared with every other suite, whose own chrono-oracle-* folders would come and go while a test here
+  // lists what a run left behind.
+  const scratch = temp('scratch')
+  const leftovers = () => readdirSync(scratch)
+  const io = { env, root, log: line => out.push(line), error: line => err.push(line), scratchBase: scratch }
   const run = (...argv) => main(argv, io)
   const runWithin = (timeoutMs, ...argv) => main(argv, { ...io, timeoutMs })
   const selftest = () => JSON.parse(readFileSync(join(root, '.cache', 'fixture', 'selftest.json'), 'utf8'))
@@ -103,7 +108,7 @@ function fixture({ install = true, lock = '{}', test: testSource = PASSING, chec
     const dir = join(root, '.cache', 'fixture', 'deps')
     return existsSync(dir) ? readdirSync(dir).filter(name => !name.startsWith('.')) : []
   }
-  return { repo, root, env, commit, run, runWithin, out, err, selftest, entries, text: () => [...out, ...err].join('\n') }
+  return { repo, root, env, commit, run, runWithin, out, err, selftest, entries, leftovers, text: () => [...out, ...err].join('\n') }
 }
 
 describe('targets list', () => {
@@ -180,7 +185,6 @@ describe('targets selftest', () => {
   test('a green suite writes the record and exits 0, with the scratch tree removed', async () => {
     const f = fixture()
     await f.run('install', 'fixture')
-    const before = readdirSync(tmpdir()).filter(name => name.startsWith('chrono-oracle-'))
     assert.equal(await f.run('selftest', 'fixture'), 0, f.text())
     const record = f.selftest()
     assert.equal(record.schema, 'chronometer.selftest/1')
@@ -192,8 +196,7 @@ describe('targets selftest', () => {
     assert.deepEqual(record.counts, { total: 2, passed: 2, failed: 0 })
     assert.deepEqual(record.failing, [])
     assert.equal(typeof record.durationMs, 'number')
-    const after = readdirSync(tmpdir()).filter(name => name.startsWith('chrono-oracle-'))
-    assert.deepEqual(after.filter(name => !before.includes(name)), [])
+    assert.deepEqual(f.leftovers(), [], 'the scratch tree is removed')
   })
 
   test('a failing test is named, and the exit is non-zero', async () => {
@@ -209,13 +212,11 @@ describe('targets selftest', () => {
 
   test('a runner that never exits is killed at the limit, recorded as a failure, and leaves no scratch tree', async () => {
     const f = fixture({ install: false, test: HANGING })
-    const before = readdirSync(tmpdir()).filter(name => name.startsWith('chrono-oracle-'))
     assert.equal(await f.runWithin(2000, 'selftest', 'fixture'), 1)
     const record = f.selftest()
     assert.equal(record.status, 'fail')
     assert.match(record.reason, /^the test command did not complete: timed out after 2000 ms/)
-    const after = readdirSync(tmpdir()).filter(name => name.startsWith('chrono-oracle-'))
-    assert.deepEqual(after.filter(name => !before.includes(name)), [])
+    assert.deepEqual(f.leftovers(), [], 'the scratch tree is removed')
   })
 
   test('a missing checkout is unobserved with the reason, and exits non-zero', async () => {

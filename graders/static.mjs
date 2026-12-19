@@ -257,7 +257,8 @@ export function maxComplexity(report, dir) {
  * The lint files of an eslint report, as `lib/change-quality.mjs` takes them: per file, the
  * functions with their spans and, per code line, the innermost function of each token (what the
  * inline rule of the config reports), and the messages of the two complexity rules. A file with no
- * span report, because it could not be parsed, is `{ path, error }` with eslint's own words.
+ * span report, because it could not be parsed, is `{ path, error }` with eslint's own words, and so
+ * is a file whose span report is JSON of another shape.
  *
  * @returns {Array<{ path: string, functions: object[], tokens: object, messages: object[] } | { path: string, error: string }>}
  */
@@ -283,6 +284,10 @@ export function parseLintFiles(report, dir) {
       }
     }
     if (spans === null) return { path, error: fatal ?? 'eslint reported no functions for this file' }
+    // JSON of another shape (a foreign or broken config) is an error of this file, never a crash later on
+    if (!Array.isArray(spans.functions) || spans.tokens === null || typeof spans.tokens !== 'object') {
+      return { path, error: 'the span report lacks its function list or its token map' }
+    }
     return { path, functions: spans.functions, tokens: spans.tokens, messages }
   })
 }
