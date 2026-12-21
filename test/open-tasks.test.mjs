@@ -141,9 +141,13 @@ describe('the two open-task phases', { skip: SKIP }, () => {
     assert.equal(cellsOf(phase).length, 20)
   })
 
-  test('open-tasks takes the caps of three-way, read from its phase file', () => {
+  test('open-tasks takes the step budget, turn cap and gate limit of three-way; its ceiling and wall clock are lifted', () => {
     const phase = phaseOf('open-tasks')
-    for (const cap of CAPS) assert.equal(phase[cap], three[cap], cap)
+    for (const cap of ['stepBudgetUsd', 'stepMaxTurns', 'gateRepeatLimit']) assert.equal(phase[cap], three[cap], cap)
+    // The owner's instruction of 2026-12-21: no ceiling and no time limit in practice. The driver
+    // needs every cap positive, so both are set past anything a run of twenty reaches.
+    assert.equal(phase.ceilingUsd, 100000)
+    assert.equal(phase.stepWallClockMinutes, 1440)
   })
 
   test('both phases take the model, effort, CLI pin and permission mode of three-way', () => {

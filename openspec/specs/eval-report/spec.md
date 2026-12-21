@@ -298,7 +298,8 @@ The harness SHALL ship `open-tasks-pilot` and `open-tasks`, each with one repeti
 
 #### Scenario: The comparison is twenty runs
 - **WHEN** `phases/open-tasks.json` is read
-- **THEN** it validates, its matrix of four arms and five tasks holds twenty runs, and its per-step caps, gate limit and ceiling equal those of `three-way`
+- **THEN** it validates, its matrix of four arms and five tasks holds twenty runs, and its step budget, turn cap and gate limit equal those of `three-way`
+- **AND** its ceiling is 100,000 USD and its wall-clock limit 1,440 minutes a step, which no run of the phase is expected to reach (owner's instruction of 2026-12-21: no ceiling and no time limit; the driver requires every cap to be a positive number)
 
 #### Scenario: The published phases are left alone
 - **WHEN** `phases/three-way.json` and `phases/three-way-smoke.json` are read after this change

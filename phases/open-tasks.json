@@ -20,9 +20,9 @@
   "permissionMode": "bypassPermissions",
   "authVar": "CLAUDE_CODE_OAUTH_TOKEN",
   "workRoot": "/tmp/chronometer-work",
-  "ceilingUsd": 600,
+  "ceilingUsd": 100000,
   "stepBudgetUsd": 100,
   "stepMaxTurns": 2000,
-  "stepWallClockMinutes": 120,
+  "stepWallClockMinutes": 1440,
   "gateRepeatLimit": 3
 }

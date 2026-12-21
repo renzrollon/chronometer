@@ -16,7 +16,7 @@ This guide runs the next comparison, the open tasks, from an empty account to a 
 | Phase | Arms | Tasks | Runs | Estimated cost | Estimated time | Stops at |
 |---|---|---|---:|---:|---:|---:|
 | `open-tasks-pilot` | `vibe` | T11, T12, T13, `griddle-7` | 4 | about $11 | about 35 minutes | $120 |
-| `open-tasks` | `vibe`, `plan-mode`, `openspec`, `interlock` | the same four and `griddle-5` | 20 | about $120 | about 6 hours | $600 |
+| `open-tasks` | `vibe`, `plan-mode`, `openspec`, `interlock` | the same four and `griddle-5` | 20 | about $120 | about 6 hours | not in practice: $100,000, and 24 hours a step |
 | Judge of `open-tasks` | | | 10 calls | about $42 | not measured | no ceiling |
 
 The estimates are scaled from the three-way runs, not measured. Dollars are list prices. With a subscription token you pay in usage limits, not a bill.
