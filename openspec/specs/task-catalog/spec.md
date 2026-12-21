@@ -107,6 +107,11 @@ The recorded result SHALL be kept per target, under that target's cache director
 - **WHEN** a phase includes a task whose oracle check fails
 - **THEN** the driver refuses to start the phase and names the task, the failing test names and the command output tail
 
+#### Scenario: A failed check says why each test failed
+- **WHEN** the oracle check fails on a target whose runner reports why each test failed (vitest's JSON report)
+- **THEN** its output adds, under the failing test names, one line per failing test with the first line of that test's failure message, so a timeout reads as a timeout
+- **AND** a runner whose report holds no reason (`node --test`, whose TAP is in the output tail) adds no line
+
 #### Scenario: Oracle result is cached by content
 - **WHEN** the oracle check has passed for a task, and neither its manifest hashes, the snapshot inputs, nor the oracle paths and hashes of the task its `alternate` names have changed
 - **THEN** a later check reuses the recorded pass without rerunning the suite, and says so

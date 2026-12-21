@@ -214,6 +214,36 @@ describe('vitest adapter', () => {
     assert.equal(out.skipped, 1)
   })
 
+  it('failureReasons gives the first line of each failing test\'s message, named as parse names it', () => {
+    const projectDir = join(root, 'co6')
+    const timedOut = '\u001b[31mError: Test timed out in 5000ms.\u001b[39m\nIf this is a long-running test, pass a timeout value.\n    at test/a.test.ts:380:29'
+    const reportFile = report('reasons.json', {
+      testResults: [
+        fileEntry(projectDir, 'test/a.test.ts', 'failed', [
+          assertion('fine', 'passed'),
+          { ...assertion('slow', 'failed', ['B10: group']), failureMessages: [`\n  ${timedOut}`, 'a second message'] },
+          { ...assertion('silent', 'failed'), failureMessages: [] },
+          { ...assertion('long', 'failed'), failureMessages: ['x'.repeat(400)] }
+        ]),
+        { ...fileEntry(projectDir, 'test/broken.test.ts', 'failed', []), message: 'Cannot find module ../src/missing\nstack' },
+        { ...fileEntry(projectDir, 'test/other.test.ts', 'failed', [{ ...assertion('not asked', 'failed'), failureMessages: ['no'] }]) }
+      ]
+    })
+    const reasons = vitest.failureReasons({ reportFile, files: ['test/a.test.ts', 'test/broken.test.ts'], projectDir })
+    assert.deepEqual([...reasons.keys()], ['test/a.test.ts > B10: group slow', 'test/a.test.ts > long', 'test/broken.test.ts'])
+    assert.equal(reasons.get('test/a.test.ts > B10: group slow'), 'Error: Test timed out in 5000ms.')
+    assert.equal(reasons.get('test/a.test.ts > long'), `${'x'.repeat(300)}...`)
+    assert.equal(reasons.get('test/broken.test.ts'), 'Cannot find module ../src/missing')
+    const failing = vitest.parse({ reportFile, files: ['test/a.test.ts', 'test/broken.test.ts'], projectDir }).tests.filter((t) => !t.passed).map((t) => t.name)
+    assert.ok([...reasons.keys()].every((name) => failing.includes(name)), 'every reason belongs to a failing test parse names')
+  })
+
+  it('failureReasons is empty for a missing or unreadable report', () => {
+    const args = { files: ['test/a.test.ts'], projectDir: root }
+    assert.equal(vitest.failureReasons({ ...args, reportFile: join(root, 'missing.json') }).size, 0)
+    assert.equal(vitest.failureReasons({ ...args, reportFile: report('bad-reasons.json', '{not json') }).size, 0)
+  })
+
   it('leaves keep the own title apart from the describe titles, and hold the tests that did not run', () => {
     const projectDir = join(root, 'co5')
     const reportFile = report('leaves.json', {
