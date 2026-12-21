@@ -117,7 +117,7 @@ export function requirementsFor(targets) {
     'env.updates-off': 'DISABLE_UPDATES=1, so the CLI cannot update itself mid-phase',
     'env.login-clean': loginRequirement(checkoutVarsOf(targets)),
     'tool.node': 'node meets the highest Node floor among the harness (package.json engines.node) and the targets in scope, in both environments',
-    'tool.git': 'git is on PATH in both environments',
+    'tool.git': `git ${GIT_FLOOR} or later is on PATH in both environments`,
     'tool.claude': 'claude equals the phase CLI pin in both environments',
     'tool.uv': 'uv equals the pin an in-scope arm declares (else is present) in both environments',
     'tool.openspec': 'openspec equals the pin an in-scope arm declares (else is present) in both environments',
@@ -144,6 +144,14 @@ export function requirementsFor(targets) {
 
 /** The shipped declarations (the code repository's `targets/`); a root's own declarations add rows in `collect`. */
 const SHIPPED_TARGETS = readTargetDeclarations().targets
+
+/**
+ * The oldest git the harness works with. The setup hands the targets token to git through
+ * GIT_CONFIG_COUNT and GIT_CONFIG_KEY_n/VALUE_n (lib/targets-repo.mjs tokenEnv), which git reads
+ * only from 2.31.0: an older git drops the header without a word and the clone stops at a username
+ * prompt. Seen on a runner whose login PATH reached a Homebrew git 2.25.1 first (2026-12-21).
+ */
+export const GIT_FLOOR = '2.31.0'
 
 /** Every row id, in print order, with the requirement it checks, for the shipped targets. */
 export const REQUIREMENTS = Object.freeze(requirementsFor(SHIPPED_TARGETS))
@@ -408,7 +416,13 @@ export function nodeRow({ parent, login, floor, floorError = null, setBy = [], f
 
 /** @param {{ parent: object, login: object }} o */
 export function gitRow({ parent, login }) {
-  return toolRow({ id: 'tool.git', parent, login, need: { kind: 'present' }, fix: 'install git (macOS: xcode-select --install; Linux: apt-get or dnf install git)' })
+  return toolRow({
+    id: 'tool.git',
+    parent,
+    login,
+    need: { kind: 'floor', floor: GIT_FLOOR },
+    fix: `install git ${GIT_FLOOR} or later and put it first on PATH in the login profile (macOS: xcode-select --install gives /usr/bin/git; an older Homebrew git in /usr/local/bin shadows it: brew upgrade git or brew unlink git. Linux: apt-get or dnf install git)`
+  })
 }
 
 /** @param {{ parent?: object, login?: object, pins: string[] }} o pins: the distinct CLI pins in scope */

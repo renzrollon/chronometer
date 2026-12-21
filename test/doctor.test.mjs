@@ -55,6 +55,7 @@ const {
   forgeCredentialsRow,
   formatRow,
   highestFloor,
+  GIT_FLOOR,
   gitRow,
   isForbiddenLoginName,
   lintPackagesRow,
@@ -489,9 +490,15 @@ describe('tool rows', () => {
     assert.doesNotMatch(harnessOnly.fix, /need/)
   })
 
-  test('git only has to be present', () => {
-    assert.equal(gitRow({ parent: found('/g/git', '2.40.0'), login: found('/g/git', '1.0.0') }).status, 'pass')
+  test('git must be 2.31.0 or later in both environments, the first that reads GIT_CONFIG_COUNT', () => {
+    assert.equal(GIT_FLOOR, '2.31.0')
+    assert.equal(gitRow({ parent: found('/g/git', '2.50.1'), login: found('/g/git', '2.31.0') }).status, 'pass')
     assert.equal(gitRow({ parent: { missing: true }, login: found('/g/git', '2.40.0') }).status, 'fail')
+    const old = gitRow({ parent: found('/usr/bin/git', '2.50.1'), login: found('/usr/local/bin/git', '2.25.1') })
+    assert.equal(old.status, 'fail')
+    assert.match(old.detail, /\/usr\/local\/bin\/git 2\.25\.1.*floor >=2\.31\.0/)
+    assert.match(old.fix, /2\.31\.0 or later/)
+    assert.match(REQUIREMENTS['tool.git'], /2\.31\.0 or later/)
   })
 
   test('uv and openspec are n/a when no arm in scope needs them (vibe plus plan-mode)', () => {

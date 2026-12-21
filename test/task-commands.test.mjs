@@ -16,7 +16,7 @@ import { after, describe, test } from 'node:test'
 
 import { main as gradeMain } from '../bin/grade.mjs'
 import { main as targetsMain } from '../bin/targets.mjs'
-import { main, oracleCacheFile, oracleCached, oracleCheck, runOracleSuite } from '../bin/tasks.mjs'
+import { failureLines, main, oracleCacheFile, oracleCached, oracleCheck, runOracleSuite } from '../bin/tasks.mjs'
 import { CODE_ROOT, loadTargets } from '../lib/targets.mjs'
 
 const TMP = realpathSync(mkdtempSync(join(tmpdir(), 'chrono-task-commands-')))
@@ -362,5 +362,17 @@ describe('validate', () => {
     const folders = readdirSync(join(CODE_ROOT, 'tasks'), { withFileTypes: true }).filter(entry => entry.isDirectory()).length
     assert.equal(folders >= 16, true)
     assert.deepEqual(out, [`catalog valid: ${folders} tasks, 2 targets`])
+  })
+})
+
+describe('failureLines: why each failing test failed, when the runner said', () => {
+  test('one indented line per failing test with a reason, in the order of the failures', () => {
+    const reasons = new Map([['b', 'Error: Test timed out in 5000ms.'], ['a', 'expected 1 to be 2'], ['passed', 'ignored']])
+    assert.equal(failureLines(['a', 'c', 'b'], reasons), '  a: expected 1 to be 2\n  b: Error: Test timed out in 5000ms.\n')
+  })
+
+  test('nothing when the runner gave no reason', () => {
+    assert.equal(failureLines(['a'], new Map()), '')
+    assert.equal(failureLines(['a']), '')
   })
 })

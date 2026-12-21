@@ -326,7 +326,7 @@ Most doctor rows print their own fix, and `sh setup.sh <phase>` repairs the tool
 | `env.auth` | read the token into this window (section 2) |
 | `env.login-clean` | delete the variable it names from the login profile |
 | `tool.node`, `tool.claude`, `tool.uv`, `tool.openspec`, `tool.jscpd`, `tool.knip`, `tool.eslint`, `tool.eslint-packages` | run the setup script, then open a new login window |
-| `tool.git` | install git |
+| `tool.git` | install git 2.31 or later, first on the login PATH. On macOS an old Homebrew git in `/usr/local/bin` hides `/usr/bin/git`: `brew upgrade git` or `brew unlink git` |
 | `target.kettle`, `target.griddle` | run the setup script again with the targets token (section 2) |
 | `deps.griddle` | run the command the row prints |
 | `work-root` | create the folder for this user, or set another `workRoot` |

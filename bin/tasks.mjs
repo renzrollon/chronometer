@@ -212,10 +212,23 @@ function removeScratch(...dirs) {
 function parseOutcomes(adapter, args) {
   try {
     const { tests, leaves } = adapter.parse(args)
-    return { tests, leaves: leaves ?? tests }
+    const reasons = typeof adapter.failureReasons === 'function' ? adapter.failureReasons(args) : new Map()
+    return { tests, leaves: leaves ?? tests, reasons }
   } catch (error) {
     return { error: `the runner's output could not be read: ${error.message}` }
   }
+}
+
+/**
+ * One line per failing test the runner gave a reason for, `  <name>: <reason>`, for a failed check's
+ * output; empty when it gave none.
+ *
+ * @param {string[]} failures
+ * @param {Map<string, string>} [reasons]
+ */
+export function failureLines(failures, reasons = new Map()) {
+  const lines = failures.filter(name => reasons.has(name)).map(name => `  ${name}: ${reasons.get(name)}`)
+  return lines.length > 0 ? `${lines.join('\n')}\n` : ''
 }
 
 /**
@@ -271,7 +284,7 @@ export function runOracleSuite({ manifest, target, snapshotDir, materializedDir,
     const failures = tests.filter(t => !t.passed).map(t => t.name)
     if (tests.length === 0) return { passed: false, output: `no test outcome was reported\n${output}` }
     if (failures.length > 0 || run.exitCode !== 0) {
-      const names = failures.length > 0 ? `failing tests: ${failures.join('; ')}\n` : ''
+      const names = failures.length > 0 ? `failing tests: ${failures.join('; ')}\n${failureLines(failures, parsed.reasons)}` : ''
       return { passed: false, output: `${names}${output}` }
     }
     return { passed: true, output: `${tests.length} tests passed` }
@@ -339,7 +352,7 @@ export function runPrecheckSuite({ manifest, target, snapshotDir, materializedDi
  * `{ dir, paths, hint }`: files read from `dir`, later ones over earlier ones, `hint` the command
  * that rebuilds a missing one. `files` is the checkout-relative list of test files to run.
  *
- * @returns {{ error: string } | { tests: { name: string, passed: boolean }[], command: string, exitCode: number|null, output: string }}
+ * @returns {{ error: string } | { tests: { name: string, passed: boolean }[], reasons: Map<string, string>, command: string, exitCode: number|null, output: string }}
  */
 function runFilesOnCopy({ label, task, target, snapshotDir, overlays, files, parentEnv, scratchBase, repoRoot }) {
   const roots = protectedRoots({ repoRoot, env: parentEnv })
@@ -376,7 +389,7 @@ function runFilesOnCopy({ label, task, target, snapshotDir, overlays, files, par
     if (run.error) return { error: output }
     const parsed = parseOutcomes(adapter, { stdout: run.stdout, reportFile, files: relative, projectDir })
     if (parsed.error) return { error: `${parsed.error}\n${output}` }
-    return { tests: parsed.tests, command, exitCode: run.exitCode, output }
+    return { tests: parsed.tests, reasons: parsed.reasons, command, exitCode: run.exitCode, output }
   } finally {
     removeScratch(dir, reportDir)
   }
@@ -417,7 +430,7 @@ export function runSecondAnswer({ manifest, target, snapshotDir, hiddenDir, alte
   if (ran.tests.length === 0) return { passed: false, output: `no test outcome was reported ${where}\n${ran.output}` }
   const failures = ran.tests.filter(t => !t.passed).map(t => t.name)
   if (failures.length > 0 || ran.exitCode !== 0) {
-    const names = failures.length > 0 ? `failing tests ${where}: ${failures.join('; ')}\n` : `the hidden tests failed ${where}\n`
+    const names = failures.length > 0 ? `failing tests ${where}: ${failures.join('; ')}\n${failureLines(failures, ran.reasons)}` : `the hidden tests failed ${where}\n`
     return { passed: false, output: `${names}${ran.output}` }
   }
   return { passed: true, output: `${ran.tests.length} tests passed ${where}` }
