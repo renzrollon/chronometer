@@ -314,8 +314,30 @@ The profile block, when the plan holds one, SHALL be the first step. Every comma
 - **WHEN** `KETTLE_REPO` is set in the starting window and the setup installs the npm tools
 - **THEN** the environment of the `npm` it starts does not hold `KETTLE_REPO`
 
+### Requirement: The private targets repository is the default source
+chronometer is public, so the targets' source and hidden tests ship as `<target>.bundle` files in the private repository `renzrollon/chronometer-targets`. For each target that a task in scope uses, whose checkout is missing or lacks only commits, and that no `--source` names, the setup SHALL take `<target>.bundle` in that repository's clone as the source: the folder `CHRONOMETER_TARGETS` names, else `~/IdeaProjects/chronometer-targets`. When `CHRONOMETER_TARGETS_TOKEN` is set, the plan SHALL first clone that repository into a new folder renamed into place, or fast-forward the clone that is there, ahead of every target step. Without the token, a clone that is there is used as it is, and a target with no bundle falls back to the question.
+
+#### Scenario: The repository in place
+- **WHEN** `~/IdeaProjects/chronometer-targets/kettle.bundle` exists, kettle's checkout is missing and no `--source` is given
+- **THEN** the setup clones kettle from that bundle and asks no question for it
+
+#### Scenario: The token brings the repository first
+- **WHEN** the token is set and the clone is missing
+- **THEN** the first target step clones `https://github.com/renzrollon/chronometer-targets.git`, and the target clones after it read their bundles from it
+
+#### Scenario: --source wins
+- **WHEN** the token is set and `--source kettle=<path>` is given
+- **THEN** kettle is cloned from that path and the targets repository is not fetched for it
+
+### Requirement: The targets token reaches one git call only
+The setup SHALL pass `CHRONOMETER_TARGETS_TOKEN` only to the git call that clones or updates the targets repository, as an `Authorization` header for `https://github.com/` set through `GIT_CONFIG_*` variables, with the credential helper off and terminal prompts off. The token SHALL NOT appear on any command line, in the plan, in the output, in any file, or in the environment of any other command. The doctor's `env.login-clean` SHALL fail a login profile that adds it.
+
+#### Scenario: Nothing stores the token
+- **WHEN** a setup runs with the token set and clones the targets repository
+- **THEN** only that call's environment holds the header, no command line or output holds the token or the header, and no file under the home folder, the harness root or the logs holds either
+
 ### Requirement: A missing target checkout is asked for
-For each target that a task in scope uses and whose checkout does not exist, the setup SHALL take a source from `--source <target>=<path>` or by asking the person. A source SHALL be a path that exists: a bundle file or a folder that holds a clone. A leading `~/` is expanded, and a relative path is resolved against the folder the setup was started in. Any other value, a URL included, SHALL be refused with the reason. The setup SHALL NOT write a checkout variable to any file.
+For each target that a task in scope uses and whose checkout does not exist, the setup SHALL take a source from `--source <target>=<path>`, from the targets repository, or by asking the person. A source SHALL be a path that exists: a bundle file or a folder that holds a clone. A leading `~/` is expanded, and a relative path is resolved against the folder the setup was started in. Any other value, a URL included, SHALL be refused with the reason. The setup SHALL NOT write a checkout variable to any file.
 
 #### Scenario: A bundle file
 - **WHEN** the person answers the question for a target with `~/kettle.bundle`, a bundle made with every branch and tag
@@ -341,7 +363,9 @@ When a target's checkout variable is set in the environment the setup was starte
 - **THEN** the setup clones nothing, says that `KETTLE_REPO` decides where kettle is read from, and lists `target.kettle` for a person
 
 ### Requirement: A target clone is complete before it is put in place
-The setup SHALL clone a target with the git credential helper disabled and with its full history, into a new folder beside the default path. It SHALL move that folder to the default path only when the doctor's `target.<name>` check passes against it, which covers the pinned refs, each starting commit and each task source commit. Otherwise it SHALL remove the new folder and name what is missing and the bundle route. It SHALL NOT change an existing checkout.
+The setup SHALL clone a target with the git credential helper disabled and with its full history, into a new folder beside the default path. It SHALL move that folder to the default path only when the doctor's `target.<name>` check passes against it, which covers the pinned refs, each starting commit and each task source commit. Otherwise it SHALL remove the new folder and name what is missing and the bundle route. It SHALL NOT clone over an existing checkout.
+
+An existing checkout that lacks only commits (a ref or starting commit a task names, or a task source commit) and that has a source SHALL get that source's tags fetched into it without force, and its branches under `refs/remotes/chronometer/`, with the credential helper off; the step passes only when the `target.<name>` check passes afterwards. Its branch, HEAD, index and files SHALL stay as they were. A tag of the checkout on another commit SHALL NOT be moved, and a declared ref on another commit, a checkout the person's variable names, or a checkout with no source is listed for a person and not written to.
 
 #### Scenario: The clone stores no credential
 - **WHEN** the setup clones a target
@@ -351,9 +375,17 @@ The setup SHALL clone a target with the git credential helper disabled and with 
 - **WHEN** the source is a folder whose repository holds the baseline tag and its commit but not the task source commit
 - **THEN** the default path does not exist afterwards, the new folder is gone, the output names the missing commit and `git bundle create` with `--all`, and the setup exits 1
 
-#### Scenario: An existing checkout is left alone
-- **WHEN** the default path already holds a checkout that lacks a commit a task needs
-- **THEN** the setup runs no command that writes to it, and lists the target's row for a person
+#### Scenario: An existing checkout gets the commits it lacks
+- **WHEN** the default path holds a checkout that lacks a task source commit, and a source holds it
+- **THEN** the setup fetches the source's refs into it, the commit resolves, its branch, HEAD, index and files are unchanged, and the task is prepared and graded
+
+#### Scenario: An existing checkout with no source is left alone
+- **WHEN** the default path holds a checkout that lacks a commit a task needs, and there is no source for it
+- **THEN** the setup runs no command that writes to it, and lists the target's row for a person with the targets token and `--source` named
+
+#### Scenario: A moved tag is not moved back
+- **WHEN** the checkout's tag points at another commit than the source's tag of the same name
+- **THEN** the fetch fails, the tag is unchanged, and the setup stops with the step's error
 
 ### Requirement: Tasks in scope are prepared
 For each task of the phase that is not prepared, the setup SHALL run, in this order and only where needed: the builder readiness names for a declared snapshot that is not built; the install it names for a missing dependency entry, with `--online` added; the materialize command, when the oracle pass is cached and the files are missing; and the oracle check, when no pass is cached. A snapshot cut from a starting commit is built by that install or by the oracle check.
@@ -454,3 +486,27 @@ A run after a failed step SHALL perform only the steps that are still needed. An
 #### Scenario: After a failed npm install
 - **WHEN** the npm step failed in one run and the setup is run again
 - **THEN** the second run downloads no Node, writes no profile block, and starts at the npm step
+
+### Requirement: Lint packages are installed with eslint
+When the doctor's `tool.eslint-packages` row fails, and whenever the setup installs `eslint` itself, the setup SHALL install `eslint-plugin-sonarjs`, `@typescript-eslint/parser` and `typescript` at their grader pins, in the npm step and under the prefix it uses for the other npm tools. It SHALL take each version from the grader pin file and hold none of its own. The row SHALL be classed as fixed by setup. The second case covers an account with no `eslint`, where the row is `unobserved` and not failing. When the row passes and `eslint` needs no install, the plan SHALL hold no step for these packages.
+
+#### Scenario: A runner set up before the packages were pinned
+- **WHEN** the setup runs on an account where `eslint` is at its pin and none of the three packages is installed
+- **THEN** the plan holds one npm step that names the three packages at their pins and no `eslint`, and after it the `tool.eslint-packages` row passes
+- **AND** the plan does not list that row among those left for a person
+
+#### Scenario: Private copies of typescript are replaced
+- **WHEN** the parser and the plugin each hold a `typescript` of their own at another version, because an earlier install did not name it
+- **THEN** the same npm step leaves one `typescript`, at its pin, which both load, and the `tool.eslint-packages` row passes
+
+#### Scenario: A fresh account
+- **WHEN** the setup runs on an account with no npm tool installed
+- **THEN** one npm command installs `eslint` and the three packages together, each at its pin, under `~/.npm-global`
+
+#### Scenario: A pin bump is followed without an edit
+- **WHEN** the pin of `typescript` in the grader pin file changes and the setup runs
+- **THEN** the npm command names the new version, with no edit to the setup
+
+#### Scenario: Packages already at their pins
+- **WHEN** the `tool.eslint` and `tool.eslint-packages` rows pass
+- **THEN** the plan holds no step that names any of the three packages

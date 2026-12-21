@@ -15,6 +15,7 @@ import { main } from '../bin/setup.mjs'
 import { alternateIdentity, oracleCacheFile, oracleCached } from '../bin/tasks.mjs'
 import { BLOCK_OPEN, nodeArchive, platformOf, profileBlock } from '../lib/setup-plan.mjs'
 import { prepareTasks } from '../lib/setup-targets.mjs'
+import { TARGETS_REPO } from '../lib/targets-repo.mjs'
 import { archiveOf, fixtureFetch, git, isHarnessCall, isLoginCall, lineOf, loginShell, makeCheckout, makePartialCheckout, recordingSpawn, runHarnessCall, sha256, treeOf, write, writeFixtureTarget } from './fixtures/setup-world.mjs'
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -89,7 +90,7 @@ function phaseOf(id, work, overrides = {}) {
  * `ready`: the profile block, the tools and the checkout are in place and the task is prepared.
  * `answer`: the result of a harness command in place of running it, or nothing.
  */
-function world({ ready = false, lintPackages = true, checkout = ready, loginFile = '.zprofile', allowed, node, install = false, tasks = { 'fx-1': 'start' }, phase = {}, answer = () => undefined } = {}) {
+function world({ ready = false, lintPackages = true, checkout = ready, loginFile = '.zprofile', allowed, node, install = false, tasks = { 'fx-1': 'start' }, phase = {}, answer = () => undefined, intercept = () => undefined } = {}) {
   const base = mkdtempSync(join(TMP, 'w-'))
   const home = join(base, 'homes', 'me')
   const root = join(base, 'root')
@@ -117,6 +118,8 @@ function world({ ready = false, lintPackages = true, checkout = ready, loginFile
   }
 
   const { spawn, calls } = recordingSpawn((call, real, options) => {
+    const intercepted = intercept(call)
+    if (intercepted) return intercepted
     if (isLoginCall(call.program, call.args)) return loginShell(call, options, loginFile)
     if (isHarnessCall(call)) return answer(call) ?? runHarnessCall(call, real, { temp: join(base, 'temp'), defaultPath: dest })
     // Never a real npm of the machine, whatever its default PATH holds.
@@ -160,6 +163,8 @@ const NPM = `npm install --global --prefix ~/.npm-global @anthropic-ai/claude-co
 const isClone = line => line.startsWith('git ')
 const listOf = (text, heading) => text.slice(text.lastIndexOf(`${heading}:`)).split('\n\n')[0]
 const changed = w => ({ home: treeOf(w.home), root: treeOf(w.root) })
+/** A tree without the .git folder: what a fetch of refs must leave as it was. */
+const withoutGit = tree => Object.fromEntries(Object.entries(tree).filter(([name]) => name !== '.git' && !name.startsWith('.git/')))
 
 // --- a full run ---------------------------------------------------------------------------------
 
@@ -464,17 +469,122 @@ describe('A missing target checkout is asked for', () => {
     assert.ok(!w.profile().includes('FIXTURE_REPO'))
   })
 
-  test('An existing checkout that lacks a commit is listed for a person and not written to', async () => {
+  test('An existing checkout that lacks a commit, with a source: its refs are fetched, its files stay, and the task is prepared and graded', async () => {
+    const w = world({ ready: true, checkout: false })
+    makePartial(w.dest, false)
+    rmSync(join(w.root, '.cache'), { recursive: true })
+    const files = withoutGit(treeOf(w.dest))
+    const result = await w.run(['--yes', '--source', `fixture=${FULL.repo}`])
+    assert.equal(result.code, 0, result.text)
+    assert.ok(!result.text.includes('--source fixture is not used'))
+    assert.ok(result.commands[0].startsWith('git -C ~/IdeaProjects/fixture -c credential.helper= fetch --quiet --no-tags -- '), result.commands[0])
+    assert.ok(!result.commands.some(line => line.includes(' clone ')))
+    assert.equal(result.rows['target.fixture'], 'pass')
+    assert.deepEqual(withoutGit(treeOf(w.dest)), files)
+  })
+
+  test('An existing checkout that lacks a commit, with no source: listed for a person with the token named, and not written to', async () => {
     const w = world({ ready: true, checkout: false })
     makePartial(w.dest, false)
     rmSync(join(w.root, '.cache'), { recursive: true })
     const before = treeOf(w.dest)
-    const result = await w.run(['--yes', '--source', `fixture=${FULL.repo}`])
+    const result = await w.run(['--yes'])
     assert.equal(result.code, 1)
-    assert.ok(result.text.includes(`--source fixture is not used: the checkout ${w.dest} exists`))
     assert.deepEqual(result.commands, [])
-    assert.match(listOf(result.text, 'For you to do'), /target\.fixture/)
+    assert.match(listOf(result.text, 'For you to do'), /target\.fixture[\s\S]*CHRONOMETER_TARGETS_TOKEN[\s\S]*--source fixture=/)
     assert.deepEqual(treeOf(w.dest), before)
+  })
+})
+
+// --- the private targets repository -------------------------------------------------------------
+
+describe('The private targets repository is the source of a target with none', () => {
+  const TOKEN = 'github_pat_SETUP-CLI-TARGETS-TOKEN'
+  const BASIC = Buffer.from(`x-access-token:${TOKEN}`).toString('base64')
+  const targetsOf = w => join(w.home, 'IdeaProjects', 'chronometer-targets')
+  const putBundle = dir => {
+    mkdirSync(dir, { recursive: true })
+    git(FULL.repo, 'bundle', 'create', '-q', join(dir, 'fixture.bundle'), '--all')
+  }
+  /** Plays the host: the clone of the targets URL gets the bundle, a fast-forward succeeds. */
+  const host = call => {
+    if (call.program !== 'git') return undefined
+    if (call.args[0] === 'clone' && call.args.includes(TARGETS_REPO.url)) {
+      putBundle(call.args.at(-1))
+      return { status: 0, stdout: '', stderr: '' }
+    }
+    if (call.args.includes('pull')) return { status: 0, stdout: '', stderr: '' }
+    return undefined
+  }
+  const fileHolding = (dir, needles) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      if (entry.isDirectory()) {
+        const found = fileHolding(path, needles)
+        if (found) return found
+      } else if (entry.isFile() && needles.some(needle => readFileSync(path).includes(needle))) return path
+    }
+    return null
+  }
+
+  test('in place: a missing checkout is cloned from its bundle, with no question and no --source', async () => {
+    const w = world({ ready: true, checkout: false })
+    rmSync(join(w.root, '.cache'), { recursive: true })
+    putBundle(targetsOf(w))
+    const result = await w.run(['--yes'], { answers: ['y'] })
+    assert.equal(result.code, 0, result.text)
+    assert.ok(!result.text.includes('The checkout of fixture is missing'))
+    assert.ok(result.text.includes(`clone fixture from ${join(targetsOf(w), 'fixture.bundle')}`))
+    assert.equal(result.rows['target.fixture'], 'pass')
+  })
+
+  test('with the token: the repository is cloned first, the token reaches that one call as a header and nothing stores it', async () => {
+    const w = world({ ready: true, checkout: false, intercept: host })
+    rmSync(join(w.root, '.cache'), { recursive: true })
+    const result = await w.run(['--yes'], { env: { [TARGETS_REPO.tokenVar]: TOKEN } })
+    assert.equal(result.code, 0, result.text)
+    const at = result.calls.findIndex(call => call.args.includes(TARGETS_REPO.url))
+    const clone = result.calls.findIndex(call => call.args.includes('clone') && call.args.some(arg => arg.endsWith('fixture.bundle')))
+    assert.ok(at >= 0 && at < clone, 'the targets repository comes before the clone it is the source of')
+    assert.equal(result.calls[at].env.GIT_CONFIG_VALUE_1, `Authorization: Basic ${BASIC}`)
+    for (const [index, call] of result.calls.entries()) {
+      assert.ok(!lineOf(call).includes(TOKEN) && !lineOf(call).includes(BASIC), lineOf(call))
+      assert.ok(!Object.values(call.env).some(value => String(value).includes(TOKEN)), lineOf(call))
+      if (index !== at) assert.ok(!Object.values(call.env).some(value => String(value).includes(BASIC)), lineOf(call))
+    }
+    assert.ok(!result.text.includes(TOKEN) && !result.text.includes(BASIC))
+    for (const dir of [w.home, w.root, w.logs]) assert.equal(fileHolding(dir, [TOKEN, BASIC]), null)
+  })
+
+  test('with the token and the repository there: it is fast-forwarded before it is read', async () => {
+    const w = world({ ready: true, checkout: false, intercept: host })
+    rmSync(join(w.root, '.cache'), { recursive: true })
+    putBundle(targetsOf(w))
+    const result = await w.run(['--yes'], { env: { [TARGETS_REPO.tokenVar]: TOKEN } })
+    assert.equal(result.code, 0, result.text)
+    const pull = result.calls.findIndex(call => call.args.includes('pull'))
+    const clone = result.calls.findIndex(call => call.args.includes('clone'))
+    assert.ok(pull >= 0 && pull < clone)
+    assert.deepEqual(result.calls[pull].args, ['-C', targetsOf(w), 'pull', '--ff-only', '--quiet'])
+  })
+
+  test('a dry run lists the step and runs no git', async () => {
+    const w = world({ ready: true, checkout: false, intercept: host })
+    rmSync(join(w.root, '.cache'), { recursive: true })
+    const result = await w.run(['--dry-run'], { env: { [TARGETS_REPO.tokenVar]: TOKEN } })
+    assert.equal(result.code, 0, result.text)
+    assert.match(result.text, /1\. clone the targets repository into .*chronometer-targets/)
+    assert.ok(!result.calls.some(call => call.program === 'git'))
+    assert.equal(existsSync(targetsOf(w)), false)
+  })
+
+  test('--source wins over the repository', async () => {
+    const w = world({ ready: true, checkout: false, intercept: host })
+    rmSync(join(w.root, '.cache'), { recursive: true })
+    const result = await w.run(['--yes', '--source', `fixture=${FULL.repo}`], { env: { [TARGETS_REPO.tokenVar]: TOKEN } })
+    assert.equal(result.code, 0, result.text)
+    assert.ok(!result.calls.some(call => call.args.includes(TARGETS_REPO.url)))
+    assert.ok(result.text.includes(`clone fixture from ${FULL.repo}`))
   })
 })
 

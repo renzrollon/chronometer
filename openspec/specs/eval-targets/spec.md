@@ -249,7 +249,7 @@ The harness SHALL ship a declaration for `griddle`, the codename of a private re
   - the runner `vitest`, with runnable tests `hub/src/**/*.test.ts` and `hub/test/**/*.test.ts`;
   - `hub/package-lock.json` and `hub/vitest.config.ts` frozen;
   - `hub/test/**` and `hub/src/**/*.test.ts` required in every task's allowed paths;
-  - no static tools;
+  - the static tools `eslint` and `jscpd`, and not `knip`;
   - the check commit `6b26065a381bab5cd992b66032c348a8c4177341`
 
 #### Scenario: The catalog holds griddle tasks beside kettle's
@@ -258,7 +258,7 @@ The harness SHALL ship a declaration for `griddle`, the codename of a private re
 
 #### Scenario: The check commit keeps its snapshot and its dependency entry
 - **WHEN** `targets/griddle/target.json` is compared with the one shipped before this change
-- **THEN** only its required allowed paths differ, so the check-commit snapshot and its dependency entry keep their ids
+- **THEN** only its static tools differ, so the check-commit snapshot and its dependency entry keep their ids
 
 ### Requirement: A target's session note
 A target MAY have a session note, `targets/<name>/CLAUDE.append.md`, read from the directory its declaration came from. The note SHALL be the same for every arm, and SHALL NOT name an arm or favour one. Kettle SHALL have none.

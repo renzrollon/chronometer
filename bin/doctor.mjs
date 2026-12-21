@@ -49,6 +49,7 @@ import { assertScratchRootOutside, realish } from '../lib/scratch.mjs'
 import { resolveCommit } from '../lib/target-git.mjs'
 import { targetReadiness } from '../lib/target-readiness.mjs'
 import { readTargetDeclarations, repoPath } from '../lib/targets.mjs'
+import { TARGETS_REPO } from '../lib/targets-repo.mjs'
 import { NPM_PACKAGES } from '../lib/tool-packages.mjs'
 import { checkBuiltinSkills, probeGate } from './probe.mjs'
 import { normalizePhase, phasePathOf, runProtectedRoots } from './run.mjs'
@@ -71,7 +72,8 @@ const isPublicSshEntry = name => name.endsWith('.pub') || name.startsWith('known
  */
 export const FORGE_CREDENTIAL_FILES = Object.freeze(['.git-credentials', join('.config', 'git', 'credentials'), '.netrc', join('.config', 'gh', 'hosts.yml')])
 /** Variables the GitHub CLI and GitHub tooling read a token from. */
-export const FORGE_TOKEN_NAMES = Object.freeze(['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'])
+// The targets token reads the hidden answers, so a login profile must not hold it either.
+export const FORGE_TOKEN_NAMES = Object.freeze(['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', TARGETS_REPO.tokenVar])
 
 export const API_URL = 'https://api.anthropic.com'
 export const PYPI_URLS = Object.freeze(['https://pypi.org', 'https://files.pythonhosted.org'])
@@ -1249,7 +1251,10 @@ export async function collect({ phaseArg = null, network = false, env = process.
       }
     }
     if (usedBy.length > 0) {
-      needTargets.push({ target: target.name, manifests: usedBy, repo: checked.repo, fromVariable: fromVariable(target, env), checkout: observed?.findings ?? null, run: observed?.run ?? null })
+      // The task source commits that do not resolve, and whether a declared ref is on another commit: the setup fetches the first, never the second.
+      const commitsMissing = (observed?.taskCommits ?? []).filter(entry => !entry.resolved).map(entry => entry.commit)
+      const pinsMoved = (observed?.pins ?? []).some(pin => pin.resolved && !pin.resolved.startsWith(pin.commit))
+      needTargets.push({ target: target.name, manifests: usedBy, repo: checked.repo, fromVariable: fromVariable(target, env), checkout: observed?.findings ?? null, run: observed?.run ?? null, commitsMissing, pinsMoved })
     }
     rows.push(checked.row)
     if (failure !== null) {

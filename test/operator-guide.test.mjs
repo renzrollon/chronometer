@@ -367,11 +367,13 @@ describe('docs/operator-guide.md: the setup script', () => {
   const pinned = bootstrapNode(read('setup.sh'))
   const script = subsectionOf('### Run the setup script')
 
-  test('The script runs after the account-creation blocks, for the phase of the next run, with both bundles', () => {
+  test('The script runs after the account-creation blocks, for the phase of the next run, with the targets token on its command line only', () => {
     const at = pattern => blocks.findIndex(block => pattern.test(block.text))
-    const run = at(/^\s*runner\$ sh setup\.sh open-tasks --source kettle=\S+\.bundle --source griddle=\S+\.bundle$/m)
-    assert.notEqual(run, -1, 'no block runs sh setup.sh')
+    const runs = blocks.filter(block => /^\s*runner\$ read -rsp? '[^']*Targets token: '(?: T)? && echo && CHRONOMETER_TARGETS_TOKEN=\$T sh setup\.sh open-tasks; unset T$/m.test(block.text))
+    assert.equal(runs.length, 2, 'one zsh and one bash block run sh setup.sh with the token')
+    const run = at(/CHRONOMETER_TARGETS_TOKEN=\$T sh setup\.sh open-tasks/)
     assert.ok(Math.max(at(/sysadminctl -addUser/), at(/useradd -m/)) < run, 'the script comes before an account block')
+    assert.ok(!BLOCKS.some(block => /export CHRONOMETER_TARGETS_TOKEN/.test(block.text)), 'the targets token is never exported')
   })
 
   test('The guide and the script name the same Node', () => {
@@ -699,14 +701,17 @@ describe('docs/operator-guide.md: griddle as a bundle, and its Node pin', () => 
   const section = sectionOf(GUIDE_LINES, HEADINGS[0])
   const griddleDir = join(REPO, 'targets', 'griddle')
 
-  test('both targets arrive as bundles made with --all, and their tags are fetched into the default checkouts', () => {
+  test('both targets are published as bundles made with --all in the private targets repository, and the runner fetches none by hand', () => {
     const blocks = fencedBlocks(section.split('\n'))
-    const text = blocks.map(block => block.text).join('\n')
+    const owner = blocks.find(block => block.text.includes('owner$ cd ~/IdeaProjects/chronometer-targets'))
+    assert.ok(owner, 'no owner block in the targets repository')
     for (const name of ['kettle', 'griddle']) {
       const path = readJson('targets', name, 'target.json').repo.default
-      assert.ok(text.includes(`owner$ git -C ${path} bundle create ~/${name}.bundle --all`), `no bundle of ${name}`)
-      assert.ok(text.includes(`runner$ git -C ${path} fetch ~/${name}.bundle 'refs/tags/*:refs/tags/*'`), `no fetch of ${name}`)
+      assert.ok(owner.text.includes(`owner$ git -C ${path} bundle create "$PWD/${name}.bundle" --all`), `no bundle of ${name}`)
     }
+    assert.match(owner.text, /git commit -am .* && git push$/m)
+    assert.ok(!blocks.some(block => /runner\$ .*\.bundle/.test(block.text)), 'the runner handles no bundle by hand')
+    assert.match(section, /renzrollon\/chronometer-targets/)
     assert.ok(existsSync(griddleDir))
   })
 
@@ -743,13 +748,12 @@ describe('docs/operator-guide.md: the next run, the open tasks', () => {
   const running = sectionOf(GUIDE_LINES, HEADINGS[3])
 
   // operator-guide: The steps are in order
-  test('the commands run from the adoption to the report, in order', () => {
+  test('the commands run from the published bundles to the report, in order', () => {
     const order = [
-      /node \.cache\/authoring\/open-tasks\/adopt\.mjs$/,
       /bundle create \S+ --all$/,
       /^tar .*\bruns results probes$/,
       /^git fetch origin && git reset --hard origin\/main$/,
-      /^sh setup\.sh open-tasks\b/,
+      /\bsh setup\.sh open-tasks\b/,
       /^node bin\/doctor\.mjs --network open-tasks$/,
       /^node bin\/probe\.mjs builtin-skills\b/,
       /^node bin\/doctor\.mjs open-tasks$/,

@@ -1,0 +1,3 @@
+- `GET /inventory` is the page; it answers JSON and lists the low-stock warnings
+- `POST /inventory/restock` takes `origin` and `grams`
+- `GET /inventory/sheet` is the sheet

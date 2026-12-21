@@ -328,7 +328,7 @@ describe('environment rows', () => {
     assert.equal(isForbiddenLoginName('PATH'), false)
     assert.equal(isForbiddenLoginName('FOO'), false)
     for (const name of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']) assert.equal(isForbiddenLoginName(name), true, name)
-    assert.deepEqual([...FORGE_TOKEN_NAMES], ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'])
+    assert.deepEqual([...FORGE_TOKEN_NAMES], ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN', 'CHRONOMETER_TARGETS_TOKEN'])
     assert.equal(isForbiddenLoginName('GH_HOST'), false)
   })
 

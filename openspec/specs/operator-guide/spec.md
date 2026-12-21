@@ -29,7 +29,7 @@ Gives a new operator one written path to reproduce a chronometer phase, from an 
 - **THEN** the guide test fails when the guide has no such heading
 
 ### Requirement: Getting the code
-The guide SHALL show how to clone chronometer from GitHub, and how to bring each target to the runner as a git bundle that the owner makes with every branch and tag, so that the runner never holds a credential or a URL for a target's host. It SHALL name the kettle refs a checkout must hold. It SHALL use no command that drops branches or history (`--single-branch`, `--depth`), and SHALL NOT copy a working tree. It SHALL NOT name griddle's real repository, its organisation or its people.
+The guide SHALL show how to clone chronometer from GitHub, how the owner publishes each target as a git bundle made with every branch and tag into the private targets repository `renzrollon/chronometer-targets`, and how the owner makes the read-only token of that repository that the runner gives the setup script, so that the runner never copies a file, never stores a credential and never holds a URL for a target's own host. It SHALL name the kettle refs a checkout must hold. It SHALL use no command that drops branches or history (`--single-branch`, `--depth`), and SHALL NOT copy a working tree. It SHALL NOT name griddle's real repository, its organisation or its people.
 
 #### Scenario: The kettle refs are named
 - **WHEN** the guide test reads the getting-the-code section
@@ -41,7 +41,7 @@ The guide SHALL show how to clone chronometer from GitHub, and how to bring each
 
 #### Scenario: The targets arrive as bundles
 - **WHEN** the guide test reads the getting-the-code section
-- **THEN** for kettle and for griddle it finds a `git bundle create` with `--all` on the owner's machine, and a fetch of the bundle's tags into the path the target's checkout variable defaults to
+- **THEN** for kettle and for griddle it finds a `git bundle create` with `--all` into the targets repository on the owner's machine, followed by a commit and a push, and no runner command that handles a bundle
 - **AND** no command gives the runner a URL of a git host for griddle
 
 #### Scenario: An existing runner is updated safely
@@ -104,17 +104,26 @@ The running section SHALL state that the driver itself runs each arm's workflow 
 
 ### Requirement: Explains the results
 The reading section SHALL explain:
-- each report section;
+- each report section, the quality section among them;
 - the run statuses and which are scored;
-- every criterion and what pass, fail, unobserved and n/a mean for it;
-- the `underpowered`, `uncalibrated`, `partial` and `smoke` labels;
-- where each per-run file lives.
+- every criterion and what pass, fail, `measured`, unobserved and n/a mean for it;
+- the `underpowered`, `uncalibrated`, `chosen afterwards`, `partial` and `smoke` labels;
+- where each per-run file lives, `judge.1.json` included;
+- what the judge is given, and that its list of unmet requirements is information only.
 
 It SHALL show `bin/summary.mjs` as the per-run reading.
 
 #### Scenario: Every criterion is explained
 - **WHEN** the guide test collects the criterion ids the graders can emit, plus `workflow-complete` and `autonomy`
-- **THEN** each id appears in the reading section
+- **THEN** each id appears in the reading section, `change-complexity` and `change-duplication` among them
+
+#### Scenario: A measurement is not explained as a pass
+- **WHEN** the guide test reads the row of the criteria table that holds `complexity`
+- **THEN** that row holds every id of the harness's list of measurements and the word `measured`, and no other row holds one of those ids
+
+#### Scenario: The guide says what the judge sees
+- **WHEN** the guide test reads the reading section
+- **THEN** it says that the judge reads the brief and the contract and that hidden tests stay the measure of correctness, and nothing in the guide says that the judge does not see the brief
 
 ### Requirement: Cleanup says what kettle needs
 The cleanup section SHALL state that the harness never writes to the target checkout, so the checkout needs no reset or fresh clone. It SHALL list what the harness and its tools leave on the machine, give the `bin/clean.mjs` commands, and give the account-removal command for each runner shape.
@@ -128,7 +137,7 @@ The guide SHALL take one phase pair, the next run, from the code to the report. 
 
 #### Scenario: The steps are in order
 - **WHEN** the guide test reads the guide's command blocks
-- **THEN** it finds, in this order: `adopt.mjs` on the owner's machine; the bundles; the archive of old results; the fetch and reset; `sh setup.sh open-tasks`; the doctor; the probes; the run and the report of `open-tasks-pilot`; and the run, the judge and the report of `open-tasks`
+- **THEN** it finds, in this order: the bundles published on the owner's machine; the archive of old results; the fetch and reset; `sh setup.sh open-tasks`; the doctor; the probes; the run and the report of `open-tasks-pilot`; and the run, the judge and the report of `open-tasks`
 
 #### Scenario: Every declared probe is there
 - **WHEN** an arm of `open-tasks` declares a readiness probe
@@ -170,7 +179,7 @@ The closing section SHALL give every probe the packs arms declare, the chains wi
 - **THEN** the guide says to compare their differences from `vibe`, each in its own phase, and that no p-value covers such a pair
 
 ### Requirement: The setup script is presented in the installing section
-The installing section SHALL present `sh setup.sh` after the blocks that create the account, as the one way to install. It SHALL say what the script asks, that a source is a bundle file or a folder and never a URL, that the script does not create the account, does not ask for the token and runs nothing that costs, and that its work takes effect in a new login window. `README.md` SHALL name the script and link to the guide for it.
+The installing section SHALL present `sh setup.sh` after the blocks that create the account, as the one way to install. It SHALL give the targets token on the script's command line only, never exported, in one block for zsh and one for bash. It SHALL say what the script asks, that a source is a bundle file or a folder and never a URL, that the script does not create the account, does not ask for the token and runs nothing that costs, and that its work takes effect in a new login window. `README.md` SHALL name the script and link to the guide for it.
 
 #### Scenario: The script comes after the account
 - **WHEN** the guide test reads the installing section

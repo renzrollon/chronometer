@@ -1,0 +1,41 @@
+{
+  "task": "T11",
+  "target": "kettle",
+  "style": "open",
+  "commit": "0305b3995da4f6c5db9bb762312cbd27186d97de",
+  "snapshot": "baseline",
+  "alternate": "T10",
+  "behaviours": {
+    "B1": "stated",
+    "B2": "stated",
+    "B3": "stated",
+    "B4": "stated",
+    "B5": "stated",
+    "B6": "stated",
+    "B7": "implied",
+    "B8": "implied",
+    "B9": "implied",
+    "B10": "implied",
+    "B11": "implied"
+  },
+  "hidden": [
+    "test/open-low-stock.test.mjs"
+  ],
+  "oracle": [
+    "src/inventory.mjs",
+    "src/router.mjs",
+    "src/routes/inventory.mjs",
+    "src/server.mjs",
+    "src/stock/crossings.mjs",
+    "src/stock/sheet.mjs"
+  ],
+  "sha256": {
+    "src/inventory.mjs": "2e6401beb18cb9c2f2fc7081bcb0a34951ae3ea5fe2395d3c237f03d87b540c0",
+    "src/router.mjs": "e28c2e3cc7b96b8033acc299c7038e5813b4833c08251602bb136161ecff83bf",
+    "src/routes/inventory.mjs": "cd0a5e174590f1c42ad406fa3e2d4e636d9b863d774f488241c5dd34e7b65eb8",
+    "src/server.mjs": "a210581839e987421ae4dfe1f5449d4b07b1a527d6f5ee63267bb45ef08b5466",
+    "src/stock/crossings.mjs": "f98a5711cd42c6c4c0be8739ccf62715241a06dec521aea4030a585b62282f16",
+    "src/stock/sheet.mjs": "3df7cc09c4536f0f06b00dc825819d7468bec14a020c6510d2bfcd1d9b1717df",
+    "test/open-low-stock.test.mjs": "c951d4eb2f791b0af37cd374eaac364f2b0c4afaf766c7b703e2a13e799d4284"
+  }
+}

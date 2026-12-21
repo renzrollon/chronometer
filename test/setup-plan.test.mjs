@@ -293,12 +293,52 @@ describe('planSetup: clones and the steps behind them', () => {
     assert.ok(result.forPerson[0].fix.includes('KETTLE_REPO decides where kettle is read from'))
   })
 
-  test('an existing checkout that is incomplete is never cloned over', () => {
+  const incomplete = (fields = { checkout: [{ kind: 'commit-unresolved' }] }) => {
     const needs = missing()
-    needs.targets[0].checkout = [{ kind: 'commit-unresolved' }]
-    const result = plan({ rows: rowsMissing(), needs, taskStates: [unbuilt('T1')], sources: { kettle: '/b/kettle.bundle' } })
-    assert.ok(!result.steps.some(step => step.kind === 'clone'))
-    assert.deepEqual(result.forPerson.map(item => item.id), ['target.kettle'])
+    Object.assign(needs.targets[0], { checkout: [], commitsMissing: [], pinsMoved: false }, fields)
+    return needs
+  }
+
+  test('an existing checkout that lacks a commit, with a source: a fetch, never a clone, with its tasks under it', () => {
+    const result = plan({ rows: rowsMissing(), needs: incomplete(), taskStates: [unbuilt('T1')], sources: { kettle: '/b/kettle.bundle' } })
+    assert.deepEqual(kinds(result.steps), ['fetch'])
+    assert.equal(result.steps[0].source, '/b/kettle.bundle')
+    assert.equal(result.steps[0].dest, '/home/r/IdeaProjects/kettle')
+    assert.deepEqual(kinds(result.steps[0].children), ['oracle'])
+    assert.deepEqual(result.forPerson, [])
+  })
+
+  test('only a task source commit missing is fetched too', () => {
+    const result = plan({ rows: rowsMissing(), needs: incomplete({ commitsMissing: ['abc1234'] }), taskStates: [unbuilt('T1')], sources: { kettle: '/b/kettle.bundle' } })
+    assert.deepEqual(kinds(result.steps), ['fetch'])
+  })
+
+  test('a declared ref on another commit, a variable or no source: no fetch, the row is listed for a person', () => {
+    const cases = [
+      [incomplete({ commitsMissing: ['abc1234'], pinsMoved: true }), { kettle: '/b/kettle.bundle' }],
+      [Object.assign(incomplete(), {}), {}],
+      [(() => { const needs = incomplete(); needs.targets[0].fromVariable = true; return needs })(), { kettle: '/b/kettle.bundle' }]
+    ]
+    for (const [needs, sources] of cases) {
+      const result = plan({ rows: rowsMissing(), needs, taskStates: [unbuilt('T1')], sources })
+      assert.ok(!result.steps.some(step => step.kind === 'fetch' || step.kind === 'clone'))
+      assert.deepEqual(result.forPerson.map(item => item.id), ['target.kettle'])
+      assert.deepEqual(result.unprepared.map(item => item.task), ['T1'])
+    }
+  })
+
+  test('no source: the fix names the hint beside --source', () => {
+    const hint = 'set CHRONOMETER_TARGETS_TOKEN'
+    for (const needs of [missing(), incomplete()]) {
+      const result = plan({ rows: rowsMissing(), needs, taskStates: [unbuilt('T1')], sourceHint: hint })
+      assert.match(result.forPerson[0].fix, /set CHRONOMETER_TARGETS_TOKEN, or pass --source kettle=/)
+    }
+  })
+
+  test('the targets repository step comes ahead of the clones it is the source of', () => {
+    const step = { kind: 'targets', label: 'clone the targets repository into /t', command: 'git clone', children: [] }
+    const result = plan({ rows: rowsMissing(), needs: missing(), taskStates: [unbuilt('T1')], sources: { kettle: '/t/kettle.bundle' }, targetsRepo: step })
+    assert.deepEqual(kinds(result.steps), ['targets', 'clone'])
   })
 })
 

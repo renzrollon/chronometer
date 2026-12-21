@@ -32,9 +32,10 @@ import { STATUS } from '../lib/criterion.mjs'
 import { harnessRoot, REPO_ROOT } from '../lib/grade-run.mjs'
 import { DISPOSABLE_RUNNER_VAR } from '../lib/phase.mjs'
 import { NoTerminalError, createPrompter } from '../lib/prompt.mjs'
-import { classOf, parseSource, parseSourceArg, planSetup, platformOf, sourcesProfile } from '../lib/setup-plan.mjs'
+import { classOf, onlyCommitsMissing, parseSource, parseSourceArg, planSetup, platformOf, sourcesProfile } from '../lib/setup-plan.mjs'
 import { StepError, childEnv, installNode, installNpmTools, installUv, readLoginEnv, runCommand, textOf, writeProfile } from '../lib/setup-steps.mjs'
-import { cloneTarget, gradeTask, harnessVariables, prepareTasks, readTaskStates } from '../lib/setup-targets.mjs'
+import { cloneTarget, fetchIntoCheckout, gradeTask, harnessVariables, prepareTasks, readTaskStates } from '../lib/setup-targets.mjs'
+import { TARGETS_REPO, bundleIn, fetchTargetsRepo, targetsRepoDir, targetsRepoStep } from '../lib/targets-repo.mjs'
 import { declaredNames, readTargetDeclarations } from '../lib/targets.mjs'
 import { NPM_PACKAGES } from '../lib/tool-packages.mjs'
 import { collect, countRows, formatRow, targetCheck } from './doctor.mjs'
@@ -55,6 +56,11 @@ their pins, the targets' checkouts and the tasks' builds.
   --yes                       answer the plan with a yes
   --source <target>=<path>    where a target's source is: a bundle file or a folder, never a URL
   --help                      print this text
+
+A target with no checkout, or one that lacks a commit, is read from <target>.bundle in the private
+targets repository (${TARGETS_REPO.dirVar}, default ~/${TARGETS_REPO.defaultDir.join('/')}). With
+${TARGETS_REPO.tokenVar} set to a read-only token, that repository is cloned or updated first;
+the token is passed to that one git call and never stored.
 
 It asks: that you type "${WORD}", the source of a target with no checkout, and a yes to its plan.
 It never: creates an account, calls sudo, asks for or stores the Claude token, calls a model, or deletes a credential.`
@@ -227,7 +233,9 @@ export async function main(
     return 2
   }
   const phase = options.phase ?? DEFAULT_PHASE
-  const authVars = authVarsOf(root, phase)
+  // The targets token is kept out of every command but the one git call that uses it.
+  const authVars = [...authVarsOf(root, phase), TARGETS_REPO.tokenVar]
+  const targetsToken = typeof env[TARGETS_REPO.tokenVar] === 'string' && env[TARGETS_REPO.tokenVar].trim() !== '' ? env[TARGETS_REPO.tokenVar].trim() : null
   const passed = harnessVariables({ env, targets })
 
   /** The login environment, what readiness is read in, and what the two kinds of command receive. */
@@ -266,13 +274,23 @@ export async function main(
   // 3. The plan. A source that will not be used is said once, in one line.
   const { needs } = first
   const awaitsSource = entry => !entry.fromVariable && (entry.checkout ?? []).some(finding => finding.kind === 'checkout-missing')
+  const takesSource = entry => awaitsSource(entry) || (!entry.fromVariable && onlyCommitsMissing(entry))
   for (const name of Object.keys(sources)) {
     const entry = needs.targets.find(item => item.target === name)
-    if (entry && awaitsSource(entry)) continue
-    const why = !entry ? `no task of ${phase} uses ${name}` : entry.fromVariable ? `${entry.variable} decides where ${name} is read from` : `the checkout ${entry.repo} exists`
+    if (entry && takesSource(entry)) continue
+    const why = !entry ? `no task of ${phase} uses ${name}` : entry.fromVariable ? `${entry.variable} decides where ${name} is read from` : `the checkout ${entry.repo} exists and holds what the tasks need`
     log(`--source ${name} is not used: ${why}`)
     delete sources[name]
   }
+  // A target that still has no source is read from the private targets repository: brought by the token, or there already.
+  const targetsDir = targetsRepoDir({ env, home })
+  const wanting = needs.targets.filter(entry => takesSource(entry) && !Object.hasOwn(sources, entry.target))
+  const targetsRepo = wanting.length > 0 ? targetsRepoStep({ dir: targetsDir, token: targetsToken, exists }) : null
+  for (const entry of wanting) {
+    const bundle = bundleIn(targetsDir, entry.target)
+    if (targetsRepo || exists(bundle)) sources[entry.target] = bundle
+  }
+  const sourceHint = `set ${TARGETS_REPO.tokenVar} to a read-only token of the targets repository (docs/operator-guide.md, section 1) and run the setup again`
   const { file: profileFile, sourceFrom } = needs.profile
   // A block that bash never reaches is as good as none, so the profile step stays open for it.
   const unreached = sourceFrom !== null && !sourcesProfile(textOf(join(home, sourceFrom)))
@@ -285,7 +303,9 @@ export async function main(
       startingEnv: env,
       bootstrapNode: nodeFolders({ home, spawn, env: environment.plain }),
       packages: NPM_PACKAGES,
-      profileText: profileFile === null || unreached ? null : textOf(join(home, profileFile))
+      profileText: profileFile === null || unreached ? null : textOf(join(home, profileFile)),
+      targetsRepo,
+      sourceHint
     })
   let plan = makePlan()
   if (options.dryRun) {
@@ -371,7 +391,9 @@ export async function main(
     node: step => installNode({ version: step.version, home, platform, fetch, spawn, env: environment.plain }),
     npm: step => installNpmTools({ packages: step.packages, home, spawn, env: environment.plain }),
     uv: step => installUv({ version: step.version, home, platform, fetch, spawn, env: environment.plain }),
-    clone: step => cloneTarget({ ...declarationOf(step.target), source: step.source, dest: step.dest, root, home, checkEnv: environment.check, env: environment.plain, spawn, targetCheck })
+    clone: step => cloneTarget({ ...declarationOf(step.target), source: step.source, dest: step.dest, root, home, checkEnv: environment.check, env: environment.plain, spawn, targetCheck }),
+    fetch: step => fetchIntoCheckout({ ...declarationOf(step.target), source: step.source, dest: step.dest, root, home, checkEnv: environment.check, env: environment.plain, spawn, targetCheck }),
+    targets: step => fetchTargetsRepo({ step, token: targetsToken, env: environment.plain, spawn })
   }
   for (const step of plan.steps) {
     if (!STEPS[step.kind]) continue // a task step: worked out again below, from the state the steps before it left

@@ -7,6 +7,7 @@ This guide runs the next comparison, the open tasks, from an empty account to a 
 ## What you need
 
 - **A token.** Run `claude setup-token` on your own machine and keep the result in your password manager. It starts `sk-ant-oat01-` and lasts a year.
+- **The targets token**: a read-only GitHub token of the private targets repository (section 1).
 - **A runner you can throw away**: a standard macOS account, or a fresh Linux machine with a non-root user. The arms run commands with no permission prompt, so never use your own account.
 - **Direct network access** to `api.anthropic.com` and `github.com`, and to `nodejs.org` and `registry.npmjs.org` while you install. The packs also need `pypi.org` and `files.pythonhosted.org`.
 
@@ -24,25 +25,23 @@ The estimates are scaled from the three-way runs, not measured. Dollars are list
 
 ## 1. Get the code
 
-**Owner: add the open tasks, once.** They are not in the repository until this has run. Set `GRIDDLE_REPO` first if griddle is not at `~/IdeaProjects/griddle`.
+chronometer is public and holds everything except the targets. The targets' source and hidden tests are in the private repository `renzrollon/chronometer-targets`, one bundle per target (`kettle.bundle`, `griddle.bundle`). The setup script fetches that repository and takes each target from it. You never copy a file to the runner.
+
+**Owner, once: a read-only token for the runner.** On GitHub, open Settings, Developer settings, Fine-grained tokens, and generate a token whose repository access is `renzrollon/chronometer-targets` only, with the permission Contents set to read-only. Keep it in your password manager beside the Claude token. The runner types it once, for the setup script, which passes it to one git call and stores it nowhere.
+
+**Owner, after a task changes: publish the bundles.** Only needed when a task's commits change, for example after `adopt.mjs --again <id>` (section 4). Use your own path if a checkout is elsewhere.
 
 ```sh
-owner$ cd ~/IdeaProjects/chronometer && node .cache/authoring/open-tasks/adopt.mjs
+owner$ cd ~/IdeaProjects/chronometer-targets
+owner$ git -C ~/IdeaProjects/kettle bundle create "$PWD/kettle.bundle" --all
+owner$ git -C ~/IdeaProjects/griddle bundle create "$PWD/griddle.bundle" --all
+owner$ git commit -am "bundles: <what changed>" && git push
 ```
 
-It makes and tags the task commits in kettle and griddle, writes `tasks/` and `phases/`, proves each task and runs the tests. If it stops on a failed test, run it again: it goes on from where it was. Commit what it wrote and get it onto `main`.
-
-**Owner: make the bundles.** The runner gets files, never a URL or a credential for the targets. Copy both files to the runner's home folder. Use your own path if a checkout is elsewhere.
+**Runner, new account:** create it first (section 2), then clone chronometer.
 
 ```sh
-owner$ git -C ~/IdeaProjects/kettle bundle create ~/kettle.bundle --all
-owner$ git -C ~/IdeaProjects/griddle bundle create ~/griddle.bundle --all
-```
-
-**Runner, new account:** create it first (section 2), then clone chronometer. The setup script clones the two targets from the bundles.
-
-```sh
-runner$ git -c credential.helper= clone <chronometer-url> ~/IdeaProjects/chronometer
+runner$ git -c credential.helper= clone https://github.com/renzrollon/chronometer.git ~/IdeaProjects/chronometer
 ```
 
 **Runner, existing account:** back up first, because the reset drops local commits. Do not pull: the clone may predate a rewritten history.
@@ -51,11 +50,9 @@ runner$ git -c credential.helper= clone <chronometer-url> ~/IdeaProjects/chronom
 runner$ cd ~/IdeaProjects/chronometer
 runner$ tar -czf ~/chronometer-results-$(date +%F).tgz runs results probes
 runner$ git fetch origin && git reset --hard origin/main
-runner$ git -C ~/IdeaProjects/kettle fetch ~/kettle.bundle 'refs/tags/*:refs/tags/*'
-runner$ git -C ~/IdeaProjects/griddle fetch ~/griddle.bundle 'refs/tags/*:refs/tags/*'
 ```
 
-Keep `probes/`: a verdict still counts while the arm's recipe and the CLI are unchanged.
+Keep `probes/`: a verdict still counts while the arm's recipe and the CLI are unchanged. Target checkouts made by an earlier setup stay: the setup fetches the tags they lack from the bundles, and never touches their branches or files.
 
 If you used the GitHub CLI, log out with `gh auth logout`. An arm could use a stored credential to fetch the answers. The doctor checks this. It also checks the targets: `target.kettle` needs `demo-baseline` at `18a56de` and the commit `4a65c70`, and `target.griddle` needs every commit a griddle task starts from.
 
@@ -101,14 +98,25 @@ Run `chmod 700 ~` in the runner account and in your own, so that neither can rea
 
 ### Run the setup script
 
+Type the targets token when asked. It is passed to this one command and gone when it ends.
+
+On macOS (zsh):
+
 ```sh
 runner$ cd ~/IdeaProjects/chronometer
-runner$ sh setup.sh open-tasks --source kettle=~/kettle.bundle --source griddle=~/griddle.bundle
+runner$ read -rs 'T?Targets token: ' && echo && CHRONOMETER_TARGETS_TOKEN=$T sh setup.sh open-tasks; unset T
 ```
 
-On an existing account, leave out `--source`. The script installs the tools at their pins, writes the login profile, clones the targets, installs griddle's dependencies, and builds and grades every task of the phase. It skips what is already done, so you can run it again. `--dry-run` only prints the plan.
+On Linux (bash):
 
-- It asks you to type `disposable`, for the source of a target it cannot find (a bundle file or a folder, never a URL), and for a yes to its plan.
+```sh
+runner$ cd ~/IdeaProjects/chronometer
+runner$ read -rsp 'Targets token: ' T && echo && CHRONOMETER_TARGETS_TOKEN=$T sh setup.sh open-tasks; unset T
+```
+
+The script clones the targets repository to `~/IdeaProjects/chronometer-targets` (or updates it), takes each target from its bundle there, installs the tools at their pins, writes the login profile, installs griddle's dependencies, and builds and grades every task of the phase. A target checkout that exists but lacks a task's commits gets them fetched from the bundle. It skips what is already done, so you can run it again. `--dry-run` only prints the plan. `--source <target>=<bundle file or folder>` overrides the repository for one target.
+
+- It asks you to type `disposable` and for a yes to its plan. Without the token and without the repository, it asks for the source of a target it cannot find (a bundle file or a folder, never a URL).
 - It does not create the account, does not ask for the token and runs nothing that costs.
 - It is done when the list *For you to do* says `nothing`. *Left for the run* names the token and the probes.
 
@@ -116,7 +124,7 @@ Then open a new login window, because the profile takes effect there.
 
 ### The token, per session
 
-Do this in every runner window. The token is never written to a file or to the shell history. Never put it in the login profile, and never put a git-host token, `KETTLE_REPO` or `GRIDDLE_REPO` there either: the arms would see it.
+Do this in every runner window. The token is never written to a file or to the shell history. Never put it in the login profile, and never put a git-host token, `CHRONOMETER_TARGETS_TOKEN`, `KETTLE_REPO` or `GRIDDLE_REPO` there either: the arms would see it. The doctor fails the account if the profile adds one.
 
 On macOS (zsh):
 
@@ -167,7 +175,7 @@ runner$ node bin/report.mjs open-tasks-pilot
 
 **2. Read the pilot before you go on.** For every behaviour that `vibe` left unmet, read the run's code and decide whether the run or the test is wrong. `node bin/grade.mjs run <run-dir>` lists the unmet ones.
 
-- **The test is wrong** (it refuses a sensible answer). The owner corrects the draft, runs `adopt.mjs --again <id>`, commits and makes a new bundle. Fetch it as in section 1 and run `node bin/grade.mjs run <run-dir>` again, which costs nothing. The pilot's report keeps the old row.
+- **The test is wrong** (it refuses a sensible answer). The owner corrects the draft, runs `adopt.mjs --again <id>`, commits, and publishes the bundles (section 1). On the runner, reset chronometer as in section 1, run the setup script again with the token, and run `node bin/grade.mjs run <run-dir>` again, which costs nothing. The pilot's report keeps the old row.
 - **The task is too easy** (`vibe` meets every behaviour). It cannot show a better arm on correctness. Take it out of `phases/open-tasks.json`, or keep it for cost and code quality.
 - **Do not change a test after `open-tasks` has rows.** It would be fitted to the arms' answers.
 
@@ -319,7 +327,7 @@ Most doctor rows print their own fix, and `sh setup.sh <phase>` repairs the tool
 | `env.login-clean` | delete the variable it names from the login profile |
 | `tool.node`, `tool.claude`, `tool.uv`, `tool.openspec`, `tool.jscpd`, `tool.knip`, `tool.eslint`, `tool.eslint-packages` | run the setup script, then open a new login window |
 | `tool.git` | install git |
-| `target.kettle`, `target.griddle` | fetch a new bundle (section 1) |
+| `target.kettle`, `target.griddle` | run the setup script again with the targets token (section 2) |
 | `deps.griddle` | run the command the row prints |
 | `work-root` | create the folder for this user, or set another `workRoot` |
 | `phase.config` | set the caps the row names |

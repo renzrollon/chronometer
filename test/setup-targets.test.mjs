@@ -4,7 +4,7 @@
 // Spec: guided-setup. Design: D14, D15, D23.
 
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, describe, test } from 'node:test'
@@ -12,7 +12,7 @@ import { after, describe, test } from 'node:test'
 import { targetCheck } from '../bin/doctor.mjs'
 import { alternateIdentity, oracleCacheFile, oracleCached } from '../bin/tasks.mjs'
 import { StepError, childEnv } from '../lib/setup-steps.mjs'
-import { cloneTarget, gradeTask, harnessVariables, prepareTasks, readTaskStates } from '../lib/setup-targets.mjs'
+import { cloneTarget, fetchIntoCheckout, gradeTask, harnessVariables, prepareTasks, readTaskStates } from '../lib/setup-targets.mjs'
 import { CODE_ROOT, loadTargets } from '../lib/targets.mjs'
 import { git, isHarnessCall, lineOf, makeCheckout, makePartialCheckout, recordingSpawn, runHarnessCall, treeOf, writeFixtureTarget } from './fixtures/setup-world.mjs'
 
@@ -44,6 +44,7 @@ function world({ checkout = FULL, variable = true, answer = () => undefined, ...
     states: () => readTaskStates({ root, env: checkEnv, home, oracle: ORACLE, entries: [{ target: targets.fixture, manifests }] }),
     prepare: (only = manifests) => prepareTasks({ ...harness, manifests: only }),
     clone: source => cloneTarget({ ...context, manifests, source, dest, env: childEnv({ login }), targetCheck }),
+    fetch: source => fetchIntoCheckout({ ...context, manifests, source, dest, env: childEnv({ login }), targetCheck }),
     grade: task => gradeTask({ task, spawn, env: harness.env })
   }
 }
@@ -108,6 +109,63 @@ describe('A target clone is complete before it is put in place', () => {
     const error = failure(() => w.clone(join(w.base, 'nothing-here')))
     assert.match(error.message, /exited 128/)
     assert.deepEqual(readdirSync(dirname(w.dest)), [])
+  })
+})
+
+describe('An incomplete checkout gets the refs it lacks, and nothing else', () => {
+  /** What a fetch must leave as it was: the files outside .git, the branch, HEAD and the index. */
+  const workOf = dir => ({
+    files: Object.fromEntries(Object.entries(treeOf(dir)).filter(([name]) => name !== '.git' && !name.startsWith('.git/'))),
+    branch: git(dir, 'symbolic-ref', 'HEAD'),
+    head: git(dir, 'rev-parse', 'HEAD'),
+    status: git(dir, 'status', '--porcelain')
+  })
+  const bundleOf = w => {
+    const bundle = join(w.base, 'fixture.bundle')
+    git(FULL.repo, 'bundle', 'create', '-q', bundle, '--all')
+    return bundle
+  }
+
+  test('the task source commit arrives from a bundle; the branch, HEAD, index and files are as they were', () => {
+    const w = world({ variable: false })
+    makePartialCheckout(w.dest, FULL.repo)
+    git(w.dest, 'config', 'user.email', 'r@example.invalid')
+    writeFileSync(join(w.dest, 'note.txt'), 'uncommitted\n')
+    const before = workOf(w.dest)
+    w.fetch(bundleOf(w))
+    assert.equal(git(w.dest, 'rev-parse', `${FULL.commit}^{commit}`), FULL.commit)
+    assert.deepEqual(workOf(w.dest), before)
+    const [call] = w.calls
+    assert.deepEqual(call.args.slice(0, 7), ['-C', w.dest, '-c', 'credential.helper=', 'fetch', '--quiet', '--no-tags'])
+    assert.ok(call.args.includes('refs/tags/*:refs/tags/*') && !call.args.includes('+refs/tags/*:refs/tags/*'), 'a tag is never forced')
+    for (const name of ['CHRONOMETER_ROOT', 'FIXTURE_REPO', 'CLAUDE_CODE_OAUTH_TOKEN']) assert.ok(!(name in call.env), name)
+  })
+
+  test('a tag of the checkout on another commit is not moved, and the step fails', () => {
+    const w = world({ variable: false })
+    makePartialCheckout(w.dest, FULL.repo)
+    writeFileSync(join(w.dest, 'other.txt'), 'other\n')
+    git(w.dest, 'add', 'other.txt')
+    git(w.dest, 'commit', '-q', '-m', 'other')
+    git(w.dest, 'tag', '-f', 'start', 'HEAD')
+    const moved = git(w.dest, 'rev-parse', 'start')
+    failure(() => w.fetch(bundleOf(w)))
+    assert.equal(git(w.dest, 'rev-parse', 'start'), moved)
+  })
+
+  test('a source without the commit: the step fails and names it, and the bundle route', () => {
+    const w = world({ variable: false })
+    makePartialCheckout(w.dest, FULL.repo)
+    const partial = makePartialCheckout(join(w.base, 'partial'), FULL.repo)
+    const error = failure(() => w.fetch(partial))
+    assert.ok(error.message.includes(`the task source commit ${FULL.commit.slice(0, 7)} is missing`), error.message)
+    assert.match(error.message, /git bundle create <file> --all/)
+  })
+
+  test('no checkout: nothing runs', () => {
+    const w = world({ variable: false })
+    assert.match(failure(() => w.fetch(FULL.repo)).message, /does not exist/)
+    assert.equal(w.calls.length, 0)
   })
 })
 
