@@ -223,6 +223,7 @@ printf '%s\\n' "$CHRONOMETER_TARGET" "$CHRONOMETER_TARGET_RUNNER" "$CHRONOMETER_
   'fx-spawn': { steps: [claudeStep('die-early')] },
   'fx-subtype': { steps: [claudeStep('weird-subtype')] },
   'fx-deny': { steps: [claudeStep('deny')] },
+  'fx-safety-deny': { steps: [claudeStep('safety-deny')] },
   'fx-api-error': { steps: [claudeStep('api-error')] },
   'fx-usage-limit': { steps: [claudeStep('usage-limit')] },
   'fx-shell-usage-limit': { steps: [shellClaude('usage-limit')] },
@@ -796,7 +797,7 @@ describe('driver end to end', { timeout: 600_000 }, () => {
 
   describe('harness failures', () => {
     const PHASE = 'e2e-harness'
-    const ARM_NAMES = ['fx-bad-setup', 'fx-spawn', 'fx-subtype', 'fx-deny', 'fx-api-error']
+    const ARM_NAMES = ['fx-bad-setup', 'fx-spawn', 'fx-subtype', 'fx-deny', 'fx-safety-deny', 'fx-api-error']
     before(() => {
       runPhase(env, writePhase(env, PHASE, ARM_NAMES))
     }, { timeout: 300_000 })
@@ -830,6 +831,13 @@ describe('driver end to end', { timeout: 600_000 }, () => {
       const row = rowOf(env, PHASE, 'fx-deny')
       assert.equal(row.status, 'harness_failure')
       assert.match(row.reason, /^permission: 2 denials at step \d+$/)
+    })
+
+    test('a denial by Claude Code\'s own safety check is no harness failure, and is still counted', () => {
+      const row = rowOf(env, PHASE, 'fx-safety-deny')
+      assert.notEqual(row.status, 'harness_failure', row.reason)
+      assert.doesNotMatch(String(row.reason ?? ''), /^permission/)
+      assert.equal(row.steps[0].permissionDenials, 1)
     })
 
     test('a success result that carries is_error is "subtype", never a scored ok row', () => {

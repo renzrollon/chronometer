@@ -152,7 +152,7 @@ The `harness_failure` prefixes mean:
 - `subtype`: a result subtype other than `success` and the two cap subtypes (`subtype: <raw value> at step <n>`); or a `success` result that carries `is_error` for any cause other than a usage limit or a context cap, such as a rejected token (401), a 403, a 5xx or no `api_error_status` at all (`subtype: success with is_error at step <n>`, followed by ` (api_error_status <code>)` when the result gives one);
 - `pin`: a model or CLI mismatch;
 - `fired`: the proof that the arm fired failed;
-- `permission`: a step that ran under `bypassPermissions` reported non-zero `permission_denials`.
+- `permission`: a step that ran under `bypassPermissions` reported non-zero `permission_denials`, not counting a denial that the step's stream attributes to Claude Code's own safety check (a `system` event of subtype `permission_denied` with `decision_reason_type` `safetyCheck` and the same tool call id). That check is part of the tool, refuses the same command in every arm, and leaves the arm to carry on; such a denial is still counted in the step's `permission_denials` and in the report's total.
 
 For every step, the row SHALL record the raw result subtype (or `none`), the exit code, and the permission mode the step ran under.
 
@@ -163,6 +163,11 @@ For every step, the row SHALL record the raw result subtype (or `none`), the exi
 #### Scenario: Denials under bypass exclude the run
 - **WHEN** a step that ran under `bypassPermissions` reports two `permission_denials`
 - **THEN** the run is `harness_failure` with reason `permission: 2 denials at step <n>`, and it stays out of scored aggregates
+
+#### Scenario: A safety-check denial does not exclude the run
+- **WHEN** a step that ran under `bypassPermissions` reports one `permission_denials` entry, and its stream holds a `permission_denied` event for that tool call with `decision_reason_type` `safetyCheck`
+- **THEN** the denial does not make the run `harness_failure`, and the step still records one permission denial
+- **AND** a denial with no such event, or one for another reason, still makes the run `harness_failure` with reason `permission: <n> denials at step <n>`, `<n>` counting only those
 
 #### Scenario: Unknown subtype is not guessed
 - **WHEN** a step's result `subtype` is a value the driver does not know
