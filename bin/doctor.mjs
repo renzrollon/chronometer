@@ -38,7 +38,7 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-import { STATIC_TOOLS } from '../graders/static.mjs'
+import { LINT_PACKAGES, STATIC_TOOLS, lintPackageProblems, lintPackageVersions } from '../graders/static.mjs'
 import { STATUS, criterion } from '../lib/criterion.mjs'
 import { recipeHash } from '../lib/catalog.mjs'
 import { installCommand } from '../lib/deps.mjs'
@@ -121,7 +121,8 @@ export function requirementsFor(targets) {
     'tool.openspec': 'openspec equals the pin an in-scope arm declares (else is present) in both environments',
     'tool.jscpd': 'jscpd on the doctor PATH equals the grader pin',
     'tool.knip': 'knip on the doctor PATH equals the grader pin',
-    'tool.eslint': 'eslint on the doctor PATH equals the grader pin'
+    'tool.eslint': 'eslint on the doctor PATH equals the grader pin',
+    'tool.eslint-packages': 'eslint-plugin-sonarjs, @typescript-eslint/parser and the typescript each of the two loads, found from the eslint on the doctor PATH, equal their grader pins'
   }
   for (const target of inNameOrder(targets)) {
     rows[`target.${target.name}`] = targetRequirement(target)
@@ -398,7 +399,7 @@ export function nodeRow({ parent, login, floor, floorError = null, setBy = [], f
     parent,
     login,
     need: { kind: 'floor', floor },
-    fix: `install Node ${floor} or later (the operator guide installs 22.20.0)${needed} and put it first on PATH in the login profile`,
+    fix: `install Node ${floor} or later (setup.sh installs 22.20.0)${needed} and put it first on PATH in the login profile`,
     extraDetail
   })
 }
@@ -448,10 +449,10 @@ export function armToolRow({ tool, needing, wouldNeed, pins, unreadArms = [], pa
   const need = declared.length === 1 ? { kind: 'equal', pin: declared[0] } : { kind: 'present' }
   const pin = need.kind === 'equal' ? need.pin : null
   // uv: no inlined `curl | sh`. The installer script edits the login profile unless told not to, and a
-  // pipe skips the checksum: the guide unpacks the release archive after checking its .sha256.
+  // pipe skips the checksum: the setup script unpacks the release archive after checking its .sha256.
   const install =
     tool === 'uv'
-      ? `install uv${pin ? ` ${pin}` : ''} as docs/operator-guide.md §2 "The tools" does (save the release archive and its .sha256 to files, check the sum, then unpack uv into ~/.local/bin; no installer script edits the login profile)`
+      ? `install uv${pin ? ` ${pin}` : ''} with \`sh setup.sh <phase>\` (it checks the release archive against its .sha256 before it unpacks it into ~/.local/bin)`
       : `npm install -g ${NPM_PACKAGES.openspec}${pin ? `@${pin}` : ''}`
   return toolRow({ id, parent, login, need, fix: `${install}, first on PATH in the login profile`, extraDetail: `needed by ${list(needing)}` })
 }
@@ -459,6 +460,31 @@ export function armToolRow({ tool, needing, wouldNeed, pins, unreadArms = [], pa
 /** jscpd, knip or eslint: the doctor's own PATH must hold the grader pin; the login shell is only reported. */
 export function staticToolRow({ tool, pin, parent, login }) {
   return toolRow({ id: `tool.${tool}`, parent, login, need: { kind: 'equal', pin }, loginRequired: false, fix: `npm install -g ${NPM_PACKAGES[tool]}@${pin}` })
+}
+
+/**
+ * `tool.eslint-packages`: the lint packages that the eslint config loads, found from the eslint on the
+ * doctor's own PATH as the graders find them (`lintPackageVersions`), each at its grader pin.
+ *
+ * @param {{ eslint: object, pins: Record<string, unknown>, find?: (eslintPath: string) => object }} o
+ *   `eslint`: the doctor-PATH lookup of `eslint` (`{ missing }`, `{ unobserved }` or `{ path, ... }`);
+ *   `pins`: the grader pin file; `find` is injectable for tests.
+ */
+export function lintPackagesRow({ eslint, pins, find = lintPackageVersions }) {
+  const id = 'tool.eslint-packages'
+  if (eslint?.missing) return unobserved(id, 'eslint is not on the doctor PATH, so there is no eslint to look for the lint packages from (the tool.eslint row says how to install it)')
+  if (eslint?.unobserved) return unobserved(id, `eslint could not be looked up, so there is no eslint to look from: ${eslint.unobserved}`)
+  const unpinned = LINT_PACKAGES.filter(name => typeof pins[name] !== 'string')
+  if (unpinned.length > 0) return unobserved(id, `graders/static-tools.json pins no version for ${list(unpinned)}`)
+  const found = find(eslint.path)
+  const problems = lintPackageProblems(found, pins)
+  const from = `found from ${eslint.path}`
+  if (problems.length === 0) {
+    const named = `eslint-plugin-sonarjs ${found['eslint-plugin-sonarjs']}, @typescript-eslint/parser ${found['@typescript-eslint/parser']}, typescript ${found.typescript.parser} (as the parser loads it) and ${found.typescript.plugin} (as the plugin loads it)`
+    return row(id, STATUS.PASS, `${named}, each at its pin; ${from}`)
+  }
+  const fix = `npm install -g ${LINT_PACKAGES.map(name => `${NPM_PACKAGES[name]}@${pins[name]}`).join(' ')}`
+  return row(id, STATUS.FAIL, `${problems.join('; ')}; ${from}`, fix)
 }
 
 // --- target, work root and phase rows -----------------------------------------------------------
@@ -1189,16 +1215,24 @@ export async function collect({ phaseArg = null, network = false, env = process.
       })
     )
   }
+  let eslintParent = { unobserved: 'the eslint lookup did not run' }
   for (const tool of ['jscpd', 'knip', 'eslint']) {
     toolNeeds[tool] = { needed: true, pin: typeof STATIC_TOOLS[tool] === 'string' ? STATIC_TOOLS[tool] : null }
     rows.push(
       await guarded(`tool.${tool}`, () => {
         const pin = STATIC_TOOLS[tool]
         if (typeof pin !== 'string') return unobserved(`tool.${tool}`, `graders/static-tools.json pins no ${tool} version`)
-        return staticToolRow({ tool, pin, parent: parentOf(tool), login: loginOf(tool) })
+        const parent = parentOf(tool)
+        if (tool === 'eslint') eslintParent = parent
+        return staticToolRow({ tool, pin, parent, login: loginOf(tool) })
       })
     )
   }
+  // The lint packages, from the eslint just looked up. They are needed exactly when eslint is, so the two
+  // cannot part: today that is for every phase, because the doctor does not read which tools a target
+  // lists, and both targets list eslint. The pins go to the setup in `needs`, so that it holds none of its own.
+  toolNeeds['eslint-packages'] = { needed: toolNeeds.eslint.needed, pins: Object.fromEntries(LINT_PACKAGES.map(name => [name, typeof STATIC_TOOLS[name] === 'string' ? STATIC_TOOLS[name] : null])) }
+  rows.push(await guarded('tool.eslint-packages', () => lintPackagesRow({ eslint: eslintParent, pins: STATIC_TOOLS })))
 
   const repos = []
   const notes = [...scope.notes]
@@ -1303,7 +1337,7 @@ export async function collect({ phaseArg = null, network = false, env = process.
     phase: scope.given ? (scope.phase?.id ?? null) : null,
     profile: profileNeed({ exists, home }),
     node: nodeNeed,
-    tools: Object.fromEntries(['claude', 'openspec', 'uv', 'jscpd', 'knip', 'eslint'].map(tool => [tool, toolNeeds[tool]])),
+    tools: Object.fromEntries(['claude', 'openspec', 'uv', 'jscpd', 'knip', 'eslint', 'eslint-packages'].map(tool => [tool, toolNeeds[tool]])),
     targets: needTargets
   }
   return { header: headerLines({ root, repos, profile, scope }), notes, rows, needs }

@@ -17,7 +17,7 @@
   "frozen": ["hub/package-lock.json", "hub/vitest.config.ts"],
   "strip": [],
   "requiredAllowed": ["hub/test/**", "hub/src/**/*.test.ts"],
-  "staticTools": [],
+  "staticTools": ["eslint", "jscpd"],
   "briefLine": "tests required, vitest, no sleeping, no ports, no new dependencies",
   "checkCommit": "6b26065a381bab5cd992b66032c348a8c4177341"
 }

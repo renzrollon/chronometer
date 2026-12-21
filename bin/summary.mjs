@@ -8,11 +8,15 @@
 //   <run id>: <status> (<reason>)
 //     outcome: hidden tests 9/9; <criterion>=<status> ...
 //     process: $4.12, 18 min, steps plan -> bypassPermissions, gate resumes 0, permission denials 0
+//     quality: added code lines N, touched functions N, largest cyclomatic N, largest cognitive N, erosion X, cloned share X
+//                                                              | not measured (<reason>)
 //     judge: <dimension> <score>, ...; verdict <verdict>      | score unobserved (<reason>) | not judged (<status>)
+//     reason <dimension> <order>: <text> (<file:line> | unanchored | no line given)   schema 2 files, this run's own label
+//     unmet (information only) <order>: "<quote>" - <why> [unquoted]                  schema 2 files
 //     friction <kind>: <detail>                                one line per event
 //
 // `not judged` means the run directory holds no judge.json. A judge.json that exists but cannot be
-// used (unreadable, not JSON, another schema) prints `score unobserved (judge.json unreadable: ...)`.
+// used (unreadable, not JSON, a schema other than 1 or 2) prints `score unobserved (judge.json unreadable: ...)`.
 //
 // The ledger and the run directories come from the harness root (this repository, or
 // CHRONOMETER_ROOT), never the current directory. A phase given as a path is the one exception: it
@@ -29,7 +33,9 @@ import { pathToFileURL } from 'node:url'
 
 import { harnessRoot } from '../lib/grade-run.mjs'
 import { readRows } from '../lib/ledger.mjs'
-import { JUDGE_SCHEMA, runDirOf, runIdOf } from './judge.mjs'
+import { qualityMeasuresOf, rowLacksQuality, statusWord } from '../lib/change-quality.mjs'
+import { JUDGE_SCHEMA, judgeFileProblem, readJudgeFile } from '../lib/judge-file.mjs'
+import { runDirOf, runIdOf } from './judge.mjs'
 
 const USAGE = 'usage: node bin/summary.mjs <phase id | phase.json>'
 
@@ -58,7 +64,7 @@ export function formatOutcomeLine(row) {
       ? `${hidden.passed}/${hidden.total}`
       : unobserved(isObject(hidden) ? hidden.reason : null)
   const criteria = isObject(row?.criteria) ? Object.entries(row.criteria) : []
-  const listed = criteria.length > 0 ? criteria.map(([id, status]) => `${id}=${shown(status)}`).join(' ') : 'criteria unobserved'
+  const listed = criteria.length > 0 ? criteria.map(([id, status]) => `${id}=${isText(status) ? statusWord(id, status.trim()) : 'unobserved'}`).join(' ') : 'criteria unobserved'
   return `  outcome: hidden tests ${tests}; ${listed}`
 }
 
@@ -76,6 +82,97 @@ export function formatProcessLine(row) {
   const resumes = isCount(row?.gateHits) ? row.gateHits : 'unobserved'
   const denials = isCount(row?.permissionDenials) ? row.permissionDenials : 'unobserved'
   return `  process: ${cost}, ${wall}, steps ${steps}, gate resumes ${resumes}, permission denials ${denials}`
+}
+
+const numberText = value => (isCount(value) ? String(Math.round(value * 1e4) / 1e4) : null)
+
+/** One measure as `<name> <value>`, or `<name> unobserved (<reason>)` when the value is absent. */
+function measureText(name, value, reason) {
+  const text = numberText(value)
+  return text === null ? `${name} ${unobserved(reason)}` : `${name} ${text}`
+}
+
+/** The quality line: the measures of 2.1 from the row or a regrade, or `not measured` with why. */
+export function formatQualityLine(row, runDir) {
+  const found = qualityMeasuresOf(row, isText(runDir) ? runDir : '')
+  const complexity = found['change-complexity']
+  const duplication = found['change-duplication']
+  if (complexity?.source === 'none' && duplication?.source === 'none') {
+    const reason = rowLacksQuality(row)
+      ? `the row was graded before the measures existed, and no regrade stands beside it (${shown(complexity.reason)})`
+      : shown(complexity.reason)
+    return `  quality: not measured (${reason})`
+  }
+  const parts = []
+  if (complexity?.source !== 'none' && isObject(complexity?.values)) {
+    const v = complexity.values
+    const absent = isObject(v.absent) ? v.absent : {}
+    parts.push(
+      measureText('added code lines', v.addedCodeLines, 'not recorded'),
+      measureText('touched functions', v.touchedFunctions, 'not recorded'),
+      measureText('largest cyclomatic', v.cyclomatic?.largest, absent['cyclomatic.largest'] ?? 'not recorded'),
+      measureText('largest cognitive', v.cognitive?.largest, absent['cognitive.largest'] ?? 'not recorded'),
+      measureText('erosion', v.erosion, absent.erosion ?? 'not recorded')
+    )
+  } else {
+    parts.push(`complexity measures ${unobserved(complexity?.reason)}`)
+  }
+  if (duplication?.source !== 'none' && isObject(duplication?.values)) {
+    const v = duplication.values
+    parts.push(measureText('cloned share', v.share, isObject(v.absent) ? (v.absent.share ?? 'not recorded') : 'not recorded'))
+  } else {
+    parts.push(`cloned share ${unobserved(duplication?.reason)}`)
+  }
+  return `  quality: ${parts.join(', ')}`
+}
+
+/** Where a stored reason points: file:line, `(removed)` for a line the run took out, or the word for no place. */
+function placeText(reason) {
+  if (reason.mark === 'anchored' && isObject(reason.place) && isText(reason.place.path) && isCount(reason.place.line)) {
+    return `${reason.place.path}:${reason.place.line}${reason.place.side === 'base' ? ' (removed)' : ''}`
+  }
+  return reason.mark === 'no line' ? 'no line given' : 'unanchored'
+}
+
+function reasonLine(dimension, reason) {
+  const order = isText(reason.order) ? reason.order : 'unobserved order'
+  if (reason.status !== 'ok') return `  reason ${dimension} ${order}: none given (${isText(reason.reason) ? reason.reason.trim() : 'no reason recorded'})`
+  return `  reason ${dimension} ${order}: ${shown(reason.text)} (${placeText(reason)})`
+}
+
+function unmetLines(order, list) {
+  if (!Array.isArray(list)) return []
+  return list
+    .filter(isObject)
+    .map(claim => `  unmet requirement (information only, not part of the grade) ${order}: "${shown(claim.quote)}" - ${shown(claim.why)}${claim.mark === 'unquoted' ? ' [unquoted]' : ''}`)
+}
+
+/**
+ * The reason and unmet lines of a schema 2 file for one run: every group entry holds all of its
+ * runs' reasons, so the run's own label picks its share; a run judged alone has its own in `absolute`.
+ */
+export function formatReasonLines(judge, runId) {
+  if (!isObject(judge) || judge.schema !== JUDGE_SCHEMA) return []
+  const lines = []
+  for (const entry of Array.isArray(judge.groups) ? judge.groups : []) {
+    if (!isObject(entry) || entry.status !== 'ok' || !Array.isArray(entry.runs) || !Array.isArray(entry.labels)) continue
+    const label = entry.labels[entry.runs.indexOf(runId)]
+    if (!isText(label)) continue
+    if (isObject(entry.reasons)) {
+      for (const [dimension, byLabel] of Object.entries(entry.reasons)) {
+        if (isObject(byLabel) && isObject(byLabel[label])) lines.push(reasonLine(dimension, { order: entry.order, ...byLabel[label] }))
+      }
+    }
+    lines.push(...unmetLines(shown(entry.order), entry.unmet?.[label]))
+  }
+  const absolute = judge.absolute
+  if (isObject(absolute) && absolute.status === 'ok') {
+    if (isObject(absolute.reasons)) {
+      for (const [dimension, reason] of Object.entries(absolute.reasons)) if (isObject(reason)) lines.push(reasonLine(dimension, { order: 'absolute', ...reason }))
+    }
+    lines.push(...unmetLines('absolute', absolute.unmet))
+  }
+  return lines
 }
 
 /**
@@ -111,40 +208,39 @@ const short = message => {
 }
 
 /**
- * The judge file of a run directory, telling absent from unusable: `{ judge }` when it can be used,
- * `{ absent: true }` when there is none (the run was not judged), or `{ problem }` with a short
- * reason when it exists but cannot be read, is not JSON, or is on another schema, or when the row
- * names no run directory to look in.
+ * The judge file of a run directory, telling absent from unusable: `{ judge }` when it can be used
+ * (schema 1 or 2), `{ absent: true }` when there is none (the run was not judged), or `{ problem }`
+ * with a short reason when it exists but cannot be read, is not JSON, or is on another schema, or
+ * when the row names no run directory to look in.
  */
 export function readJudge(dir) {
   if (!isText(dir)) return { problem: 'the row names no run directory, so its judge.json could not be looked for' }
-  let text
-  try {
-    text = readFileSync(join(dir, 'judge.json'), 'utf8')
-  } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return { absent: true }
-    return { problem: `judge.json unreadable: ${error.code ?? short(error.message)}` }
-  }
-  let parsed
-  try {
-    parsed = JSON.parse(text)
-  } catch (error) {
-    return { problem: `judge.json unreadable: not JSON, ${short(error.message)}` }
-  }
-  if (!isObject(parsed)) return { problem: 'judge.json unreadable: not a JSON object' }
-  if (parsed.schema !== JUDGE_SCHEMA) return { problem: `judge.json unreadable: schema ${isText(parsed.schema) ? parsed.schema : 'missing'}, expected ${JUDGE_SCHEMA}` }
-  return { judge: parsed }
+  const problem = judgeFileProblem(dir)
+  if (problem) return { problem }
+  const judge = readJudgeFile(dir)
+  return judge ? { judge } : { absent: true }
 }
 
 /** All lines of one run. The row's run directory is read against the harness root. */
 export function summarizeRun(row, { root, runsDir = join(root, 'runs') }) {
   let read = { problem: 'the ledger row is not an object' }
+  let dir = null
   if (isObject(row)) {
     const absolute = isText(row.runDir) && !isAbsolute(row.runDir) ? { ...row, runDir: join(root, row.runDir) } : row
-    read = readJudge(runDirOf(absolute, runsDir))
+    dir = runDirOf(absolute, runsDir)
+    read = readJudge(dir)
   }
   const judge = read.judge ?? null
-  return [formatRunLine(row), formatOutcomeLine(row), formatProcessLine(row), formatJudgeLine(row, judge, read.problem ?? null), ...formatFrictionLines(judge)]
+  const runId = isObject(row) ? runIdOf(row) : ''
+  return [
+    formatRunLine(row),
+    formatOutcomeLine(row),
+    formatProcessLine(row),
+    formatQualityLine(isObject(row) ? row : {}, dir),
+    formatJudgeLine(row, judge, read.problem ?? null),
+    ...formatReasonLines(judge, runId),
+    ...formatFrictionLines(judge)
+  ]
 }
 
 function phaseIdOf(arg) {

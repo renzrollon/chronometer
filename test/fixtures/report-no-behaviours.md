@@ -88,6 +88,48 @@ Pairs dropped for an unobserved value: plan-mode against openspec hidden 1, open
 | T5 | plan-mode | 2 | 350 [300, 400] | 175 [150, 200] | 3500 [3000, 4000] | 35 [30, 40] | 0 [0, 0] |
 | T5 | openspec | 1 | 500 [500, 500] | 250 [250, 250] | 5000 [5000, 5000] | 50 [50, 50] | 0 [0, 0] |
 
+## Quality of the added code
+
+These measures describe the code that a run added. They are not a verdict. A run that did less of the task adds fewer lines, so read each measure beside the hidden result. 10 and 15 are SonarSource's default limits for cyclomatic and cognitive complexity, and no study sets them. No computed measure of design exists, so design is judged. `docs/code-quality.md` says what each measure is and how to check one by hand.
+
+**Quality measures (medians over scored runs)**
+
+| Task | Arm | scored | added code lines | touched functions | largest cyclomatic | functions above 10 | of them above 10 before | largest cognitive | functions above 15 | erosion | cloned added lines | cloned share |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| griddle-5 | vibe | 2 | – | – | – | – | – | – | – | – | – | – |
+| griddle-5 | plan-mode | 2 | – | – | – | – | – | – | – | – | – | – |
+| griddle-5 | openspec | 2 | – | – | – | – | – | – | – | – | – | – |
+| T5 | vibe | 2 | – | – | – | – | – | – | – | – | – | – |
+| T5 | plan-mode | 2 | – | – | – | – | – | – | – | – | – | – |
+| T5 | openspec | 1 | – | – | – | – | – | – | – | – | – | – |
+
+Of 11 scored runs, 0 had measures read from a regrade (`grades.json`) and 11 had none. A run without a value is left out of that median and counted in its cell, never read as 0; `–` means that no scored run had one.
+
+- No change-complexity, change-duplication for 11 runs (griddle-5 6, T5 5): the row holds no quality field and grades.json holds no regrade of this measure
+
+These quality comparisons are `chosen afterwards`: the three measures were picked after the phase had rows, so a low p-value here is weaker evidence than one for a measure fixed before.
+
+The three compared measures are added code lines, erosion and the cloned share of added lines. Each arm is tested against vibe with the sign-flip test of the tables above, in a Holm family of its own over the 0 comparisons tested here. A comparison marked underpowered should be read as an effect size with its interval. A pair of runs without the measure on either side is dropped and counted.
+
+**Quality comparisons against vibe** (chosen afterwards)
+
+| Arm | Metric | Tasks | Mean diff | 95% interval | Raw p | Holm p | Min p | Method | Dropped pairs | Note |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| plan-mode | added code lines | 0 | – | – | – | – | – | – | 4 | not tested: fewer than 3 tasks |
+| plan-mode | erosion | 0 | – | – | – | – | – | – | 4 | not tested: fewer than 3 tasks |
+| plan-mode | cloned share | 0 | – | – | – | – | – | – | 4 | not tested: fewer than 3 tasks |
+| openspec | added code lines | 0 | – | – | – | – | – | – | 3 | not tested: fewer than 3 tasks |
+| openspec | erosion | 0 | – | – | – | – | – | – | 3 | not tested: fewer than 3 tasks |
+| openspec | cloned share | 0 | – | – | – | – | – | – | 3 | not tested: fewer than 3 tasks |
+
+**Quality differences of the pairs without vibe (described, not tested)** (chosen afterwards)
+
+| Arm | Against | Metric | Tasks | Mean diff | 95% interval | Dropped pairs |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| plan-mode | openspec | added code lines | 0 | – | – | 3 |
+| plan-mode | openspec | erosion | 0 | – | – | 3 |
+| plan-mode | openspec | cloned share | 0 | – | – | 3 |
+
 ## Per-arm
 
 **Consistency and process**

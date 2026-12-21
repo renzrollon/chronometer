@@ -748,6 +748,12 @@ describe('driver end to end', { timeout: 600_000 }, () => {
       const meta = readJson(join(dir, 'meta.json'))
       assert.equal(meta.head, meta.gradingBase, 'nothing changed after the scaffold commit')
       assert.equal(hiddenOf(dir).status, 'fail')
+      // eval-report, Quality measures of rows graded before, "A new row": a graded row holds both entries,
+      // each the criterion's values or `unobserved` with its reason
+      assert.deepEqual(Object.keys(row.quality).sort(), ['change-complexity', 'change-duplication'])
+      for (const [id, entry] of Object.entries(row.quality)) {
+        assert.ok(entry.status === 'unobserved' ? typeof entry.reason === 'string' && entry.reason.length > 0 : entry.status === 'pass', id)
+      }
     })
 
     test('a stub that sleeps is killed at the wall-clock limit, grandchildren included', async () => {
@@ -1335,6 +1341,12 @@ echo fixture > fixture-setup.txt
     assert.equal(failed.reason, 'setup: dependency copy failed')
     assert.deepEqual(failed.steps, [])
     assert.equal(failed.gradingBase, null, 'no scaffold commit')
+    // eval-report, "A run that was never graded": both entries unobserved, with the reason it was not graded
+    assert.deepEqual(failed.quality, {
+      'change-complexity': { status: 'unobserved', reason: failed.grading.reason },
+      'change-duplication': { status: 'unobserved', reason: failed.grading.reason }
+    })
+    assert.match(failed.grading.reason, /scaffold commit/)
     assert.match(failed.setup.error, /node bin\/targets\.mjs install fxt --task fxt-1/)
     assert.match(readFileSync(join(env.root, failed.runDir, 'setup.log'), 'utf8'), /no dependency entry/)
     assert.equal(readFileSync(join(env.home, 'fxt-steps.txt'), 'utf8'), 'step\n', 'only the first repetition ran its step')

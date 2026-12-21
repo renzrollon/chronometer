@@ -26,7 +26,8 @@ import {
   withSourceLine
 } from '../lib/setup-plan.mjs'
 
-const PACKAGES = { claude: '@anthropic-ai/claude-code', openspec: '@fission-ai/openspec', jscpd: 'jscpd', knip: 'knip', eslint: 'eslint' }
+const PACKAGES = { claude: '@anthropic-ai/claude-code', openspec: '@fission-ai/openspec', jscpd: 'jscpd', knip: 'knip', eslint: 'eslint', 'eslint-plugin-sonarjs': 'eslint-plugin-sonarjs', '@typescript-eslint/parser': '@typescript-eslint/parser', typescript: 'typescript' }
+const LINT_AT_PINS = ['eslint-plugin-sonarjs@4.2.3', '@typescript-eslint/parser@8.76.0', 'typescript@6.0.3']
 const HASH_A = 'a'.repeat(64)
 const HASH_B = 'b'.repeat(64)
 
@@ -36,7 +37,7 @@ const row = (id, status = 'pass', extra = {}) => ({ id, status, detail: `${id} $
 
 /** Every row of a phase on kettle (one target with no install) passing, plus the run rows. */
 const passing = () => [
-  ...['account.not-root', 'account.other-homes', 'account.forge-credentials', 'env.disposable-marker', 'env.updates-off', 'env.login-clean', 'tool.node', 'tool.git', 'tool.claude', 'tool.jscpd', 'tool.knip', 'tool.eslint', 'target.kettle', 'work-root', 'phase.config'].map(id => row(id)),
+  ...['account.not-root', 'account.other-homes', 'account.forge-credentials', 'env.disposable-marker', 'env.updates-off', 'env.login-clean', 'tool.node', 'tool.git', 'tool.claude', 'tool.jscpd', 'tool.knip', 'tool.eslint', 'tool.eslint-packages', 'target.kettle', 'work-root', 'phase.config'].map(id => row(id)),
   row('tool.uv', 'n/a'),
   row('tool.openspec', 'n/a'),
   row('env.auth', 'fail'),
@@ -56,7 +57,8 @@ const needsOf = (extra = {}) => ({
     uv: { needed: false, pin: null },
     jscpd: { needed: true, pin: '5.4.0' },
     knip: { needed: true, pin: '6.40.0' },
-    eslint: { needed: true, pin: '10.12.0' }
+    eslint: { needed: true, pin: '10.12.0' },
+    'eslint-packages': { needed: true, pins: { 'eslint-plugin-sonarjs': '4.2.3', '@typescript-eslint/parser': '8.76.0', typescript: '6.0.3' } }
   },
   targets: [{ target: 'kettle', manifests: [{ task: 'T1' }], repo: '/home/r/IdeaProjects/kettle', fromVariable: false, checkout: [], run: [] }],
   ...extra
@@ -145,13 +147,13 @@ describe('planSetup: what the rows and the tasks call for', () => {
     needs.tools.claude.pin = '9.9.9'
     needs.tools.eslint.pin = '11.0.1'
     const npm = plan({ rows, needs }).steps.find(step => step.kind === 'npm')
-    assert.deepEqual(npm.packages, ['@anthropic-ai/claude-code@9.9.9', 'eslint@11.0.1'])
-    assert.equal(npm.command, 'npm install --global --prefix ~/.npm-global @anthropic-ai/claude-code@9.9.9 eslint@11.0.1')
+    assert.deepEqual(npm.packages, ['@anthropic-ai/claude-code@9.9.9', 'eslint@11.0.1', ...LINT_AT_PINS])
+    assert.equal(npm.command, `npm install --global --prefix ~/.npm-global @anthropic-ai/claude-code@9.9.9 eslint@11.0.1 ${LINT_AT_PINS.join(' ')}`)
   })
 
   test('a tool already at its pin: no step for eslint', () => {
     const rows = withRows(passing(), { 'tool.claude': { status: 'fail' } })
-    assert.ok(!plan({ rows }).steps.find(step => step.kind === 'npm').packages.some(name => name.startsWith('eslint')))
+    assert.deepEqual(plan({ rows }).steps.find(step => step.kind === 'npm').packages, ['@anthropic-ai/claude-code@2.1.337'])
     assert.deepEqual(plan().steps, [])
   })
 
@@ -186,6 +188,76 @@ describe('planSetup: what the rows and the tasks call for', () => {
     const result = plan({ rows })
     assert.deepEqual(result.forPerson.map(item => item.id).sort(), ['tool.git', 'work-root'])
     assert.equal(result.forPerson.find(item => item.id === 'tool.git').fix, 'fix tool.git')
+  })
+})
+
+describe('planSetup: the lint packages go with eslint', () => {
+  const LINT_ROW = 'tool.eslint-packages'
+
+  test('the row is classed as fixed by setup', () => {
+    assert.equal(classOf(LINT_ROW), 'setup')
+  })
+
+  test('a runner set up before the packages were pinned: one npm step names the three and no eslint, and the row is not left for a person', () => {
+    const result = plan({ rows: withRows(passing(), { [LINT_ROW]: { status: 'fail' } }) })
+    assert.deepEqual(kinds(result.steps), ['npm'])
+    assert.deepEqual(result.steps[0].packages, LINT_AT_PINS)
+    assert.equal(result.steps[0].command, `npm install --global --prefix ~/.npm-global ${LINT_AT_PINS.join(' ')}`)
+    assert.equal(result.steps[0].row, LINT_ROW)
+    assert.equal(result.steps[0].prefix, '~/.npm-global')
+    assert.deepEqual(result.forPerson, [])
+  })
+
+  test('private copies of typescript off their pin: the row fails and the plan names all three packages', () => {
+    const rows = withRows(passing(), { [LINT_ROW]: { status: 'fail', detail: 'typescript as @typescript-eslint/parser loads it 5.9.3 is not its pin 6.0.3; typescript as eslint-plugin-sonarjs loads it 5.9.3 is not its pin 6.0.3' } })
+    const npm = plan({ rows }).steps.find(step => step.kind === 'npm')
+    assert.deepEqual(npm.packages, LINT_AT_PINS)
+  })
+
+  test('a fresh account: the row is unobserved, eslint is installed, and the three come in the same command', () => {
+    const rows = withRows(passing(), { 'tool.eslint': { status: 'fail' }, [LINT_ROW]: { status: 'unobserved' } })
+    const result = plan({ rows })
+    assert.deepEqual(kinds(result.steps), ['profile', 'npm'])
+    const npm = result.steps[1]
+    assert.deepEqual(npm.packages, ['eslint@10.12.0', ...LINT_AT_PINS])
+    assert.equal(npm.command, `npm install --global --prefix ~/.npm-global eslint@10.12.0 ${LINT_AT_PINS.join(' ')}`)
+    assert.ok(npm.row.includes('tool.eslint') && npm.row.includes(LINT_ROW), npm.row)
+    assert.ok(!result.forPerson.some(item => item.id === LINT_ROW), 'the step is the fix of the row')
+  })
+
+  test('eslint installed with a passing row (a wrong version): the three are named all the same', () => {
+    const npm = plan({ rows: withRows(passing(), { 'tool.eslint': { status: 'fail' } }) }).steps.find(step => step.kind === 'npm')
+    assert.deepEqual(npm.packages, ['eslint@10.12.0', ...LINT_AT_PINS])
+  })
+
+  test('a pin bump is followed without an edit: the command names the new version of typescript', () => {
+    const needs = needsOf()
+    needs.tools['eslint-packages'].pins.typescript = '6.1.0'
+    const npm = plan({ rows: withRows(passing(), { [LINT_ROW]: { status: 'fail' } }), needs }).steps.find(step => step.kind === 'npm')
+    assert.deepEqual(npm.packages, ['eslint-plugin-sonarjs@4.2.3', '@typescript-eslint/parser@8.76.0', 'typescript@6.1.0'])
+  })
+
+  test('packages already at their pins: no step names any of them', () => {
+    assert.deepEqual(plan().steps, [])
+    const other = plan({ rows: withRows(passing(), { 'tool.claude': { status: 'fail' } }) }).steps.find(step => step.kind === 'npm')
+    for (const name of ['eslint-plugin-sonarjs', '@typescript-eslint/parser', 'typescript']) assert.ok(!other.command.includes(name), name)
+    assert.ok(!other.row.includes(LINT_ROW))
+  })
+
+  test('a pin the file does not give: the row is listed for a person and no version is guessed', () => {
+    const needs = needsOf()
+    needs.tools['eslint-packages'].pins.typescript = null
+    const result = plan({ rows: withRows(passing(), { [LINT_ROW]: { status: 'fail' } }), needs })
+    assert.ok(!result.steps.some(step => step.kind === 'npm'))
+    assert.deepEqual(result.forPerson.map(item => item.id), [LINT_ROW])
+  })
+
+  test('no login shell and a block to write: the row is not installed under a profile that cannot be written, and is listed', () => {
+    const needs = needsOf({ profile: { shell: null, file: null, sourceFrom: null } })
+    const rows = withRows(passing(), { 'tool.claude': { status: 'fail' }, [LINT_ROW]: { status: 'fail' } })
+    const result = plan({ rows, needs })
+    assert.ok(!result.steps.some(step => step.kind === 'npm'))
+    assert.ok(result.forPerson.some(item => item.id === LINT_ROW))
   })
 })
 

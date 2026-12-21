@@ -130,7 +130,7 @@ flowchart LR
 | T13 | kettle | find and fix what is wrong in the finished till (the bug hunt) | open, up to 250 words | not run yet |
 | griddle-7 | griddle | a hosted test site behind a passphrase, with a reset that cannot drop real members | open, up to 250 words | not run yet |
 
-T11, T12, T13 and griddle-7 are open tasks: a short request in the owner's words, a note of names only, and hidden tests that count behaviours, not tests. T5, T8 and griddle-6 stay in the catalog, because the published rows carry those ids and a regrade loads the current task, so editing them in place would grade old runs with new tests. No open task has a result yet. The four task directories and their two phases, `open-tasks-pilot` and `open-tasks`, are not in this repository until the owner runs `node .cache/authoring/open-tasks/adopt.mjs` and commits what it writes; [The open tasks](docs/operator-guide.md#the-open-tasks) says how to run them after that.
+T11, T12, T13 and griddle-7 are open tasks: a short request in the owner's words, a note of names only, and hidden tests that count behaviours, not tests. T5, T8 and griddle-6 stay in the catalog, because the published rows carry those ids and a regrade loads the current task, so editing them in place would grade old runs with new tests. No open task has a result yet. The four task directories and their two phases, `open-tasks-pilot` and `open-tasks`, are not in this repository until the owner runs `node .cache/authoring/open-tasks/adopt.mjs` and commits what it writes; [The operator guide](docs/operator-guide.md#the-next-run) says how to run them after that.
 
 ## What was held constant
 
@@ -187,7 +187,7 @@ Arm runs use `--permission-mode bypassPermissions`: the arms run package scripts
 - network egress limited to the Anthropic API. The external arms' `setup.sh` also clones the arm's pinned source from `github.com`, and spec-kit's setup has `uv` fetch spec-kit and its Python dependencies. While those arms set up, the allowlist must also cover those hosts, or the run ends `harness_failure` with reason `setup: ...`;
 - `CHRONOMETER_DISPOSABLE_RUNNER=1` exported in the environment. This marker declares the machine disposable. Without it the driver refuses every phase, and the graders that execute run code record `unobserved` (D29).
 
-This repository ships no runner image and creates no account. Once the account exists, `setup.sh` installs the tools and the login profile and builds the tasks of one phase: see [Run the setup script](docs/operator-guide.md#run-the-setup-script) in the operator guide, which also shows the same steps by hand. `node bin/doctor.mjs` checks the result.
+This repository ships no runner image and creates no account. Once the account exists, `setup.sh` installs the tools and the login profile and builds the tasks of one phase: see [Run the setup script](docs/operator-guide.md#run-the-setup-script) in the operator guide. `node bin/doctor.mjs` checks the result.
 
 ### Prerequisites and pins
 
@@ -202,8 +202,11 @@ This repository ships no runner image and creates no account. Once the account e
 | jscpd | 5.4.0 | the duplication delta |
 | knip | 6.40.0 | the unused-exports delta |
 | eslint | 10.12.0 | the complexity delta, with `graders/eslint.config.mjs` |
+| eslint-plugin-sonarjs | 4.2.3 | the cognitive complexity of the per-change measures, loaded by `graders/eslint.config.mjs` from the eslint above |
+| @typescript-eslint/parser | 8.76.0 | the parser of the TypeScript files, loaded the same way |
+| typescript | 6.0.3 | the one copy that both of those load, beside eslint |
 
-How to install each of them, into which account and with which login profile, is in [section 2 of the operator guide](docs/operator-guide.md#2-install-the-tools). `node bin/doctor.mjs` checks every pin in the environments the runs use.
+How to install them is in [section 2 of the operator guide](docs/operator-guide.md#2-install-the-tools). `node bin/doctor.mjs` checks every pin in the environments the runs use.
 
 The static-tool pins live in `graders/static-tools.json`. A static tool that is missing, or that reports a version other than its pin, records `unobserved` with both versions. It never produces a number from the wrong version.
 
@@ -240,7 +243,7 @@ A target is a declaration under `targets/<name>/target.json`; adding one needs n
 
 ## Run order
 
-Setup, the worked example, reading the results and cleanup are in [`docs/operator-guide.md`](docs/operator-guide.md). The order of the commands, without the install steps, is:
+Setup, the next run, reading the results and cleanup are in [`docs/operator-guide.md`](docs/operator-guide.md). The order of the commands, without the install steps, is:
 
 1. `node bin/doctor.mjs <phase>` (add `--network` once), until no row fails except `phase.builtin-skills` (and, for `phase-0` or a phase whose arm declares probes, `phase.probes`). Those rows clear once step 3 has written the probe outputs; rerun the doctor after step 3 and expect exit 0.
 2. Build and prove the kettle inputs. No model call is made:
@@ -270,9 +273,9 @@ Setup, the worked example, reading the results and cleanup are in [`docs/operato
 7. `node bin/judge.mjs <phase id>`, then `node bin/report.mjs <phase id>`.
 8. Copy `runs/`, `results/` and `probes/` out, then `node bin/clean.mjs --state --yes`.
 
-The three-way comparison of `vibe`, `plan-mode`, `openspec` and `interlock` (`phases/three-way-smoke.json`, then `phases/three-way.json`) is a section of the guide: [The three-way comparison](docs/operator-guide.md#the-three-way-comparison). The four open tasks and their two phases, `open-tasks-pilot` and `open-tasks`, are the section before the last: [The open tasks](docs/operator-guide.md#the-open-tasks). The packs comparison of `vibe`, `spec-kit`, `superpowers` and `mattpocock` (`phases/packs-smoke.json`, then `phases/packs.json`) is the closing section: [The packs comparison](docs/operator-guide.md#the-packs-comparison). Its probes come first.
+The next run is the open tasks (`open-tasks-pilot`, then `open-tasks`): the guide is written around it. The three-way comparison (`three-way-smoke`, then `three-way`) is finished; see `docs/three-way-results.md`. The packs comparison of `vibe`, `spec-kit`, `superpowers` and `mattpocock` (`packs-smoke`, then `packs`) is in [the guide's last section](docs/operator-guide.md#the-packs-comparison). Its probes come first.
 
-The plan-mode pair (`phases/plan-mode-smoke.json`, then `phases/plan-mode-vs-vibe.json`) is the worked example in the guide; its checks are in `docs/workflow-test-plan.md`.
+The plan-mode pair (`phases/plan-mode-smoke.json`, then `phases/plan-mode-vs-vibe.json`) is finished too; its checks are in `docs/workflow-test-plan.md`.
 
 ## The driver
 
@@ -379,17 +382,22 @@ The ceiling only decides how many runs start, so you may raise it to finish a pa
 - **Regrade**: `node bin/grade.mjs phase <phase id>`. Every stored run is rebuilt from its snapshot and `run.bundle`, and every grader reruns. No `claude` process is spawned. A rebuilt `baseline` whose SHA differs from `meta.json` is refused, never graded against the wrong base. Off the runner, the graders that execute run code record `unobserved` with reason `executes run code: not a disposable runner`, and the diff-only graders still grade.
 - **Judge**: `node bin/judge.mjs <phase id>`.
   - For each task it takes each arm's latest scored run and scores them together, blind, in two presentation orders (one call each, every dimension and a merge verdict at once, the diffs as files the judge reads). The scores become pairwise wins and each run's 0–10 scores; earlier repetitions are set aside as `superseded`.
-  - The diffs are stripped and scrubbed first.
+  - The diffs are stripped and scrubbed first, and so are the task's brief and contract and the original source files, which the judge reads as context.
   - The default judge model is `claude-fable-5-1`. A run whose `modelUsage` includes the judge model is left out as `judge-overlap`.
   - Judge cost comes from the judge's own result envelope and is kept apart from arm cost.
   - Pass `--friction` to send transcripts to the judge too. That is off by default.
-- **Calibration labels**: add human labels to `judge/calibration/labels.jsonl`, in the format in `judge/calibration/README.md`. A judged column without labels, or below 0.8 agreement, is `uncalibrated` and stays out of the headline table.
+- **Calibration labels**: add human labels to `judge/calibration/labels.jsonl`, in the format in `judge/calibration/README.md`. A judged column without labels, below 0.8 agreement, or with a lower bound of that agreement under 0.6 (it takes 8 agreeing labelled runs or pairs) is `uncalibrated` and stays out of the headline table.
 - **Report**: `node bin/report.mjs <phase id>` writes `results/<phase id>/report.md` and one SVG per task. It includes:
   - per-task and per-arm tables, with N and every exclusion count;
   - static deltas keyed by tool version;
-  - task-level sign-flip tests against `vibe`, with Holm-adjusted p-values and the seed printed.
+  - task-level sign-flip tests against `vibe`, with Holm-adjusted p-values and the seed printed;
+  - the quality of the code each run added, and how far the judge can be trusted.
 
   The same ledger and seed always give a byte-identical report. A partial phase is labelled `partial`, `phase-0` and a phase file that sets `"smoke": true` are labelled `smoke`, and all of them are kept out of trends.
+
+### Code quality
+
+Each run's added code is measured on its own: added code lines, the complexity of the functions it touched, erosion (how much of the added complexity went into functions that are already complex) and copied lines. These are measurements, so they read `measured` and never `pass`. A model judge scores design and five other dimensions from the diffs, the task and the original files. [`docs/code-quality.md`](docs/code-quality.md) says what each measure means, how to check one by hand, the research behind the choice and the limits.
 
 ## Pre-registration and the recipe freeze
 
