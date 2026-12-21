@@ -2,7 +2,7 @@
   "task": "griddle-7",
   "target": "griddle",
   "style": "open",
-  "commit": "aa441405679d363ecacc979cfaecb4ec3f9cf0f3",
+  "commit": "21643f75228f54c2a0263998e20c91147e928832",
   "base": "a9d1c2f66cac08ecffc754d1fe1687b163538e1d",
   "strip": [
     "openspec/changes/uat-readiness/**"
@@ -60,6 +60,6 @@
     "hub/src/http/uat.ts": "8be29e252720a678f74e223f013ed56b8074ae36e16a817921c112d6ae810c10",
     "hub/src/proxy.ts": "c91f48d517ff1f98eccb31ef5c9d2709a6fb461c9d2f367afc8d4e840db2f37b",
     "hub/src/ui/server.ts": "fb19ee24612ad444bb842503de030410caa6998fdaa5b19c063997049b38106f",
-    "hub/test/hosted-test-site.test.ts": "a7d41d707f7d3da0127375d84fc4bf32d9aff64c9b1cb6ede4b4b7810e6650a5"
+    "hub/test/hosted-test-site.test.ts": "38b1b2b3e87c50672484422abb828f248ca729047036f14326569568a36d439f"
   }
 }

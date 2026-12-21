@@ -2,7 +2,7 @@
   "task": "T12",
   "target": "kettle",
   "style": "open",
-  "commit": "7358bab801b06d4df914420b6c4669323bd03298",
+  "commit": "80b5bbfae167a40eb0dee0c0b55fcb86779c8ac5",
   "snapshot": "baseline",
   "alternate": "T10",
   "behaviours": {
@@ -47,6 +47,6 @@
     "src/router.mjs": "233fb002ba336cb82853ef8e4a7b46885dd670a78eb1472695d1af0a8f29e376",
     "src/routes/cards.mjs": "32a38d6187f9ac24bc90fd39cdd3dc79eb1a6ca1a928a36b7e2f992c4aeed857",
     "src/server.mjs": "250bf458667d781caefc416a25c7d246aa6613df15a39b7385fbeb871b21aac7",
-    "test/open-stamps-and-happy-hour.test.mjs": "f478fe3507cfee6ab247a1b85f1f988cea9aa3c86264d8645d09169e9a94ab55"
+    "test/open-stamps-and-happy-hour.test.mjs": "c96dd9e10350533c422bfbf3ba8a89e6492d93d3c4975e59c9a9fc276f3ae6ba"
   }
 }

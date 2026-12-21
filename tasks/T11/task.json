@@ -2,7 +2,7 @@
   "task": "T11",
   "target": "kettle",
   "style": "open",
-  "commit": "0305b3995da4f6c5db9bb762312cbd27186d97de",
+  "commit": "23561130ee8e370ae979afb59b23077114088873",
   "snapshot": "baseline",
   "alternate": "T10",
   "behaviours": {
@@ -36,6 +36,6 @@
     "src/server.mjs": "a210581839e987421ae4dfe1f5449d4b07b1a527d6f5ee63267bb45ef08b5466",
     "src/stock/crossings.mjs": "f98a5711cd42c6c4c0be8739ccf62715241a06dec521aea4030a585b62282f16",
     "src/stock/sheet.mjs": "3df7cc09c4536f0f06b00dc825819d7468bec14a020c6510d2bfcd1d9b1717df",
-    "test/open-low-stock.test.mjs": "c951d4eb2f791b0af37cd374eaac364f2b0c4afaf766c7b703e2a13e799d4284"
+    "test/open-low-stock.test.mjs": "3ab2e862531df8e041f120b2e18c249a9a2d9f8018f6f1c86503887ead431185"
   }
 }
