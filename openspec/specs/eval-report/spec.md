@@ -290,15 +290,15 @@ A row that records no behaviours, of a task another row of which records them, S
 - **THEN** the second run's hidden fraction is `unobserved`, with the reason, and the arm's mean for T11 is 5 of 11
 
 ### Requirement: Open-task phases are shipped
-The harness SHALL ship `open-tasks-pilot` and `open-tasks`, each with one repetition, every cap set, and the model, effort, CLI pin and permission mode of `three-way`. The pilot SHALL list `vibe` alone on the four open tasks, with `smoke: true`. The comparison SHALL list the four arms of `three-way` on the four open tasks and `griddle-5`, the task that keeps a detailed contract.
+The harness SHALL ship `open-tasks-pilot` and `open-tasks`, each with one repetition, every cap set, and the model, effort, CLI pin and permission mode of `three-way`. The pilot SHALL list `vibe` alone on the four open tasks, with `smoke: true`. The comparison SHALL list the four arms of `three-way` on the open tasks T11, T12 and `griddle-7`, and on `griddle-5`, the task that keeps a detailed contract. T13 is left out: in the pilot `vibe` met all ten of its behaviours, so it cannot separate the arms on correctness (owner's decision of 2026-12-21).
 
 #### Scenario: The pilot is four runs
 - **WHEN** `phases/open-tasks-pilot.json` is read
 - **THEN** it validates with every cap positive, its matrix holds four runs, its ceiling is 120 USD, and a report of it is labelled `smoke`
 
-#### Scenario: The comparison is twenty runs
+#### Scenario: The comparison is sixteen runs
 - **WHEN** `phases/open-tasks.json` is read
-- **THEN** it validates, its matrix of four arms and five tasks holds twenty runs, and its step budget, turn cap and gate limit equal those of `three-way`
+- **THEN** it validates, its matrix of four arms and four tasks holds sixteen runs, and it lists no T13, and its step budget, turn cap and gate limit equal those of `three-way`
 - **AND** its ceiling is 100,000 USD and its wall-clock limit 1,440 minutes a step, which no run of the phase is expected to reach (owner's instruction of 2026-12-21: no ceiling and no time limit; the driver requires every cap to be a positive number)
 
 #### Scenario: The published phases are left alone

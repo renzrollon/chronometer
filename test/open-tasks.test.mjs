@@ -131,21 +131,22 @@ describe('the two open-task phases', { skip: SKIP }, () => {
     assert.deepEqual(CAPS.map(cap => phase[cap]), [120, 30, 400, 90, 3])
   })
 
-  test('open-tasks is the four arms of three-way on the four open tasks and griddle-5: twenty runs', () => {
+  test('open-tasks is the four arms of three-way on the open tasks but T13, and griddle-5: sixteen runs', () => {
     const phase = phaseOf('open-tasks')
     assert.deepEqual(validatePhase(phase).errors, [])
     assert.deepEqual(phase.arms, three.arms)
-    assert.deepEqual(phase.tasks, [...OPEN, 'griddle-5'])
+    // T13 left after the pilot (owner, 2026-12-21): vibe met all ten of its behaviours.
+    assert.deepEqual(phase.tasks, [...OPEN.filter(task => task !== 'T13'), 'griddle-5'])
     assert.equal(phase.repetitions, 1)
     assert.equal(phase.smoke, undefined)
-    assert.equal(cellsOf(phase).length, 20)
+    assert.equal(cellsOf(phase).length, 16)
   })
 
   test('open-tasks takes the step budget, turn cap and gate limit of three-way; its ceiling and wall clock are lifted', () => {
     const phase = phaseOf('open-tasks')
     for (const cap of ['stepBudgetUsd', 'stepMaxTurns', 'gateRepeatLimit']) assert.equal(phase[cap], three[cap], cap)
     // The owner's instruction of 2026-12-21: no ceiling and no time limit in practice. The driver
-    // needs every cap positive, so both are set past anything a run of twenty reaches.
+    // needs every cap positive, so both are set past anything a run of sixteen reaches.
     assert.equal(phase.ceilingUsd, 100000)
     assert.equal(phase.stepWallClockMinutes, 1440)
   })

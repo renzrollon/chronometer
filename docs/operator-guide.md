@@ -16,7 +16,7 @@ This guide runs the next comparison, the open tasks, from an empty account to a 
 | Phase | Arms | Tasks | Runs | Estimated cost | Estimated time | Stops at |
 |---|---|---|---:|---:|---:|---:|
 | `open-tasks-pilot` | `vibe` | T11, T12, T13, `griddle-7` | 4 | about $11 | about 35 minutes | $120 |
-| `open-tasks` | `vibe`, `plan-mode`, `openspec`, `interlock` | the same four and `griddle-5` | 20 | about $120 | about 6 hours | not in practice: $100,000, and 24 hours a step |
+| `open-tasks` | `vibe`, `plan-mode`, `openspec`, `interlock` | T11, T12, `griddle-7` and `griddle-5` | 16 | about $100 | about 5 hours | not in practice: $100,000, and 24 hours a step |
 | Judge of `open-tasks` | | | 10 calls | about $42 | not measured | no ceiling |
 
 The estimates are scaled from the three-way runs, not measured. Dollars are list prices. With a subscription token you pay in usage limits, not a bill.
@@ -222,7 +222,7 @@ runner$ node bin/report.mjs open-tasks
 
 Labels:
 
-- **`underpowered`**: too few tasks for a significant result. Five tasks cannot go below p = 0.0625, so `open-tasks` will carry this label. Read the differences as sizes, not proof.
+- **`underpowered`**: too few tasks for a significant result. Four tasks cannot go below p = 0.125, so `open-tasks` will carry this label. Read the differences as sizes, not proof.
 - **`uncalibrated`**: judge scores that too few human labels back up. They stay out of the headline. A column needs at least 8 labelled runs, or 8 labelled pairs for a winner column, that all agree with the judge; with one miss it needs 12.
 - **`chosen afterwards`**: the quality measures were picked after the phase had rows, as for `three-way`. A low p-value there is weaker evidence.
 - **`partial`**: the ceiling stopped the phase.

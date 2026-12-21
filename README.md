@@ -127,7 +127,7 @@ flowchart LR
 | griddle-6 | griddle | run the app as a hosted test site | 2,370 words | 1 |
 | T11 | kettle | low-stock warnings and a delivery sheet, asked as an owner would | open, up to 250 words | not run yet |
 | T12 | kettle | stamp cards and a weekday happy hour, asked as an owner would | open, up to 250 words | not run yet |
-| T13 | kettle | find and fix what is wrong in the finished till (the bug hunt) | open, up to 250 words | not run yet |
+| T13 | kettle | find and fix what is wrong in the finished till (the bug hunt) | open, up to 250 words | pilot only: `vibe` met all 10 behaviours, so it is not in `open-tasks` |
 | griddle-7 | griddle | a hosted test site behind a passphrase, with a reset that cannot drop real members | open, up to 250 words | not run yet |
 
 T11, T12, T13 and griddle-7 are open tasks: a short request in the owner's words, a note of names only, and hidden tests that count behaviours, not tests. T5, T8 and griddle-6 stay in the catalog, because the published rows carry those ids and a regrade loads the current task, so editing them in place would grade old runs with new tests. No open task has a result yet. Their two phases are `open-tasks-pilot` and `open-tasks`; [the operator guide](docs/operator-guide.md#the-next-run) runs them.

@@ -786,7 +786,7 @@ describe('docs/operator-guide.md: the next run, the open tasks', () => {
   // operator-guide: The costs are marked as estimates
   test('the costs are estimates, scaled from the three-way runs', () => {
     assert.match(GUIDE, /\| `open-tasks-pilot` \|[^\n]*\| 4 \| about \$11 \|/)
-    assert.match(GUIDE, /\| `open-tasks` \|[^\n]*\| 20 \| about \$120 \|/)
+    assert.match(GUIDE, /\| `open-tasks` \|[^\n]*\| 16 \| about \$100 \|/)
     assert.match(GUIDE, /scaled from the three-way runs, not measured/)
   })
 
