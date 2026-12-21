@@ -20,6 +20,8 @@
 //   die-early     exits 3 before printing anything
 //   weird-subtype ends with a subtype the driver has no rule for
 //   deny          writes src/hello.mjs, ends `success` with two permission_denials
+//   safety-deny   writes src/hello.mjs, streams one `permission_denied` event of Claude Code's own
+//                 safety check, and ends `success` with that one permission_denial
 //   api-error     touches nothing, ends `success` with is_error true and an
 //                 api_error_status, the CLI's shape for a rejected token
 //   opsx-plan     the OpenSpec planning pair, one keyword for both turns because the second
@@ -304,6 +306,19 @@ function finish() {
       break
     case 'usage-limit':
       text = 'Claude AI usage limit reached|1767225600'
+      break
+    case 'safety-deny':
+      writeHello()
+      emit({
+        type: 'system',
+        subtype: 'permission_denied',
+        tool_name: 'Bash',
+        tool_use_id: 'toolu_safety',
+        decision_reason_type: 'safetyCheck',
+        decision_reason: 'Dangerous rm operation on statically-unresolvable target: command substitution output',
+        session_id: sessionId,
+      })
+      denials = [{ tool_name: 'Bash', tool_use_id: 'toolu_safety', tool_input: { command: 'rm -rf "$(mktemp -d)"' } }]
       break
     case 'deny':
       writeHello()

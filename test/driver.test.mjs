@@ -733,6 +733,34 @@ test('RUN_STATUS is the one status vocabulary: statuses, reason prefixes, scored
   assert.deepEqual(RUN_STATUS.precedence, ['contaminated', 'harness_failure', 'capped', 'stalled', 'ok'])
 })
 
+test('classifyStep: a denial by Claude Code\'s own safety check leaves the run ok; any other denial under bypass is a harness failure', async () => {
+  const { classifyStep, denialOf, safetyCheckDenials } = await load('../lib/claude-p.mjs')
+  const base = { init: { model: 'claude-opus-5-5' }, permissionMode: 'bypassPermissions', exitCode: 0 }
+  // The event as 2.1.337 streamed it in open-tasks-pilot, griddle-7.
+  const safety = denialOf({
+    type: 'system',
+    subtype: 'permission_denied',
+    tool_name: 'Bash',
+    tool_use_id: 'toolu_a',
+    decision_reason_type: 'safetyCheck',
+    decision_reason: 'Dangerous rm operation on statically-unresolvable target: command substitution output'
+  })
+  assert.deepEqual(safety, { toolUseId: 'toolu_a', tool: 'Bash', reasonType: 'safetyCheck', reason: 'Dangerous rm operation on statically-unresolvable target: command substitution output' })
+  const rule = denialOf({ type: 'system', subtype: 'permission_denied', tool_name: 'Bash', tool_use_id: 'toolu_b', decision_reason_type: 'rule' })
+  const result = denials => ({ subtype: 'success', is_error: false, permission_denials: denials.map(id => ({ tool_name: 'Bash', tool_use_id: id, tool_input: {} })) })
+
+  assert.deepEqual(classifyStep({ outcome: { ...base, result: result(['toolu_a']), deniedBy: [safety] }, stepNumber: 1 }), { status: 'ok', reason: null })
+  assert.equal(safetyCheckDenials(result(['toolu_a', 'toolu_b']), [safety, rule]), 1)
+  assert.deepEqual(classifyStep({ outcome: { ...base, result: result(['toolu_a', 'toolu_b']), deniedBy: [safety, rule] }, stepNumber: 2 }), {
+    status: 'harness_failure',
+    reason: 'permission: 1 denials at step 2'
+  })
+  // Without the stream event the denial's cause is unknown, and it still excludes the run.
+  assert.deepEqual(classifyStep({ outcome: { ...base, result: result(['toolu_a']) }, stepNumber: 3 }), { status: 'harness_failure', reason: 'permission: 1 denials at step 3' })
+  // A safety-check event for another tool call excuses nothing.
+  assert.deepEqual(classifyStep({ outcome: { ...base, result: result(['toolu_c']), deniedBy: [safety] }, stepNumber: 4 }), { status: 'harness_failure', reason: 'permission: 1 denials at step 4' })
+})
+
 test('classifyStep: a success result that carries is_error is a subtype harness failure, with the api status when given', async () => {
   const { classifyStep } = await load('../lib/claude-p.mjs')
   const base = { init: { model: 'claude-opus-5-5' }, permissionMode: 'bypassPermissions', exitCode: 0 }
