@@ -2,9 +2,9 @@
   "name": "interlock",
   "source": {
     "url": "https://github.com/renzrollon/interlock",
-    "sha": "d3053f4cdb86565c78d9b04c5e86aa1905bb6231"
+    "sha": "2bfb9304a43b40357caad199ec434fd1bb9e2562"
   },
-  "pins": { "interlock": "1.26.0", "openspec": "2.3.0" },
+  "pins": { "interlock": "1.27.0+2bfb930", "openspec": "2.3.0" },
   "load": { "method": "plugin-dir", "pathPrepend": "cli" },
   "expectedPlugins": ["interlock"],
   "expectedSkills": ["interlock:*"],
