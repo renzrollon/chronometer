@@ -130,7 +130,7 @@ flowchart LR
 | T13 | kettle | find and fix what is wrong in the finished till (the bug hunt) | open, up to 250 words | pilot only: `vibe` met all 10 behaviours, so it is not in `open-tasks` |
 | griddle-7 | griddle | a hosted test site behind a passphrase, with a reset that cannot drop real members | open, up to 250 words | not run yet |
 
-T11, T12, T13 and griddle-7 are open tasks: a short request in the owner's words, a note of names only, and hidden tests that count behaviours, not tests. T5, T8 and griddle-6 stay in the catalog, because the published rows carry those ids and a regrade loads the current task, so editing them in place would grade old runs with new tests. No open task has a result yet. Their two phases are `open-tasks-pilot` and `open-tasks`; [the operator guide](docs/operator-guide.md#the-next-run) runs them.
+T11, T12, T13 and griddle-7 are open tasks: a short request in the owner's words, a note of names only, and hidden tests that count behaviours, not tests. T5, T8 and griddle-6 stay in the catalog, because the published rows carry those ids and a regrade loads the current task, so editing them in place would grade old runs with new tests. No open task has a result yet. Their two phases are `open-tasks-pilot-opus-5-6` and `open-tasks-opus-5-6`; [the operator guide](docs/operator-guide.md#the-next-run) runs them. `open-tasks-pilot` and `open-tasks` are the same pair on Opus 5.5.
 
 ## What was held constant
 
@@ -193,7 +193,7 @@ This repository ships no runner image and creates no account. Once the account e
 
 | Tool | Pin | Used by |
 |---|---|---|
-| Claude Code | 2.1.337 | every arm run, probe and judge call. The driver refuses a phase when `claude --version` differs from the phase's `cli` pin, and every run asserts the pin again from `system/init`. The runner also sets `DISABLE_UPDATES=1`. |
+| Claude Code | 2.1.354 for the Opus 5.6 phases, 2.1.337 for the rest | every arm run, probe and judge call. The driver refuses a phase when `claude --version` differs from the phase's `cli` pin, and every run asserts the pin again from `system/init`. The runner also sets `DISABLE_UPDATES=1`. |
 | Node.js | ≥ 22.13 (`package.json` `engines.node`) | everything here. eslint 10.12.0 needs 22.13. The guide installs 22.20.0. |
 | Node.js for griddle | 26.0.0 | the floor `targets/griddle/target.json` declares, for griddle's tests, install and self-test. Node for kettle: 20.0.0 (`targets/kettle/target.json`), met by the Node above. |
 | git | any recent release | snapshots, work repositories, bundles and rebuilds |
@@ -275,7 +275,7 @@ Setup, the next run, reading the results and cleanup are in [`docs/operator-guid
 7. `node bin/judge.mjs <phase id>`, then `node bin/report.mjs <phase id>`.
 8. Copy `runs/`, `results/` and `probes/` out, then `node bin/clean.mjs --state --yes`.
 
-The next run is the open tasks (`open-tasks-pilot`, then `open-tasks`): the guide is written around it. The three-way comparison (`three-way-smoke`, then `three-way`) is finished; see `docs/three-way-results.md`. The packs comparison of `vibe`, `spec-kit`, `superpowers` and `mattpocock` (`packs-smoke`, then `packs`) is in [the guide's last section](docs/operator-guide.md#the-packs-comparison). Its probes come first.
+The next run is the open tasks on Opus 5.6 (`open-tasks-pilot-opus-5-6`, then `open-tasks-opus-5-6`): the guide is written around it. The three-way comparison (`three-way-smoke`, then `three-way`) is finished; see `docs/three-way-results.md`. The packs comparison of `vibe`, `spec-kit`, `superpowers` and `mattpocock` (`packs-smoke`, then `packs`) is in [the guide's last section](docs/operator-guide.md#the-packs-comparison). Its probes come first.
 
 The plan-mode pair (`phases/plan-mode-smoke.json`, then `phases/plan-mode-vs-vibe.json`) is finished too; its checks are in `docs/workflow-test-plan.md`.
 

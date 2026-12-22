@@ -15,13 +15,13 @@ This guide runs the next comparison, the open tasks, from an empty account to a 
 
 | Phase | Arms | Tasks | Runs | Estimated cost | Estimated time | Stops at |
 |---|---|---|---:|---:|---:|---:|
-| `open-tasks-pilot` | `vibe` | T11, T12, T13, `griddle-7` | 4 | about $11 | about 35 minutes | $120 |
-| `open-tasks` | `vibe`, `plan-mode`, `openspec`, `interlock` | T11, T12, `griddle-7` and `griddle-5` | 16 | about $100 | about 5 hours | not in practice: $100,000, and 24 hours a step |
-| Judge of `open-tasks` | | | 10 calls | about $42 | not measured | no ceiling |
+| `open-tasks-pilot-opus-5-6` | `vibe` | T11, T12, T13, `griddle-7` | 4 | about $11 | about 35 minutes | $120 |
+| `open-tasks-opus-5-6` | `vibe`, `plan-mode`, `openspec`, `interlock` | T11, T12, `griddle-7` and `griddle-5` | 16 | about $100 | about 5 hours | not in practice: $100,000, and 24 hours a step |
+| Judge of `open-tasks-opus-5-6` | | | 10 calls | about $42 | not measured | no ceiling |
 
 The estimates are scaled from the three-way runs, not measured. Dollars are list prices. With a subscription token you pay in usage limits, not a bill.
 
-**Held the same for every arm:** Opus 5.5 at high effort, Claude Code 2.1.337, the same brief, a clean snapshot, an empty Claude config, no human input, the same caps and the same graders. One exception: interlock's `ship` step starts Claude itself and keeps its own effort.
+**Held the same for every arm:** Opus 5.6 at high effort, Claude Code 2.1.354, the same brief, a clean snapshot, an empty Claude config, no human input, the same caps and the same graders. One exception: interlock's `ship` step starts Claude itself and keeps its own effort.
 
 ## 1. Get the code
 
@@ -52,7 +52,7 @@ runner$ tar -czf ~/chronometer-results-$(date +%F).tgz runs results probes
 runner$ git fetch origin && git reset --hard origin/main
 ```
 
-Keep `probes/`: a verdict still counts while the arm's recipe and the CLI are unchanged. Target checkouts made by an earlier setup stay: the setup fetches the tags they lack from the bundles, and never touches their branches or files.
+Keep `probes/`: a verdict still counts while the arm's recipe and the CLI are unchanged. The next run has a new CLI, so its probes all run again (section 3). Target checkouts made by an earlier setup stay: the setup fetches the tags they lack from the bundles, and never touches their branches or files.
 
 If you used the GitHub CLI, log out with `gh auth logout`. An arm could use a stored credential to fetch the answers. The doctor checks this. It also checks the targets: `target.kettle` needs `demo-baseline` at `18a56de` and the commit `4a65c70`, and `target.griddle` needs every commit a griddle task starts from.
 
@@ -62,7 +62,7 @@ If you used the GitHub CLI, log out with `gh auth logout`. An arm could use a st
 
 | Tool | Pin |
 |---|---|
-| Claude Code (`claude`) | 2.1.337 |
+| Claude Code (`claude`) | 2.1.354 for the next run, the first release with Opus 5.6; 2.1.337 for every other phase. The setup script installs the one its phase pins |
 | Node.js | 22.20.0 installed; the harness floor is 22.13 |
 | Node.js for griddle | 26.0.0 |
 | Node.js for kettle | 20.0.0, met by the Node above |
@@ -104,14 +104,14 @@ On macOS (zsh):
 
 ```sh
 runner$ cd ~/IdeaProjects/chronometer
-runner$ read -rs 'T?Targets token: ' && echo && CHRONOMETER_TARGETS_TOKEN=$T sh setup.sh open-tasks; unset T
+runner$ read -rs 'T?Targets token: ' && echo && CHRONOMETER_TARGETS_TOKEN=$T sh setup.sh open-tasks-opus-5-6; unset T
 ```
 
 On Linux (bash):
 
 ```sh
 runner$ cd ~/IdeaProjects/chronometer
-runner$ read -rsp 'Targets token: ' T && echo && CHRONOMETER_TARGETS_TOKEN=$T sh setup.sh open-tasks; unset T
+runner$ read -rsp 'Targets token: ' T && echo && CHRONOMETER_TARGETS_TOKEN=$T sh setup.sh open-tasks-opus-5-6; unset T
 ```
 
 The script clones the targets repository to `~/IdeaProjects/chronometer-targets` (or updates it), takes each target from its bundle there, installs the tools at their pins, writes the login profile, installs griddle's dependencies, and builds and grades every task of the phase. A target checkout that exists but lacks a task's commits gets them fetched from the bundle. It skips what is already done, so you can run it again. `--dry-run` only prints the plan. `--source <target>=<bundle file or folder>` overrides the repository for one target.
@@ -144,18 +144,18 @@ The doctor spends nothing. It prints one row per requirement, with a fix for eac
 
 ```sh
 runner$ cd ~/IdeaProjects/chronometer
-runner$ node bin/doctor.mjs --network open-tasks
+runner$ node bin/doctor.mjs --network open-tasks-opus-5-6
 ```
 
 Only `phase.probes` and `phase.builtin-skills` may fail at this point. If they do, run the probes below. They make model calls, and the two chains each do one small task.
 
 ```sh
 runner$ node bin/probe.mjs builtin-skills --max-budget-usd 1 --max-turns 2
-runner$ node bin/probe.mjs project-skill --phase open-tasks
-runner$ node bin/probe.mjs plugin-slash --phase open-tasks
-runner$ node bin/probe.mjs openspec-chain --phase open-tasks --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
-runner$ node bin/probe.mjs interlock-chain --phase open-tasks --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
-runner$ node bin/doctor.mjs open-tasks
+runner$ node bin/probe.mjs project-skill --phase open-tasks-opus-5-6
+runner$ node bin/probe.mjs plugin-slash --phase open-tasks-opus-5-6
+runner$ node bin/probe.mjs openspec-chain --phase open-tasks-opus-5-6 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+runner$ node bin/probe.mjs interlock-chain --phase open-tasks-opus-5-6 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+runner$ node bin/doctor.mjs open-tasks-opus-5-6
 ```
 
 Go on when no row fails.
@@ -169,23 +169,23 @@ Order: probes, smoke phase (the pilot), comparison phase, judge, report.
 **1. Run the pilot.** `caffeinate -i` keeps a Mac awake; leave it out on Linux.
 
 ```sh
-runner$ caffeinate -i node bin/run.mjs open-tasks-pilot
-runner$ node bin/report.mjs open-tasks-pilot
+runner$ caffeinate -i node bin/run.mjs open-tasks-pilot-opus-5-6
+runner$ node bin/report.mjs open-tasks-pilot-opus-5-6
 ```
 
 **2. Read the pilot before you go on.** For every behaviour that `vibe` left unmet, read the run's code and decide whether the run or the test is wrong. `node bin/grade.mjs run <run-dir>` lists the unmet ones.
 
 - **The test is wrong** (it refuses a sensible answer). The owner corrects the draft, runs `adopt.mjs --again <id>`, commits, and publishes the bundles (section 1). On the runner, reset chronometer as in section 1, run the setup script again with the token, and run `node bin/grade.mjs run <run-dir>` again, which costs nothing. The pilot's report keeps the old row.
-- **The task is too easy** (`vibe` meets every behaviour). It cannot show a better arm on correctness. Take it out of `phases/open-tasks.json`, or keep it for cost and code quality.
-- **Do not change a test after `open-tasks` has rows.** It would be fitted to the arms' answers.
+- **The task is too easy** (`vibe` meets every behaviour). It cannot show a better arm on correctness. Take it out of `phases/open-tasks-opus-5-6.json`, or keep it for cost and code quality.
+- **Do not change a test after `open-tasks-opus-5-6` has rows.** It would be fitted to the arms' answers.
 
 **3. Run the comparison, the judge and the report.** The same goes for the caps, the recipes and the tasks: settle them before the first row.
 
 ```sh
-runner$ node bin/doctor.mjs open-tasks
-runner$ caffeinate -i node bin/run.mjs open-tasks
-runner$ caffeinate -i node bin/judge.mjs open-tasks
-runner$ node bin/report.mjs open-tasks
+runner$ node bin/doctor.mjs open-tasks-opus-5-6
+runner$ caffeinate -i node bin/run.mjs open-tasks-opus-5-6
+runner$ caffeinate -i node bin/judge.mjs open-tasks-opus-5-6
+runner$ node bin/report.mjs open-tasks-opus-5-6
 ```
 
 **If it stops, run the same command again.** Finished runs are skipped, whatever their status.
@@ -193,7 +193,7 @@ runner$ node bin/report.mjs open-tasks
 - **Usage limit** (exit code 75): the stopped run left no row and starts over. This loop waits and retries:
 
   ```sh
-  runner$ while true; do caffeinate -i node bin/run.mjs open-tasks; code=$?; [ "$code" -eq 75 ] || break; sleep 900; done; echo "exit $code"
+  runner$ while true; do caffeinate -i node bin/run.mjs open-tasks-opus-5-6; code=$?; [ "$code" -eq 75 ] || break; sleep 900; done; echo "exit $code"
   ```
 
 - **Phase ceiling:** raise `ceilingUsd` in the phase file first, or report what you have with `--partial`.
@@ -204,9 +204,9 @@ runner$ node bin/report.mjs open-tasks
 
 | Output | What it is |
 |---|---|
-| `results/open-tasks-pilot/report.md` | one row per pilot run, and the behaviours met |
-| `results/open-tasks/report.md` | the comparison |
-| `node bin/summary.mjs open-tasks` | a few lines per run: outcome, process, judge |
+| `results/open-tasks-pilot-opus-5-6/report.md` | one row per pilot run, and the behaviours met |
+| `results/open-tasks-opus-5-6/report.md` | the comparison |
+| `node bin/summary.mjs open-tasks-opus-5-6` | a few lines per run: outcome, process, judge |
 | `results/runs.jsonl` | one row per finished run |
 | `runs/<stamp>/<task>/<arm>/<rep>/` | one run's files: `diff.patch`, `grades.json` (the reason for every value), `audit.json`, `judge.json`, `judge.1.json` (an earlier judgment, kept when the run is judged again with the newer judge), `transcripts/`, `steps/` |
 
@@ -222,7 +222,7 @@ runner$ node bin/report.mjs open-tasks
 
 Labels:
 
-- **`underpowered`**: too few tasks for a significant result. Four tasks cannot go below p = 0.125, so `open-tasks` will carry this label. Read the differences as sizes, not proof.
+- **`underpowered`**: too few tasks for a significant result. Four tasks cannot go below p = 0.125, so `open-tasks-opus-5-6` will carry this label. Read the differences as sizes, not proof.
 - **`uncalibrated`**: judge scores that too few human labels back up. They stay out of the headline. A column needs at least 8 labelled runs, or 8 labelled pairs for a winner column, that all agree with the judge; with one miss it needs 12.
 - **`chosen afterwards`**: the quality measures were picked after the phase had rows, as for `three-way`. A low p-value there is weaker evidence.
 - **`partial`**: the ceiling stopped the phase.
@@ -347,6 +347,7 @@ The steps are the same: `sh setup.sh <phase>`, the doctor, the probes it names, 
 
 | Phase | What it is | State |
 |---|---|---|
+| `open-tasks-pilot`, `open-tasks` | the next run on Opus 5.5 and Claude Code 2.1.337 | replaced by the Opus 5.6 pair; rows they have stay under their own ids |
 | `three-way-smoke`, `three-way` | the four arms on T5, T8, `griddle-5` and `griddle-6` | finished; see `docs/three-way-results.md` |
 | `plan-mode-smoke`, `plan-mode-vs-vibe` | `plan-mode` against `vibe` on five kettle tasks | finished |
 | `packs-smoke`, `packs` | `spec-kit`, `superpowers` and `mattpocock` against `vibe` | ready to prepare, not run |

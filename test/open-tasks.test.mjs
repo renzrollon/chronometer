@@ -158,6 +158,15 @@ describe('the two open-task phases', { skip: SKIP }, () => {
     }
   })
 
+  test('the Opus 5.6 pair is the 5.5 pair with a new id, model and CLI, and nothing else changed', () => {
+    // New ids, because the driver skips a cell that has a row in the phase, whatever model it ran on.
+    for (const id of ['open-tasks-pilot', 'open-tasks']) {
+      const phase = phaseOf(`${id}-opus-5-6`)
+      assert.deepEqual(validatePhase(phase).errors, [])
+      assert.deepEqual(phase, { ...phaseOf(id), id: `${id}-opus-5-6`, model: 'claude-opus-5-6', cli: '2.1.354' })
+    }
+  })
+
   test('every task of both phases exists in the catalog', () => {
     for (const id of ['open-tasks-pilot', 'open-tasks']) {
       for (const task of phaseOf(id).tasks) assert.ok(existsSync(join(ROOT, 'tasks', task, 'task.json')), `${id}: ${task}`)

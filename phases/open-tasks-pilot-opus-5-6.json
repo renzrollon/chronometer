@@ -1,0 +1,25 @@
+{
+  "id": "open-tasks-pilot-opus-5-6",
+  "arms": [
+    "vibe"
+  ],
+  "tasks": [
+    "T11",
+    "T12",
+    "T13",
+    "griddle-7"
+  ],
+  "repetitions": 1,
+  "model": "claude-opus-5-6",
+  "effort": "high",
+  "cli": "2.1.354",
+  "permissionMode": "bypassPermissions",
+  "authVar": "CLAUDE_CODE_OAUTH_TOKEN",
+  "workRoot": "/tmp/chronometer-work",
+  "ceilingUsd": 120,
+  "stepBudgetUsd": 30,
+  "stepMaxTurns": 400,
+  "stepWallClockMinutes": 90,
+  "gateRepeatLimit": 3,
+  "smoke": true
+}

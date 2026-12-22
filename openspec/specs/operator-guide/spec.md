@@ -133,15 +133,15 @@ The cleanup section SHALL state that the harness never writes to the target chec
 - **THEN** the cleanup section says no and says why
 
 ### Requirement: The guide is written around the next run
-The guide SHALL take one phase pair, the next run, from the code to the report. The next run is `open-tasks-pilot`, then `open-tasks`. It SHALL leave out nothing that the driver refuses a phase without, and SHALL name every other shipped phase with its state.
+The guide SHALL take one phase pair, the next run, from the code to the report. The next run is `open-tasks-pilot-opus-5-6`, then `open-tasks-opus-5-6`. It SHALL leave out nothing that the driver refuses a phase without, and SHALL name every other shipped phase with its state.
 
 #### Scenario: The steps are in order
 - **WHEN** the guide test reads the guide's command blocks
-- **THEN** it finds, in this order: the bundles published on the owner's machine; the archive of old results; the fetch and reset; `sh setup.sh open-tasks`; the doctor; the probes; the run and the report of `open-tasks-pilot`; and the run, the judge and the report of `open-tasks`
+- **THEN** it finds, in this order: the bundles published on the owner's machine; the archive of old results; the fetch and reset; `sh setup.sh open-tasks-opus-5-6`; the doctor; the probes; the run and the report of `open-tasks-pilot-opus-5-6`; and the run, the judge and the report of `open-tasks-opus-5-6`
 
 #### Scenario: Every declared probe is there
-- **WHEN** an arm of `open-tasks` declares a readiness probe
-- **THEN** the guide runs it with `--phase open-tasks`, and a chain probe with the cap flags `--max-budget-usd 10 --max-turns 200 --timeout-minutes 45`
+- **WHEN** an arm of `open-tasks-opus-5-6` declares a readiness probe
+- **THEN** the guide runs it with `--phase open-tasks-opus-5-6`, and a chain probe with the cap flags `--max-budget-usd 10 --max-turns 200 --timeout-minutes 45`
 
 #### Scenario: The costs are marked as estimates
 - **WHEN** a reader looks for what the phases cost
@@ -152,18 +152,18 @@ The guide SHALL take one phase pair, the next run, from the code to the report. 
 - **THEN** the guide says to run the same command again, gives a loop that repeats it while its exit code is 75, says to raise `ceilingUsd` after the phase ceiling, and says that a run stopped by a step cap is recorded as `capped` and is never retried
 
 #### Scenario: Every other phase is named
-- **WHEN** a phase file is added to `phases/` and is not one of the open-tasks pair
+- **WHEN** a phase file is added to `phases/` and is not one of the pair of the next run
 - **THEN** the guide test fails until the closing section names it
 
 ### Requirement: The pilot is read before the comparison
-The guide SHALL tell the operator to read every behaviour that the pilot left unmet, in the run's own code, before starting `open-tasks`, and to decide whether the run or the test is wrong. A test that refuses a sensible answer SHALL be corrected with `adopt.mjs --again <id>` before `open-tasks` has a row.
+The guide SHALL tell the operator to read every behaviour that the pilot left unmet, in the run's own code, before starting `open-tasks-opus-5-6`, and to decide whether the run or the test is wrong. A test that refuses a sensible answer SHALL be corrected with `adopt.mjs --again <id>` before `open-tasks-opus-5-6` has a row.
 
 #### Scenario: The task was too easy
 - **WHEN** `vibe` meets every behaviour of a task in the pilot
-- **THEN** the guide says that the task cannot show a better arm on correctness, and gives the choice: take it out of `phases/open-tasks.json`, or keep it for cost and code quality
+- **THEN** the guide says that the task cannot show a better arm on correctness, and gives the choice: take it out of `phases/open-tasks-opus-5-6.json`, or keep it for cost and code quality
 
 #### Scenario: Nothing is tuned towards an arm
-- **WHEN** a reader wants to change a test after `open-tasks` has rows
+- **WHEN** a reader wants to change a test after `open-tasks-opus-5-6` has rows
 - **THEN** the guide says not to, because the test would be fitted to the arms' answers
 
 ### Requirement: The packs are prepared by their probes

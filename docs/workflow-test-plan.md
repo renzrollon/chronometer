@@ -88,7 +88,7 @@ The guide (§1 to §3) builds a runner that meets every row, and `node bin/docto
 | 4 | Node | `tool.node` | `node --version` | ≥ 22.13 | `package.json` `engines.node` is `>=22.13`, the floor eslint 10.12.0 needs |
 | 4a | Node for targets | `target.griddle`, `deps.griddle` | `node --version` | griddle 26.0.0; kettle 20.0.0 | the `node` of `targets/griddle/target.json` and `targets/kettle/target.json`; the three-way phases need griddle's |
 | 5 | git | `tool.git` | `git --version` | any recent | snapshots, bundles, rebuilds |
-| 6 | Claude Code at the pin | `tool.claude` | `claude --version` | `2.1.337` exactly | `phases/*.json` `cli`; the driver refuses any other, and every run re-asserts it from `system/init` |
+| 6 | Claude Code at the pin | `tool.claude` | `claude --version` | `2.1.337` exactly; `2.1.354` for the Opus 5.6 phases | `phases/*.json` `cli`; the driver refuses any other, and every run re-asserts it from `system/init` |
 | 7 | Auto-update off | `env.updates-off` | `echo $DISABLE_UPDATES` | `1` | a self-update mid-phase breaks the pin |
 | 8 | The token | `env.auth` | `echo ${CLAUDE_CODE_OAUTH_TOKEN:+set}` | `set` | `authVar`; the only variable that reaches a run (`lib/env.mjs` `cleanChildEnv`) |
 | 9 | The disposable marker | `env.disposable-marker` | `echo $CHRONOMETER_DISPOSABLE_RUNNER` | `1` | the driver refuses without it; it also gates the four graders that execute run code |

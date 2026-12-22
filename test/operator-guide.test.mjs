@@ -172,6 +172,9 @@ export function missingPins(guide, pins) {
   })
 }
 
+/** The phase files of the next run, which the guide is written around; every other one is in its closing section. */
+const NEXT_RUN = Object.freeze(['open-tasks-pilot-opus-5-6.json', 'open-tasks-opus-5-6.json'])
+
 /** The documents that restate pins, ids or commands, as `[path, text]`. */
 const DOCS = Object.freeze([
   ['docs/operator-guide.md', GUIDE],
@@ -369,9 +372,9 @@ describe('docs/operator-guide.md: the setup script', () => {
 
   test('The script runs after the account-creation blocks, for the phase of the next run, with the targets token on its command line only', () => {
     const at = pattern => blocks.findIndex(block => pattern.test(block.text))
-    const runs = blocks.filter(block => /^\s*runner\$ read -rsp? '[^']*Targets token: '(?: T)? && echo && CHRONOMETER_TARGETS_TOKEN=\$T sh setup\.sh open-tasks; unset T$/m.test(block.text))
+    const runs = blocks.filter(block => /^\s*runner\$ read -rsp? '[^']*Targets token: '(?: T)? && echo && CHRONOMETER_TARGETS_TOKEN=\$T sh setup\.sh open-tasks-opus-5-6; unset T$/m.test(block.text))
     assert.equal(runs.length, 2, 'one zsh and one bash block run sh setup.sh with the token')
-    const run = at(/CHRONOMETER_TARGETS_TOKEN=\$T sh setup\.sh open-tasks/)
+    const run = at(/CHRONOMETER_TARGETS_TOKEN=\$T sh setup\.sh open-tasks-opus-5-6/)
     assert.ok(Math.max(at(/sysadminctl -addUser/), at(/useradd -m/)) < run, 'the script comes before an account block')
     assert.ok(!BLOCKS.some(block => /export CHRONOMETER_TARGETS_TOKEN/.test(block.text)), 'the targets token is never exported')
   })
@@ -455,9 +458,15 @@ describe('docs/operator-guide.md: names every pin the code enforces', () => {
     })
   }
 
-  test('every phase pins one CLI, the one the guide names', () => {
-    const cli = [...new Set(readdirJson('phases').filter(name => name.endsWith('.json')).map(file => readJson('phases', file).cli))]
-    assert.equal(cli.length, 1, `the phases pin more than one CLI (${cli.join(', ')}); the guide names one`)
+  test('the next run pins one CLI and every other phase one, and the pins table says which is which', () => {
+    const cliOf = files => [...new Set(files.map(file => readJson('phases', file).cli))]
+    const files = readdirJson('phases').filter(name => name.endsWith('.json'))
+    const next = cliOf(NEXT_RUN)
+    const others = cliOf(files.filter(name => !NEXT_RUN.includes(name)))
+    assert.equal(next.length, 1, `the next run pins more than one CLI (${next.join(', ')})`)
+    assert.equal(others.length, 1, `the other phases pin more than one CLI (${others.join(', ')})`)
+    assert.ok(GUIDE.includes(`| Claude Code (\`claude\`) | ${next[0]} for the next run`), next[0])
+    assert.ok(GUIDE.includes(`${others[0]} for every other phase`), others[0])
   })
 
   test('a bumped static-tool pin is reported by tool and new version', () => {
@@ -553,7 +562,7 @@ describe('docs/operator-guide.md: says when the eval runs', () => {
 
   test('a limit does not end the phase: the same command, the 75 loop, the ceiling and the capped rows', () => {
     assert.match(section, /run the same command again/)
-    assert.ok(section.includes(`node bin/run.mjs open-tasks; code=$?; [ "$code" -eq ${USAGE_LIMIT_EXIT} ] || break`))
+    assert.ok(section.includes(`node bin/run.mjs open-tasks-opus-5-6; code=$?; [ "$code" -eq ${USAGE_LIMIT_EXIT} ] || break`))
     assert.match(section, /raise `ceilingUsd`/)
     assert.match(section, /recorded as `capped` and is never retried/)
   })
@@ -753,15 +762,15 @@ describe('docs/operator-guide.md: the next run, the open tasks', () => {
       /bundle create \S+ --all$/,
       /^tar .*\bruns results probes$/,
       /^git fetch origin && git reset --hard origin\/main$/,
-      /\bsh setup\.sh open-tasks\b/,
-      /^node bin\/doctor\.mjs --network open-tasks$/,
+      /\bsh setup\.sh open-tasks-opus-5-6\b/,
+      /^node bin\/doctor\.mjs --network open-tasks-opus-5-6$/,
       /^node bin\/probe\.mjs builtin-skills\b/,
-      /^node bin\/doctor\.mjs open-tasks$/,
-      /node bin\/run\.mjs open-tasks-pilot$/,
-      /^node bin\/report\.mjs open-tasks-pilot$/,
-      /node bin\/run\.mjs open-tasks$/,
-      /node bin\/judge\.mjs open-tasks$/,
-      /^node bin\/report\.mjs open-tasks$/
+      /^node bin\/doctor\.mjs open-tasks-opus-5-6$/,
+      /node bin\/run\.mjs open-tasks-pilot-opus-5-6$/,
+      /^node bin\/report\.mjs open-tasks-pilot-opus-5-6$/,
+      /node bin\/run\.mjs open-tasks-opus-5-6$/,
+      /node bin\/judge\.mjs open-tasks-opus-5-6$/,
+      /^node bin\/report\.mjs open-tasks-opus-5-6$/
     ]
     let from = 0
     for (const pattern of order) from = at(pattern, from) + 1
@@ -769,10 +778,10 @@ describe('docs/operator-guide.md: the next run, the open tasks', () => {
   })
 
   // The phase files arrive with the adoption, so the arms are named here. phase-zero-probes: Declared probes gate.
-  test('every probe the four arms declare is run for open-tasks, the chains with the cap flags', () => {
+  test('every probe the four arms declare is run for open-tasks-opus-5-6, the chains with the cap flags', () => {
     for (const arm of ['vibe', 'plan-mode', 'openspec', 'interlock']) {
       for (const id of readJson('arms', arm, 'arm.json').probes ?? []) {
-        const line = commands[at(new RegExp(`^node bin/probe\\.mjs ${id} --phase open-tasks\\b`))]
+        const line = commands[at(new RegExp(`^node bin/probe\\.mjs ${id} --phase open-tasks-opus-5-6\\b`))]
         if (id.endsWith('-chain')) assert.ok(line.endsWith(CHAIN_FLAGS), line)
       }
     }
@@ -785,8 +794,8 @@ describe('docs/operator-guide.md: the next run, the open tasks', () => {
 
   // operator-guide: The costs are marked as estimates
   test('the costs are estimates, scaled from the three-way runs', () => {
-    assert.match(GUIDE, /\| `open-tasks-pilot` \|[^\n]*\| 4 \| about \$11 \|/)
-    assert.match(GUIDE, /\| `open-tasks` \|[^\n]*\| 16 \| about \$100 \|/)
+    assert.match(GUIDE, /\| `open-tasks-pilot-opus-5-6` \|[^\n]*\| 4 \| about \$11 \|/)
+    assert.match(GUIDE, /\| `open-tasks-opus-5-6` \|[^\n]*\| 16 \| about \$100 \|/)
     assert.match(GUIDE, /scaled from the three-way runs, not measured/)
   })
 
@@ -797,8 +806,8 @@ describe('docs/operator-guide.md: the next run, the open tasks', () => {
     assert.match(text, /whether the run or the test is wrong/)
     assert.match(text, /adopt\.mjs --again <id>/)
     assert.match(text, /The pilot's report keeps the old row/)
-    assert.match(text, /Take it out of `phases\/open-tasks\.json`, or keep it for cost and code quality/)
-    assert.match(text, /Do not change a test after `open-tasks` has rows/)
+    assert.match(text, /Take it out of `phases\/open-tasks-opus-5-6\.json`, or keep it for cost and code quality/)
+    assert.match(text, /Do not change a test after `open-tasks-opus-5-6` has rows/)
   })
 
   test('README.md lists the open tasks, and the changelog holds one entry for them', () => {
@@ -908,8 +917,8 @@ describe('docs/operator-guide.md: The other phases', () => {
   const section = sectionOf(GUIDE_LINES, '## Other phases')
   const commands = fencedBlocks(section.split('\n')).flatMap(block => block.text.split('\n')).map(line => line.replace(/^runner\$ /, '').trim())
 
-  test('every shipped phase is named, the open tasks in the running section and the rest here', () => {
-    for (const file of readdirJson('phases').filter(name => name.endsWith('.json') && !name.startsWith('open-tasks'))) {
+  test('every shipped phase is named, the next run in the running section and the rest here', () => {
+    for (const file of readdirJson('phases').filter(name => name.endsWith('.json') && !NEXT_RUN.includes(name))) {
       assert.ok(section.includes(`\`${file.replace(/\.json$/, '')}\``), `"Other phases" does not name ${file}`)
     }
   })

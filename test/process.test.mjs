@@ -438,19 +438,25 @@ test('the ceiling takes the long-prompt rates into account', () => {
 
 // --- the shipped table --------------------------------------------------------
 
-test('the shipped table has the December 2026 id', () => {
-  assert.equal(MODEL_PRICES.id, 'anthropic-list-2026-12')
+test('the shipped table has the id of 2026-12-22', () => {
+  assert.equal(MODEL_PRICES.id, 'anthropic-list-2026-12-22')
 })
 
-test('the shipped table prices the 5.5 models and every phase model', () => {
+test('the shipped table prices the 5.5 and 5.6 models and every phase model', () => {
   const priced = Object.keys(MODEL_PRICES.perMillionTokens)
-  for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) {
+  for (const model of ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']) {
     assert.ok(priced.includes(model), model)
   }
   for (const file of readdirSync(join(HERE, '..', 'phases')).filter(n => n.endsWith('.json'))) {
     const phase = JSON.parse(readFileSync(join(HERE, '..', 'phases', file), 'utf8'))
     assert.ok(priced.includes(phase.model), `${file}: ${phase.model}`)
   }
+})
+
+test('Opus 5.6 and Sonnet 5.6 cost what the published list says, cache reads included', () => {
+  const usage = { inputTokens: 1e6, outputTokens: 1e6, cacheReadInputTokens: 1e6, cacheCreationInputTokens: { ephemeral_5m: 1e6, ephemeral_1h: 1e6 } }
+  close(priceUsage(usage, 'claude-opus-5-6', MODEL_PRICES).usd, 4 + 20 + 0.2 + 5 + 8, 'opus')
+  close(priceUsage(usage, 'claude-sonnet-5-6', MODEL_PRICES).usd, 2 + 10 + 0.1 + 2.5 + 4, 'sonnet')
 })
 
 test('a million Sonnet 5.5 cache reads cost $0.10', () => {
