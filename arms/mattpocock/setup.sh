@@ -66,6 +66,12 @@ for seed in issue-tracker-local.md domain.md triage-labels.md; do
 done
 [ -f CLAUDE.md ] || fail "CLAUDE.md is missing; the setup skill edits the file that exists and never creates one"
 
+# The pack commits its work, and its code review compares a commit with HEAD, so it needs that commit.
+# A run has no git identity of its own, and git then refuses the commit with "Author identity unknown".
+# This one is local to the work repository and never enters the graded diff.
+git config user.name chronometer || fail "could not set the git identity of the work repository"
+git config user.email eval@chronometer.invalid || fail "could not set the git identity of the work repository"
+
 mkdir -p docs/agents
 cp "$SEEDS/issue-tracker-local.md" docs/agents/issue-tracker.md
 cp "$SEEDS/domain.md" docs/agents/domain.md

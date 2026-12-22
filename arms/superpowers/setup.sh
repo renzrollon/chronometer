@@ -59,3 +59,9 @@ git -C "$CLONE" remote remove origin
 [ -n "${CHRONOMETER_TASK:-}" ] || fail "CHRONOMETER_TASK is not set; cannot check the work branch"
 BRANCH=$(git symbolic-ref --quiet --short HEAD) || fail "the work directory is not on a branch (detached or not a git repository)"
 [ "$BRANCH" = "eval/$CHRONOMETER_TASK" ] || fail "the work directory is on branch $BRANCH, expected eval/$CHRONOMETER_TASK"
+
+# Superpowers commits every task, and each of its reviews reads the range between two commits.
+# A run has no git identity of its own, and git then refuses the commit with "Author identity unknown".
+# This one is local to the work repository and never enters the graded diff.
+git config user.name chronometer || fail "could not set the git identity of the work repository"
+git config user.email eval@chronometer.invalid || fail "could not set the git identity of the work repository"

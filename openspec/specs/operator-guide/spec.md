@@ -166,6 +166,13 @@ The guide SHALL tell the operator to read every behaviour that the pilot left un
 - **WHEN** a reader wants to change a test after `open-tasks-opus-5-6` has rows
 - **THEN** the guide says not to, because the test would be fitted to the arms' answers
 
+### Requirement: The guide adds the packs to the phase that has rows
+The guide SHALL have a section that adds the three pack arms to `open-tasks-opus-5-6`. It SHALL check that the sixteen rows are on the runner before anything is paid for, SHALL give the probes of the packs, the run, the judge and the report, and SHALL say that the judge scores every task again and that no other condition may change.
+
+#### Scenario: The packs join the sixteen rows
+- **WHEN** the guide test reads that section
+- **THEN** it finds, in this order: the count of the rows, which must be 16; the probes; the run; the judge; and the report
+
 ### Requirement: The packs are prepared by their probes
 The closing section SHALL give every probe the packs arms declare, the chains with the cap flags, and SHALL say that no phase ceiling covers a probe. It SHALL give the worst case at those flags: 200 USD for `spec-kit-chain`, 110 USD for `superpowers-chain` and 160 USD for `mattpocock-chain`.
 

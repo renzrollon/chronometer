@@ -306,11 +306,15 @@ The harness SHALL ship `open-tasks-pilot` and `open-tasks`, each with one repeti
 - **THEN** they are as they were, and neither lists an open task
 
 ### Requirement: The open tasks run on Opus 5.6 under their own phase ids
-The harness SHALL ship `open-tasks-pilot-opus-5-6` and `open-tasks-opus-5-6`, equal to `open-tasks-pilot` and `open-tasks` in every field but the id, the model (`claude-opus-5-6`) and the CLI pin (2.1.354, the first release that offers that model). The two Opus 5.5 phase files SHALL stay as they were.
+The harness SHALL ship `open-tasks-pilot-opus-5-6` and `open-tasks-opus-5-6`, equal to `open-tasks-pilot` and `open-tasks` in every field but the id, the model (`claude-opus-5-6`) and the CLI pin (2.1.354, the first release that offers that model). `open-tasks-opus-5-6` SHALL also list the pack arms `spec-kit`, `superpowers` and `mattpocock`, after the arms of `open-tasks` (owner's request of 2026-12-22, made when those arms had rows). The two Opus 5.5 phase files SHALL stay as they were.
 
 #### Scenario: A rerun on the new model mixes no rows
 - **WHEN** the ledger holds rows of `open-tasks` on `claude-opus-5-5` and `open-tasks-opus-5-6` is started
 - **THEN** no cell is skipped on their account, and no table of the new phase holds one of them
+
+#### Scenario: Arms join a phase that has rows
+- **WHEN** the ledger holds the sixteen rows of the first four arms and `open-tasks-opus-5-6` is started
+- **THEN** only the twelve cells of the pack arms run, and the sixteen rows are neither run again nor rewritten
 
 ### Requirement: Packs phases are shipped
 The harness SHALL ship `packs-smoke` and `packs` for the pack arms `spec-kit`, `superpowers` and `mattpocock`, on the model, effort, CLI pin and permission mode of `three-way`, each with one repetition and every cap set. `packs-smoke` SHALL list one or more pack arms and no other arm, on T1 and `griddle-1`, with `smoke: true`. `packs` SHALL list `vibe` and one or more of the pack arms that `packs-smoke` lists, on the tasks of `three-way`. As shipped, both list all three pack arms.

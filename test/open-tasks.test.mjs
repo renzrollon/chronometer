@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 
 import { validateTaskDir } from '../lib/catalog.mjs'
 import { matchesAny, parseGlobList } from '../lib/globs.mjs'
+import { pendingCells } from '../lib/ledger.mjs'
 import { interleave, validatePhase } from '../lib/phase.mjs'
 import { loadTargets } from '../lib/targets.mjs'
 
@@ -158,13 +159,24 @@ describe('the two open-task phases', { skip: SKIP }, () => {
     }
   })
 
-  test('the Opus 5.6 pair is the 5.5 pair with a new id, model and CLI, and nothing else changed', () => {
+  test('the Opus 5.6 pair is the 5.5 pair with a new id, model and CLI, and the packs added to the comparison', () => {
     // New ids, because the driver skips a cell that has a row in the phase, whatever model it ran on.
+    const added = { 'open-tasks-pilot': [], 'open-tasks': ['spec-kit', 'superpowers', 'mattpocock'] }
     for (const id of ['open-tasks-pilot', 'open-tasks']) {
       const phase = phaseOf(`${id}-opus-5-6`)
       assert.deepEqual(validatePhase(phase).errors, [])
-      assert.deepEqual(phase, { ...phaseOf(id), id: `${id}-opus-5-6`, model: 'claude-opus-5-6', cli: '2.1.354' })
+      assert.deepEqual(phase, { ...phaseOf(id), id: `${id}-opus-5-6`, model: 'claude-opus-5-6', cli: '2.1.354', arms: [...phaseOf(id).arms, ...added[id]] })
     }
+  })
+
+  // eval-report: Arms join a phase that has rows
+  test('with the sixteen rows of the first four arms, open-tasks-opus-5-6 has the twelve cells of the packs left', () => {
+    const phase = phaseOf('open-tasks-opus-5-6')
+    const rows = cellsOf(phaseOf('open-tasks')).map(cell => ({ ...cell, phase: phase.id, status: 'ok' }))
+    const left = pendingCells(cellsOf(phase), rows, phase.id)
+    assert.equal(cellsOf(phase).length, 28)
+    assert.equal(left.length, 12)
+    assert.deepEqual([...new Set(left.map(cell => cell.arm))].sort(), ['mattpocock', 'spec-kit', 'superpowers'])
   })
 
   test('every task of both phases exists in the catalog', () => {

@@ -16,10 +16,10 @@ This guide runs the next comparison, the open tasks, from an empty account to a 
 | Phase | Arms | Tasks | Runs | Estimated cost | Estimated time | Stops at |
 |---|---|---|---:|---:|---:|---:|
 | `open-tasks-pilot-opus-5-6` | `vibe` | T11, T12, T13, `griddle-7` | 4 | about $11 | about 35 minutes | $120 |
-| `open-tasks-opus-5-6` | `vibe`, `plan-mode`, `openspec`, `interlock` | T11, T12, `griddle-7` and `griddle-5` | 16 | about $100 | about 5 hours | not in practice: $100,000, and 24 hours a step |
-| Judge of `open-tasks-opus-5-6` | | | 10 calls | about $42 | not measured | no ceiling |
+| `open-tasks-opus-5-6` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers`, `mattpocock` | T11, T12, `griddle-7` and `griddle-5` | 28 | about $170 | about 9 hours | not in practice: $100,000, and 24 hours a step |
+| Judge of `open-tasks-opus-5-6` | | | 8 calls | about $60 | not measured | no ceiling |
 
-The estimates are scaled from the three-way runs, not measured. Dollars are list prices. With a subscription token you pay in usage limits, not a bill.
+The estimates are scaled from the three-way runs, not measured. In `open-tasks-opus-5-6` the 16 runs of the first four arms are done: they took $76 and 4.2 hours, and their judge $32. The 12 runs of the packs are a guess from `openspec` and `interlock`. [Add the packs](#add-the-packs-to-open-tasks-opus-5-6) runs only those 12. Dollars are list prices. With a subscription token you pay in usage limits, not a bill.
 
 **Held the same for every arm:** Opus 5.6 at high effort, Claude Code 2.1.354, the same brief, a clean snapshot, an empty Claude config, no human input, the same caps and the same graders. One exception: interlock's `ship` step starts Claude itself and keeps its own effort.
 
@@ -147,7 +147,7 @@ runner$ cd ~/IdeaProjects/chronometer
 runner$ node bin/doctor.mjs --network open-tasks-opus-5-6
 ```
 
-Only `phase.probes` and `phase.builtin-skills` may fail at this point. If they do, run the probes below. They make model calls, and the two chains each do one small task.
+Only `phase.probes` and `phase.builtin-skills` may fail at this point. If they do, run the probes below. They make model calls, and the five chains each do one small task.
 
 ```sh
 runner$ node bin/probe.mjs builtin-skills --phase open-tasks-opus-5-6 --max-budget-usd 1 --max-turns 2
@@ -155,6 +155,10 @@ runner$ node bin/probe.mjs project-skill --phase open-tasks-opus-5-6
 runner$ node bin/probe.mjs plugin-slash --phase open-tasks-opus-5-6
 runner$ node bin/probe.mjs openspec-chain --phase open-tasks-opus-5-6 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
 runner$ node bin/probe.mjs interlock-chain --phase open-tasks-opus-5-6 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+runner$ node bin/probe.mjs plugin-slash-user-only --phase open-tasks-opus-5-6
+runner$ node bin/probe.mjs spec-kit-chain --phase open-tasks-opus-5-6 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+runner$ node bin/probe.mjs superpowers-chain --phase open-tasks-opus-5-6 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+runner$ node bin/probe.mjs mattpocock-chain --phase open-tasks-opus-5-6 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
 runner$ node bin/doctor.mjs open-tasks-opus-5-6
 ```
 
@@ -350,9 +354,43 @@ The steps are the same: `sh setup.sh <phase>`, the doctor, the probes it names, 
 | `open-tasks-pilot`, `open-tasks` | the next run on Opus 5.5 and Claude Code 2.1.337 | replaced by the Opus 5.6 pair; rows they have stay under their own ids |
 | `three-way-smoke`, `three-way` | the four arms on T5, T8, `griddle-5` and `griddle-6` | finished; see `docs/three-way-results.md` |
 | `plan-mode-smoke`, `plan-mode-vs-vibe` | `plan-mode` against `vibe` on five kettle tasks | finished |
-| `packs-smoke`, `packs` | `spec-kit`, `superpowers` and `mattpocock` against `vibe` | ready to prepare, not run |
+| `packs-smoke`, `packs` | `spec-kit`, `superpowers` and `mattpocock` against `vibe` on T5, T8, `griddle-5` and `griddle-6`, on Opus 5.5 | not run; the packs join `open-tasks-opus-5-6` instead (below) |
 | `openspec-smoke` | `openspec` alone on T1 | a check of one arm |
 | `phase-0`, `phase-1`, `phase-2` | seven arms | refused until you set their caps |
+
+### Add the packs to `open-tasks-opus-5-6`
+
+`spec-kit`, `superpowers` and `mattpocock` run in the same phase as the first four arms, so one report and one judge cover all seven. The driver skips every cell that has a row: it runs the 12 cells of the packs and leaves the other 16 as they are.
+
+1. **On the runner that ran the first 16**, back up and reset (section 1), run the setup script again (section 2; it adds `uv` 0.12.24 for `spec-kit`), then open a new login window and type the token.
+2. **Check that the rows are there.** This must print 16. With fewer, the driver would pay for the missing runs again: copy `runs/`, `results/` and `probes/` back from the archive first.
+
+   ```sh
+   runner$ cd ~/IdeaProjects/chronometer && grep -c '"phase":"open-tasks-opus-5-6"' results/runs.jsonl
+   ```
+
+3. **Probe the packs.** The verdicts of the other arms still count.
+
+   ```sh
+   runner$ node bin/probe.mjs plugin-slash-user-only --phase open-tasks-opus-5-6
+   runner$ node bin/probe.mjs spec-kit-chain --phase open-tasks-opus-5-6 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+   runner$ node bin/probe.mjs superpowers-chain --phase open-tasks-opus-5-6 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+   runner$ node bin/probe.mjs mattpocock-chain --phase open-tasks-opus-5-6 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+   runner$ node bin/doctor.mjs --network open-tasks-opus-5-6
+   ```
+
+4. **Run, judge, report.** Before its first run the driver must print `16 of 28 cells already have a row; 12 to run`. If it prints another number, stop it with Ctrl-C.
+
+   ```sh
+   runner$ caffeinate -i node bin/run.mjs open-tasks-opus-5-6
+   runner$ caffeinate -i node bin/judge.mjs open-tasks-opus-5-6
+   runner$ node bin/report.mjs open-tasks-opus-5-6
+   ```
+
+- **A probe answers `no`:** the whole phase is refused. Take that arm out of `phases/open-tasks-opus-5-6.json` and go on with the others, or fix its recipe and probe it again. Either is possible only while the arm has no row.
+- **The judge asks about every task again.** It scores the arms of a task together, so new arms make a new group and replace the scores of the first four. The archive of step 1 keeps the old ones.
+- **Do not change the other conditions.** The first 16 runs got no cap on griddle's test workers, so the packs get none either. A pack can stall on griddle for that reason, as `interlock` did.
+- **What differs all the same:** the packs run on another day. `superpowers` and `mattpocock` have a git identity and `interlock` had none, so `arm-committed` cannot be compared with `interlock`'s.
 
 ### The packs comparison
 

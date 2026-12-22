@@ -444,6 +444,13 @@ The `superpowers` arm SHALL declare no task list, because its executors never ti
 - **WHEN** a run ends with its one plan file holding 30 unticked steps and the work committed
 - **THEN** the `workflow-complete` criterion passes
 
+### Requirement: The packs that commit have a git identity
+The `setup.sh` of `superpowers` and of `mattpocock` SHALL set a git identity in the configuration of the work repository, because a run has none of its own and the reviews of both packs compare commits. It SHALL leave no file in the graded diff.
+
+#### Scenario: A commit on a runner with no identity
+- **WHEN** `setup.sh` has run and the arm calls `git commit` on an account with no global git identity
+- **THEN** the commit is made, by `chronometer <eval@chronometer.invalid>`
+
 ### Requirement: Pack arms record their departures
 Each pack arm's `NOTES.md` SHALL name every place where its recipe departs from the pack's published flow, with the reason, and what stays unobserved until its probes have run.
 
