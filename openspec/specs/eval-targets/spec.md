@@ -285,3 +285,10 @@ Griddle SHALL have a session note. It SHALL say that the section of griddle's in
 #### Scenario: A workflow command is still followed
 - **WHEN** `openspec` or `interlock` is scaffolded for a griddle task
 - **THEN** the same note says that a prompt which starts a workflow command is followed to that command's end
+
+### Requirement: A worker cap for the arms
+A target MAY declare `armWorkers`, a positive whole number: the cap its arms get under the `test-workers` condition (`run-driver`, "Run conditions"). It is apart from `workers`, the graders' own cap, because a whole suite on one worker outlasts the default time limit of an arm's shell tool. Griddle SHALL declare 3. In `open-tasks-opus-5-6`, 24 of 25 whole-suite runs at the runner's default parallelism were red.
+
+#### Scenario: Two caps
+- **WHEN** a griddle run is made under `test-workers` and then graded
+- **THEN** the arm's steps see `VITEST_MAX_WORKERS=3` and the graders run on one worker

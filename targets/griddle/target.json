@@ -5,6 +5,7 @@
   "node": "26.0.0",
   "runner": "vitest",
   "workers": 1,
+  "armWorkers": 3,
   "install": {
     "argv": ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
     "inputs": ["hub/package.json", "hub/package-lock.json"],

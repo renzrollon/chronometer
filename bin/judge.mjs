@@ -83,6 +83,7 @@ import {
   changedPaths,
   combineOrders,
   groupFileName,
+  inputsHash,
   isQuoted,
   originalPolicy,
   reasonMark,
@@ -363,11 +364,18 @@ const taskTextsOf = files => [files?.[TASK_BRIEF_FILE], files?.[TASK_CONTRACT_FI
 
 // --- one batch ------------------------------------------------------------------
 
-/** A stored group call to reuse: the same judge model, order and runs in the same positions, answered. */
+/**
+ * Whether a stored answer was asked what `prompt` asks now: the same prompt and the same files
+ * (`inputsHash`). An answer stored before the hash was kept has none, so it cannot be checked: it is
+ * reused as it always was, and counted, rather than paid for again unasked.
+ */
+const askedTheSame = (stored, prompt) => stored?.inputs === undefined || stored.inputs === inputsHash(prompt)
+
+/** A stored group call to reuse: the same judge model, order, inputs and runs in the same positions, answered. */
 const groupCache = (existing, prompt, judgeModel) => {
   if (existing?.judgeModel !== judgeModel) return null
   const hit = existing?.groups?.find(g => g.order === prompt.order && g.status === 'ok' && JSON.stringify(g.runs) === JSON.stringify(prompt.runs))
-  return hit && prompt.dimensions.every(d => hit.scores?.[d]) ? hit : null
+  return hit && askedTheSame(hit, prompt) && prompt.dimensions.every(d => hit.scores?.[d]) ? hit : null
 }
 
 /** What a group entry stores of a parsed judgment: the scores with their marked reasons, or why there are none. */
@@ -399,7 +407,7 @@ function rereadGroup(existing, prompt, judgeModel) {
   if (existing?.judgeModel !== judgeModel) return null
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
   const stored = existing.groups?.find(g => g.order === prompt.order && g.status === 'unobserved' && g.reason === NO_BLOCK && same(g.runs, prompt.runs) && same(g.labels, prompt.labels))
-  if (typeof stored?.raw !== 'string' || typeof stored.nonce !== 'string' || !stored.nonce) return null
+  if (typeof stored?.raw !== 'string' || typeof stored.nonce !== 'string' || !stored.nonce || !askedTheSame(stored, prompt)) return null
   const judgment = parseGroupJudgment(stored.raw, stored.nonce, { dimensions: prompt.dimensions, labels: prompt.labels })
   if (judgment.status !== 'ok' || !judgment.verdicts || !prompt.dimensions.every(d => judgment.scores[d])) return null
   return {
@@ -407,6 +415,7 @@ function rereadGroup(existing, prompt, judgeModel) {
     runs: stored.runs,
     labels: stored.labels,
     ...groupAnswer(judgment, prompt),
+    ...(stored.inputs === undefined ? {} : { inputs: stored.inputs }),
     nonce: stored.nonce,
     costUsd: stored.costUsd,
     ...(stored.costReason ? { costReason: stored.costReason } : {})
@@ -651,7 +660,12 @@ export async function judgeBatch({
     }
   }
 
-  const totals = { calls: 0, reused: 0 }
+  // `unchecked`: answers reused without knowing what they were asked, stored before the hash was kept.
+  const totals = { calls: 0, reused: 0, unchecked: 0 }
+  const reuse = stored => {
+    totals.reused += 1
+    if (stored.inputs === undefined) totals.unchecked += 1
+  }
 
   let index = 0
   for (const prompt of batch.prompts) {
@@ -660,7 +674,7 @@ export async function judgeBatch({
     if (prompt.kind === 'group') {
       const stored = force ? null : existing.get(prompt.runs[0])
       let entry = groupCache(stored, prompt, judgeModel) ?? rereadGroup(stored, prompt, judgeModel)
-      if (entry) totals.reused += 1
+      if (entry) reuse(entry)
       else {
         const outcome = interpretCall(
           await call({ prompt: prompt.prompt, files: prompt.files, nonce: prompt.nonce, kind: 'group' }),
@@ -675,6 +689,7 @@ export async function judgeBatch({
           runs: prompt.runs,
           labels: prompt.labels,
           ...groupAnswer(judgment, prompt),
+          inputs: inputsHash(prompt),
           nonce: prompt.nonce,
           costUsd: outcome.costUsd,
           ...(outcome.costReason ? { costReason: outcome.costReason } : {})
@@ -694,11 +709,11 @@ export async function judgeBatch({
       const run = byId.get(prompt.runId)
       const file = fileFor(run)
       const stored = force ? null : existing.get(run.id)?.absolute
-      if (stored && stored.status === 'ok' && existing.get(run.id)?.judgeModel === judgeModel) {
+      if (stored && stored.status === 'ok' && existing.get(run.id)?.judgeModel === judgeModel && askedTheSame(stored, prompt)) {
         file.absolute = stored
         file.cost.absoluteUsd = existing.get(run.id).cost?.absoluteUsd ?? null
         file.calls.push(...(existing.get(run.id).calls ?? []).filter(c => c.kind === 'absolute'))
-        totals.reused += 1
+        reuse(stored)
         continue
       }
       const outcome = interpretCall(await call({ prompt: prompt.prompt, files: prompt.files, nonce: prompt.nonce, kind: 'absolute' }), prompt.prompt, text => parseAbsoluteJudgment(text, prompt.nonce, { dimensions }), {
@@ -709,6 +724,7 @@ export async function judgeBatch({
         outcome.judgment.status === 'ok'
           ? {
               ...outcome.judgment,
+              inputs: inputsHash(prompt),
               reasons: Object.fromEntries(dimensions.map(dimension => [dimension, storedReason(outcome.judgment.reasons?.[dimension], prompt.files?.[ABSOLUTE_DIFF_FILE], 'absolute')])),
               unmet: storedUnmet(outcome.judgment.unmet, taskTextsOf(prompt.files))
             }
@@ -720,17 +736,17 @@ export async function judgeBatch({
       const run = byId.get(prompt.runId)
       const file = fileFor(run)
       const stored = force ? null : existing.get(run.id)?.friction
-      if (stored && stored.status === 'ok' && existing.get(run.id)?.judgeModel === judgeModel) {
+      if (stored && stored.status === 'ok' && existing.get(run.id)?.judgeModel === judgeModel && askedTheSame(stored, prompt)) {
         file.friction = stored
         file.cost.frictionUsd = existing.get(run.id).cost?.frictionUsd ?? null
         file.calls.push(...(existing.get(run.id).calls ?? []).filter(c => c.kind === 'friction'))
-        totals.reused += 1
+        reuse(stored)
         continue
       }
       const outcome = interpretCall(await call({ prompt: prompt.prompt, nonce: prompt.nonce, kind: 'friction' }), prompt.prompt, text => parseFrictionJudgment(text, prompt.nonce), { maxTurns: 1 })
       totals.calls += 1
       // Friction is stored apart from outcome scores: its own key, never folded into `absolute`.
-      file.friction = outcome.judgment
+      file.friction = outcome.judgment.status === 'ok' ? { ...outcome.judgment, inputs: inputsHash(prompt) } : outcome.judgment
       file.cost.frictionUsd = outcome.costUsd
       file.calls.push({ kind: 'friction', nonce: prompt.nonce, costUsd: outcome.costUsd, ...(outcome.costReason ? { costReason: outcome.costReason } : {}) })
       if (outcome.costReason) file.cost.unobserved.push(`friction: ${outcome.costReason}`)
@@ -967,6 +983,7 @@ export async function main(argv, env = process.env) {
     notJudged,
     calls: totals.calls,
     reused: totals.reused,
+    reusedUnchecked: totals.unchecked,
     costUsd: cost.usd,
     costUnobservedCalls: cost.unobservedCalls,
     note: 'cost is the sum of each judge call result envelope total_cost_usd; it is never priced from the price table and is not part of any arm cost'
@@ -975,6 +992,7 @@ export async function main(argv, env = process.env) {
   console.log(
     `judged ${summary.judgedRuns} runs with ${judgeModel}: ${totals.calls} calls, ${totals.reused} reused, judge cost $${cost.usd.toFixed(4)}` +
       (cost.unobservedCalls ? ` (${cost.unobservedCalls} calls had no envelope cost)` : '') +
+      (totals.unchecked ? `; ${totals.unchecked} of the reused answers are older than the check of what a call was asked, so a change to the prompt or the diffs since then does not show; --force asks again` : '') +
       notJudgedText(notJudged) +
       (summary.excluded.some(e => e.reason !== 'superseded')
         ? `; set aside: ${summary.excluded.filter(e => e.reason !== 'superseded').map(e => `${e.id} (${e.reason})`).join(', ')}`

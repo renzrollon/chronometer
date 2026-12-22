@@ -174,6 +174,8 @@ export function missingPins(guide, pins) {
 
 /** The phase files of the next run, which the guide is written around; every other one is in its closing section. */
 const NEXT_RUN = Object.freeze(['open-tasks-pilot-opus-5-6.json', 'open-tasks-opus-5-6.json'])
+/** The phases that follow it on the same model and CLI (docs/fair-tasks-plan.md). */
+const AFTER_IT = Object.freeze(['fair-tasks-pilot.json', 'fair-tasks.json'])
 
 /** The documents that restate pins, ids or commands, as `[path, text]`. */
 const DOCS = Object.freeze([
@@ -461,8 +463,8 @@ describe('docs/operator-guide.md: names every pin the code enforces', () => {
   test('the next run pins one CLI and every other phase one, and the pins table says which is which', () => {
     const cliOf = files => [...new Set(files.map(file => readJson('phases', file).cli))]
     const files = readdirJson('phases').filter(name => name.endsWith('.json'))
-    const next = cliOf(NEXT_RUN)
-    const others = cliOf(files.filter(name => !NEXT_RUN.includes(name)))
+    const next = cliOf([...NEXT_RUN, ...AFTER_IT])
+    const others = cliOf(files.filter(name => ![...NEXT_RUN, ...AFTER_IT].includes(name)))
     assert.equal(next.length, 1, `the next run pins more than one CLI (${next.join(', ')})`)
     assert.equal(others.length, 1, `the other phases pin more than one CLI (${others.join(', ')})`)
     assert.ok(GUIDE.includes(`| Claude Code (\`claude\`) | ${next[0]} for the next run`), next[0])

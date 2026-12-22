@@ -1090,10 +1090,10 @@ describe('judge: the judge file of schema 2', () => {
     // Put back what the earlier parser left: the reply unread, the pairs of that order unobserved.
     for (const arm of ['vibe', 'plan-mode']) {
       const file = r.judgeOf('T5', arm);
-      file.groups = file.groups.map(({ order, runs, labels, scores, verdicts, reasons, unmet, nonce, costUsd }) => {
+      file.groups = file.groups.map(({ order, runs, labels, scores, verdicts, reasons, unmet, inputs, nonce, costUsd }) => {
         const plain = Object.fromEntries(Object.entries(reasons).map(([d, by]) => [d, Object.fromEntries(Object.entries(by).map(([l, { text, file: f, line }]) => [l, { text, file: f, line }]))]));
         const body = JSON.stringify({ nonce, scores, verdicts, reasons: plain, unmet }).replace('}},"unmet":', '},"unmet":');
-        return { order, runs, labels, status: 'unobserved', reason: 'no JSON block carries the call nonce', raw: 'done\n```json\n' + body + '\n```', nonce, costUsd };
+        return { order, runs, labels, status: 'unobserved', reason: 'no JSON block carries the call nonce', raw: 'done\n```json\n' + body + '\n```', inputs, nonce, costUsd };
       });
       file.absolute = { status: 'unobserved', reason: 'no group call scored this run on every dimension with a verdict' };
       r.write(`runs/s/T5/${arm}/1/judge.json`, JSON.stringify(file));
@@ -1104,6 +1104,32 @@ describe('judge: the judge file of schema 2', () => {
     assert.equal(r.calls().length, 2, 'no further call');
     assert.deepEqual(r.tree(), wanted);
     assert.match(r.go(['--force']).stdout, /2 calls, 0 reused/);
+  });
+
+  it('shows the judge nothing of the folder a workflow keeps its own notes in', () => {
+    const r = scenario({ diffFor: (task, arm) => diffText(inventoryHunk(`${task}-${arm}`), addedHunk('.claude/metrics/review-findings.mjs'), addedHunk('hub/.claude/testing/profile.mjs')) });
+    assert.equal(r.go().status, 0);
+    for (const call of r.calls()) {
+      const sent = JSON.stringify(call.files);
+      assert.match(sent, /src\/inventory\.mjs/);
+      assert.doesNotMatch(sent, /\.claude/);
+    }
+  });
+
+  it('asks again when what a call would be asked has changed, and reuses an answer older than that check with a word about it', () => {
+    const r = scenario({});
+    assert.equal(r.go().status, 0);
+    assert.match(r.go().stdout, /0 calls, 2 reused, judge cost \$1\.0000\n/);
+    for (const arm of ['vibe', 'plan-mode']) {
+      const file = r.judgeOf('T5', arm);
+      file.groups = file.groups.map(({ inputs, ...older }) => older);
+      r.write(`runs/s/T5/${arm}/1/judge.json`, JSON.stringify(file));
+    }
+    r.write('tasks/T5/brief.md', '# T5\n\nAnother brief.\n');
+    assert.match(r.go().stdout, /0 calls, 2 reused, .*2 of the reused answers are older than the check of what a call was asked/);
+    assert.match(r.go(['--force']).stdout, /2 calls, 0 reused/);
+    r.write('tasks/T5/brief.md', '# T5\n\nA third brief.\n');
+    assert.match(r.go().stdout, /2 calls, 0 reused/);
   });
 
   it('asks again when the stored reply was cut short', () => {

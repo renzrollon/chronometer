@@ -332,3 +332,21 @@ A judge file written after this change SHALL carry the schema `chronometer.judge
 #### Scenario: A schema 1 file has no design score
 - **WHEN** a reader loads a judge file of schema 1
 - **THEN** it reads the five scores the file holds, and `design` as not judged
+
+### Requirement: The judge does not see a tool's own folder
+Every file section under a `.claude/` folder, at the root or below it, SHALL be stripped from a judged diff, and none of its files SHALL be given as an original. The folder holds a workflow's settings, plans and review findings: it names the arm, and it is not the change. Scope still counts it.
+
+#### Scenario: A workflow leaves its state behind
+- **WHEN** a run's diff adds files under `.claude/` beside its source files
+- **THEN** no file of the judge call holds any of them, and the source files are there
+
+### Requirement: A stored answer is reused only for the same question
+The judge SHALL store with each answer a hash of what the call was asked: its prompt and its files, without the call's nonce. A rerun SHALL reuse a stored answer only when the hash is the same. An answer stored before the hash was kept cannot be checked: it SHALL be reused as before, counted, and named in the closing line, because asking again costs money.
+
+#### Scenario: The brief changed since the last judging
+- **WHEN** a task's brief changes after its runs were judged, and the judge runs again without `--force`
+- **THEN** it asks again for that task
+
+#### Scenario: An older answer
+- **WHEN** the stored answers hold no hash
+- **THEN** they are reused with no call, and the closing line says how many could not be checked

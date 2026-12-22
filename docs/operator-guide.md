@@ -62,7 +62,7 @@ If you used the GitHub CLI, log out with `gh auth logout`. An arm could use a st
 
 | Tool | Pin |
 |---|---|
-| Claude Code (`claude`) | 2.1.354 for the next run, the first release with Opus 5.6; 2.1.337 for every other phase. The setup script installs the one its phase pins |
+| Claude Code (`claude`) | 2.1.354 for the next run and the fair tasks, the first release with Opus 5.6; 2.1.337 for every other phase. The setup script installs the one its phase pins |
 | Node.js | 22.20.0 installed; the harness floor is 22.13 |
 | Node.js for griddle | 26.0.0 |
 | Node.js for kettle | 20.0.0, met by the Node above |
@@ -348,6 +348,35 @@ A fix to the harness or to an arm's recipe gets its own phase id once the phase 
 ## Other phases
 
 The steps are the same: `sh setup.sh <phase>`, the doctor, the probes it names, run, judge, report.
+
+### The fair tasks
+
+`fair-tasks-pilot` and `fair-tasks` ask whether Interlock, after its repairs, does better than `plan-mode`, `openspec` and `vibe`. [The plan](fair-tasks-plan.md) was fixed before the first run: read it before you change anything here.
+
+**Finish `open-tasks-opus-5-6` first, packs included.** This comparison moves the `interlock` pin, and the driver refuses a phase whose arm has another recipe than its earlier rows. `node bin/report.mjs open-tasks-opus-5-6` must say 28 of 28 before the runner fetches the new pin.
+
+```sh
+runner$ node bin/probe.mjs builtin-skills --phase fair-tasks --max-budget-usd 1 --max-turns 2
+runner$ node bin/probe.mjs project-skill --phase fair-tasks
+runner$ node bin/probe.mjs plugin-slash --phase fair-tasks
+runner$ node bin/probe.mjs openspec-chain --phase fair-tasks --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+runner$ node bin/probe.mjs interlock-chain --phase fair-tasks --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+runner$ node bin/doctor.mjs fair-tasks
+runner$ caffeinate -i node bin/run.mjs fair-tasks-pilot
+runner$ node bin/report.mjs fair-tasks-pilot
+```
+
+Then drop from `phases/fair-tasks.json` each task on which all four arms met every behaviour, and no other. Commit that, and go on:
+
+```sh
+runner$ caffeinate -i node bin/run.mjs fair-tasks
+runner$ node bin/mutation.mjs fair-tasks
+runner$ caffeinate -i node bin/judge.mjs fair-tasks
+runner$ node bin/report.mjs fair-tasks
+```
+
+- **`bin/mutation.mjs` makes no model call.** It runs each arm's own tests on small planted faults and must come before the report. On griddle it takes a while: 40 faults a run, one at a time.
+- **An arm that stalls is not a reason to change its set-up now.** The phase already gives every arm a git identity, the test-worker cap and the phase's model. A stall that is left is a finding.
 
 | Phase | What it is | State |
 |---|---|---|

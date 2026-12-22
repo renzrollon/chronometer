@@ -129,8 +129,16 @@ flowchart LR
 | T12 | kettle | stamp cards and a weekday happy hour, asked as an owner would | open, up to 250 words | not run yet |
 | T13 | kettle | find and fix what is wrong in the finished till (the bug hunt) | open, up to 250 words | pilot only: `vibe` met all 10 behaviours, so it is not in `open-tasks` |
 | griddle-7 | griddle | a hosted test site behind a passphrase, with a reset that cannot drop real members | open, up to 250 words | not run yet |
+| T11-2, T12-2, griddle-7-2 | as T11, T12, griddle-7 | the same three requests, word for word, with new hidden tests | open, up to 250 words | not run yet |
+| T14 | kettle | items that run out for the day | open, up to 250 words | not run yet |
+| T15 | kettle | what the shop took today | open, up to 250 words | not run yet |
+| T16 | kettle | a screen by the door for orders being made and ready | open, up to 250 words | not run yet |
+| T17 | kettle, finished app | giving money back after an order was collected | open, up to 250 words | not run yet |
+| T18 | kettle, finished app | changing an order before it is made | open, up to 250 words | not run yet |
 
 T11, T12, T13 and griddle-7 are open tasks: a short request in the owner's words, a note of names only, and hidden tests that count behaviours, not tests. T5, T8 and griddle-6 stay in the catalog, because the published rows carry those ids and a regrade loads the current task, so editing them in place would grade old runs with new tests. No open task has a result yet. Their two phases are `open-tasks-pilot-opus-5-6` and `open-tasks-opus-5-6`; [the operator guide](docs/operator-guide.md#the-next-run) runs them. `open-tasks-pilot` and `open-tasks` are the same pair on Opus 5.5.
+
+The tasks from T11-2 down belong to `fair-tasks-pilot` and `fair-tasks`, which ask whether Interlock does better after its repairs. [The plan](docs/fair-tasks-plan.md) was written before their first run.
 
 ## What was held constant
 
@@ -377,11 +385,18 @@ Every shipped phase sets these caps to `null` (D8). The driver lists every cap t
 
 `gateRepeatLimit` (default 3) is the number of shared-answer resumes allowed per step. `workRoot` is where work directories and grading checkouts are built. It must resolve outside this repository and the kettle checkout.
 
+Three optional keys, each absent from the phases that already have rows:
+
+- `conditions`: a list of `git-identity`, `test-workers` and `shell-model` (`lib/conditions.mjs`). Each gives every arm something the driver or the graders have: a git identity in the work repository, the target's `armWorkers` cap, and the phase's model for a `shell` step.
+- `graderRules`: `2` for the second version of the graders' rules (`openspec/specs/outcome-grading`, "Grader rules by version").
+- `focusArm`: the arm the phase asks about. The report opens with it against each other arm.
+
 The ceiling only decides how many runs start, so you may raise it to finish a partial phase. The step caps shape every run. Change them only under a new phase id.
 
 ## After a phase
 
 - **Regrade**: `node bin/grade.mjs phase <phase id>`. Every stored run is rebuilt from its snapshot and `run.bundle`, and every grader reruns. No `claude` process is spawned. A rebuilt `baseline` whose SHA differs from `meta.json` is refused, never graded against the wrong base. Off the runner, the graders that execute run code record `unobserved` with reason `executes run code: not a disposable runner`, and the diff-only graders still grade.
+- **Try the tests**: `node bin/mutation.mjs <phase id | run-dir>`. It plants small faults in the lines each arm added and counts those the arm's own tests notice. It makes no `claude` call, runs only on the runner, and skips a run it has measured.
 - **Judge**: `node bin/judge.mjs <phase id>`.
   - For each task it takes each arm's latest scored run and scores them together, blind, in two presentation orders (one call each, every dimension and a merge verdict at once, the diffs as files the judge reads). The scores become pairwise wins and each run's 0–10 scores; earlier repetitions are set aside as `superseded`.
   - The diffs are stripped and scrubbed first, and so are the task's brief and contract and the original source files, which the judge reads as context.

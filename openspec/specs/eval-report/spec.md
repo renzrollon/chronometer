@@ -504,3 +504,30 @@ Each SHALL show the count it rests on, with each reason and each claim counted o
 #### Scenario: Too few runs for a correlation
 - **WHEN** fewer than four judged runs have both values and stand in a task with another such run
 - **THEN** the correlation prints `not computed` with that reason
+
+### Requirement: What the headline leaves out
+For a phase graded by rules 2 (`outcome-grading`, "Grader rules by version") the report SHALL add:
+- the runs that pass every hidden test, per arm, among the scored runs and again with the capped and stalled ones counted by the result they left;
+- per task and arm, the planted faults that the arm's own tests noticed and how often its suite was red on its own code;
+- per arm, the share of its cost that each model took, when an arm used more than one.
+
+In such a phase a stalled or capped run SHALL be paired with the result it left behind in every comparison of two arms, and the share of planted faults noticed SHALL be the fourth measure of the quality family. The report of a phase graded by rules 1 SHALL stay as it was, but for the planted faults of a run that has a `mutation.json`.
+
+#### Scenario: An arm that stops after its work is done
+- **WHEN** an arm stalls on a task of a rules-2 phase and its tree passes every hidden test
+- **THEN** its pair on that task is compared, not dropped, and the table of unfinished runs shows both counts
+
+#### Scenario: An older phase
+- **WHEN** the report of a phase without `graderRules` is rendered again from the same rows
+- **THEN** it is byte-identical to the one rendered before
+
+### Requirement: The arm a phase asks about
+A phase MAY name one of its arms as `focusArm`. The report SHALL then compare that arm with every other arm on the hidden result and on the planted faults noticed, as one Holm family that holds nothing else, before any other comparison. The test SHALL deal the arm labels of the runs again inside each task (10,000 seeded deals, two-sided, the statistic being the mean over tasks of the difference of means), and the report SHALL say that its p speaks for these tasks only. A comparison in which no task has two runs on each side SHALL show its difference and no p.
+
+#### Scenario: A family fixed before the first run
+- **WHEN** `fair-tasks` names `interlock` as its `focusArm` and has four arms
+- **THEN** the report's first comparison table holds six rows, and Holm's correction runs over those six
+
+#### Scenario: One repetition
+- **WHEN** every cell of the phase has one run
+- **THEN** the table shows the differences and says why there is no p

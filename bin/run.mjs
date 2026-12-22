@@ -61,6 +61,7 @@ import { pathToFileURL } from 'node:url'
 
 import { BUILT_IN_TOKENS, discoverToken, recipeHash, substitute, templateTokens, validateArm } from '../lib/catalog.mjs'
 import { classifyShellStep, classifyStep, isUsageLimit, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode, transcriptUsageLimit } from '../lib/claude-p.mjs'
+import { applyRepositoryConditions, conditionEnv, conditionFields, graderRulesOf } from '../lib/conditions.mjs'
 import { placeDeps } from '../lib/deps.mjs'
 import { cleanChildEnv, gradingEnv } from '../lib/env.mjs'
 import { decideContinuation, evaluatePredicate } from '../lib/gate.mjs'
@@ -520,9 +521,13 @@ function loadFlags(load, cloneDir) {
   return ['--plugin-dir', load.subpath ? join(cloneDir, load.subpath) : cloneDir]
 }
 
-/** The clean child environment of one run (lib/env.mjs), with the arm's clone bin/ first on PATH when it declares one. */
-function runChildEnv({ ctx, run }) {
-  const env = cleanChildEnv({ parentEnv: ctx.env, authVar: ctx.phase.authVar, runEnv: { CLAUDE_CONFIG_DIR: run.cfgDir, ...RUN_VARIABLES } })
+/**
+ * The clean child environment of one kind of step (lib/env.mjs), with what the phase's conditions add
+ * (lib/conditions.mjs) and the arm's clone bin/ first on PATH when it declares one.
+ */
+function runChildEnv({ ctx, run, kind }) {
+  const added = conditionEnv({ phase: ctx.phase, target: run.loaded.target, kind })
+  const env = cleanChildEnv({ parentEnv: ctx.env, authVar: ctx.phase.authVar, runEnv: { CLAUDE_CONFIG_DIR: run.cfgDir, ...RUN_VARIABLES, ...added } })
   const prepend = pathPrependOf(run.arm.load)
   if (prepend) env.PATH = `${join(run.cloneDir, prepend)}${delimiter}${env.PATH ?? ''}`
   return env
@@ -604,6 +609,7 @@ async function prepareRun({ ctx, run }) {
     run.cloneDir = `${run.workDir}.arm`
     live.dirs.push(run.workDir, run.cloneDir)
     run.baseline = initBaseline({ snapshotDir: run.loaded.snapshotDir, workDir: run.workDir }).sha
+    applyRepositoryConditions({ phase, workDir: run.workDir })
     if (run.arm.branch) run.branch = checkoutWorkBranch({ dir: run.workDir, branch: substitute(run.arm.branch, run.vars) })
   } catch (error) {
     return fail(`setup: the work directory could not be built: ${error.message}`)
@@ -860,7 +866,7 @@ async function runShellStepCapped({ ctx, run, n, stepDir, command }) {
   const outcome = await runShellStep({
     command,
     cwd: run.workDir,
-    env: run.childEnv,
+    env: run.shellEnv,
     wallClockMs: phase.stepWallClockMinutes * 60_000,
     tickMs: SHELL_WATCHDOG_MS,
     stepDir,
@@ -925,7 +931,8 @@ async function timedStep({ run, step, n, call }) {
 
 /** Every step in order, stopping at the first that ends the run. Returns nothing; outcomes go on `run`. */
 async function runSteps({ ctx, run }) {
-  run.childEnv = runChildEnv({ ctx, run })
+  run.childEnv = runChildEnv({ ctx, run, kind: 'claude' })
+  run.shellEnv = runChildEnv({ ctx, run, kind: 'shell' })
   run.stepsStartedMs = Date.now()
   // The step whose system/init the fired check reads (0 when the arm has no claude step).
   run.firstClaudeStep = run.arm.steps.findIndex(step => step.kind === 'claude') + 1
@@ -1081,7 +1088,9 @@ function captureRun({ ctx, run }) {
         armCommits: capture.armCommits,
         // The arm's `commits` declaration as it was when this run was made (design D9), so a later
         // recipe edit never changes how the run grades. `null`: the recipe did not say.
-        askedToCommit: typeof run.arm.commits === 'boolean' ? run.arm.commits : null
+        askedToCommit: typeof run.arm.commits === 'boolean' ? run.arm.commits : null,
+        // Which version of the graders' rules the run is graded by (lib/conditions.mjs), so a regrade never changes it.
+        graderRules: graderRulesOf(ctx.phase)
       }
       writeFileSync(join(run.runDir, 'meta.json'), JSON.stringify(meta, null, 2) + '\n')
       capture.meta = meta
@@ -1198,6 +1207,25 @@ function qualityField(byId, grading) {
   )
 }
 
+/** The end of a run's last message kept on its row: what an owner would read last, cut from the front. */
+export const LAST_MESSAGE_CHARS = 8_000
+
+/**
+ * What the run said last: the reply of its last step, or what a `shell` step printed. `finalResult`
+ * keeps the last `claude` step's reply, which for an arm that ends in a `shell` step was written
+ * before any code. Null when no step ran or the file is gone.
+ */
+export function lastMessageOf({ runDir, steps }) {
+  const step = steps.at(-1)
+  if (!step) return null
+  const file = join(runDir, 'steps', String(step.index), step.kind === 'shell' ? 'stream.jsonl' : 'result.json')
+  if (!existsSync(file)) return null
+  const raw = readFileSync(file, 'utf8')
+  const text = step.kind === 'shell' ? raw : JSON.parse(raw).result
+  if (typeof text !== 'string' || text.trim() === '') return null
+  return { step: step.index, kind: step.kind, text: text.slice(-LAST_MESSAGE_CHARS), cut: text.length > LAST_MESSAGE_CHARS }
+}
+
 /** The ledger's per-run grade fields, read from the graders' criteria; `grading` says why none ran. */
 export function gradeFields(criteria, grading = null) {
   const byId = Object.fromEntries(criteria.map(c => [c.id, c]))
@@ -1222,7 +1250,10 @@ export function gradeFields(criteria, grading = null) {
     .filter(c => c && c.status === 'pass' && typeof c.delta === 'number')
     .map(c => ({ id: c.id, tool: c.tool, version: c.version, base: c.base, head: c.head, delta: c.delta }))
   const scopeClasses = scope?.scopeClasses ?? null
-  return { hidden, outOfScopeLines, ...(scopeClasses ? { scopeClasses } : {}), artifactBytes, static: statics, quality: qualityField(byId, grading) }
+  const own = byId['own-suite']
+  // Only a run graded by rules 2 ran its suite more than once, so every other row is as it was.
+  const ownSuite = typeof own?.runs === 'number' ? { ownSuite: { runs: own.runs, redRuns: own.redRuns, failingTests: own.failingTests } } : {}
+  return { hidden, ...ownSuite, outOfScopeLines, ...(scopeClasses ? { scopeClasses } : {}), artifactBytes, static: statics, quality: qualityField(byId, grading) }
 }
 
 /**
@@ -1328,6 +1359,8 @@ async function finishRun({ ctx, run, log }) {
     effort: phase.effort ?? null,
     cli: phase.cli,
     permissionMode: phase.permissionMode,
+    ...conditionFields({ phase, target: run.loaded.target }),
+    graderRules: graderRulesOf(phase),
     baseline: run.baseline ?? null,
     gradingBase: run.gradingBase ?? null,
     head: capture?.meta?.head ?? null,
@@ -1344,6 +1377,7 @@ async function finishRun({ ctx, run, log }) {
     gateQuestions: run.gateQuestions,
     lastQuestion: run.lastQuestion,
     finalResult,
+    lastMessage: lastMessageOf({ runDir: run.runDir, steps: run.steps }),
     cost,
     tokens,
     envelope,

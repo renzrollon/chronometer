@@ -455,3 +455,25 @@ No tracked file SHALL describe a planted bug beyond the brief's own words, or sa
 #### Scenario: A run cannot reach the planted commit
 - **WHEN** a run's work directory has been created from T13's snapshot
 - **THEN** it holds no history, and `git cat-file -e` on the starting commit or the source commit fails inside it
+
+### Requirement: The fair tasks
+The catalog SHALL hold eight more open tasks. `T11-2`, `T12-2` and `griddle-7-2` are the requests of T11, T12 and `griddle-7`, word for word, from the same starting points, with new hidden tests; the old tasks stay as they are, because a phase that has rows on them keeps their tests. T14, T15 and T16 start from the kettle baseline, T17 and T18 from kettle's finished app. The rules of the other open tasks hold for all eight. "The four open tasks" names the first four only.
+
+#### Scenario: The same request, other tests
+- **WHEN** the files of T11 and `T11-2` are compared
+- **THEN** the briefs are equal and the hidden tests are not
+
+### Requirement: Hidden tests are proved in both directions
+Before an open task is adopted, its hidden tests SHALL be shown to accept every good answer and to refuse planted wrong ones:
+- at least four good answers that differ in structure, in the form of their results and in how they read each question the brief leaves open SHALL meet every behaviour. Where the request adds state of its own, one of them SHALL keep it in a file;
+- at least one planted wrong answer per behaviour SHALL leave a behaviour it names unmet, and the thing the brief says must never happen SHALL be attacked by three or more routes.
+
+Each test SHALL start the app from a fresh copy in a folder of its own, so that an answer that saves its state to disk starts clean. The author of a hidden test SHALL NOT know how any arm did on the task. The proofs hold answers, so they live beside the drafts in ignored paths.
+
+#### Scenario: A test that nothing can fail
+- **WHEN** a hidden test accepts every planted wrong answer of its behaviour
+- **THEN** the task is not adopted until the test refuses one
+
+#### Scenario: An answer that survives a restart
+- **WHEN** an answer writes its state to a file, relative to the working directory, to its own module or under the home folder
+- **THEN** it meets the same behaviours as one that keeps its state in memory

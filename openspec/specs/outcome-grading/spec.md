@@ -465,3 +465,32 @@ The complexity measures SHALL load `eslint-plugin-sonarjs` and `@typescript-esli
 #### Scenario: The run cannot switch the measure off
 - **WHEN** a run adds an `eslint.config.mjs` to its tree and a comment that disables the complexity rules for one function
 - **THEN** that function is measured as any other
+
+### Requirement: Grader rules by version
+A phase MAY name `graderRules`: 1, which is what a phase without the key gets, or 2. The driver SHALL write the version into the run's `meta.json`, and the graders SHALL read it there, so a regrade uses the rules the run was made under. Under version 2, and only there:
+- integrity SHALL NOT count a line that opens a test when the same hunk adds that line again with another title only, nor a call that sets the test runner's own time limit (`test.setTimeout(...)`). A lost or changed assertion, a skipped test and a timer SHALL still fail;
+- scope SHALL record version bumps and edits of the living specs in their classes and SHALL fail only for other edits outside the allowed paths;
+- the arm's own suite SHALL run five times. Own-suite SHALL pass only when every run is green, and SHALL record how many were red and the names of the failing tests.
+
+#### Scenario: A stored run keeps its rules
+- **WHEN** a run whose `meta.json` names no version is graded again
+- **THEN** its integrity, scope and own-suite verdicts are those of version 1
+
+#### Scenario: A suite that fails now and then
+- **WHEN** an arm's suite is red in one of five runs under version 2
+- **THEN** own-suite is `fail`, records 5 runs and 1 red, and names the test that failed
+
+### Requirement: Mutation score
+`node bin/mutation.mjs <phase | run-dir>` SHALL say how much an arm's own tests would notice. For each stored run it SHALL rebuild the tree the arm left, plant one small fault at a time in the production lines the arm added, run the arm's own tests, and write `mutation.json` beside `meta.json` with the faults planted, those noticed and the place of each one missed. It makes no model call, and it executes run code, so it SHALL refuse to run off a disposable runner.
+- A fault SHALL change one token on one added line: a comparison, a logical operator, a sign, a boolean, a whole number, a negation, or a guard that never fires. None SHALL be planted in a string, a comment, a regular expression, an import or a type.
+- At most 40 faults per run SHALL be planted, chosen by a hash of what each one is, so the same code always gets the same faults.
+- On a `vitest` target the tests that reach the changed file SHALL run; on `node-test`, the arm's whole suite.
+- A suite that is not green twice on the arm's own code, or an added change with nothing to plant a fault in, SHALL leave the score `unobserved` with the reason.
+
+#### Scenario: Two suites over the same code
+- **WHEN** one arm's tests check the edges of a rule and another's check one value inside it, over the same source
+- **THEN** both get the same faults, and the first suite notices more of them
+
+#### Scenario: A red suite has no score
+- **WHEN** the arm's own suite fails on the arm's own code
+- **THEN** the score is `unobserved`, not 100%

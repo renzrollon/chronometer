@@ -46,6 +46,7 @@ import { MEASUREMENT_IDS, qualityMeasuresOf, rowLacksQuality } from '../lib/chan
 import { calibrate, CALIBRATED, readLabels } from '../lib/judge-prep.mjs'
 import { JUDGE_SCHEMA, JUDGE_SCHEMA_1, readJudgeFile } from '../lib/judge-file.mjs'
 import { isScored, readRows } from '../lib/ledger.mjs'
+import { appendFocus, appendRunTables, focusComparison, modelStats, strengthStats, unfinishedStats } from '../lib/report-runs.mjs'
 import { DEFAULT_SEED, bootstrapCI, holmAdjust, median, passAt1, passPowK, pairedTaskMeans, signFlipTest } from '../lib/stats.mjs'
 import { scatterSvg } from '../lib/svg.mjs'
 import { DIMENSIONS } from '../judge/rubric.mjs'
@@ -162,7 +163,7 @@ function behavioursOf(value) {
   return { met, total, kinds, unmet: Array.isArray(value.unmet) ? value.unmet.filter(id => typeof id === 'string') : [] }
 }
 
-function toRun(row, measures) {
+function toRun(row, measures, mutation) {
   const hidden = row.hidden && typeof row.hidden === 'object' ? row.hidden : null
   const total = finite(hidden?.total)
   const passed = finite(hidden?.passed)
@@ -195,6 +196,10 @@ function toRun(row, measures) {
     static: Array.isArray(row.static) ? row.static : [],
     measures: measures?.[runIdOf(row)] ?? qualityMeasuresOf(row, null),
     lacksQuality: rowLacksQuality(row),
+    graderRules: finite(row.graderRules) ?? 1,
+    ownSuite: row.ownSuite && typeof row.ownSuite.runs === 'number' ? row.ownSuite : null,
+    mutation: mutation?.[runIdOf(row)] ?? null,
+    perModel: row.cost?.perModel && typeof row.cost.perModel === 'object' ? row.cost.perModel : {},
     steps: Array.isArray(row.steps) ? row.steps.filter(step => step && typeof step === 'object') : []
   }
 }
@@ -535,7 +540,19 @@ const METRICS = [
   { key: 'cost', label: 'cost (USD)', valueOf: run => run.cost, digits: 3 }
 ]
 
-const metricOf = key => [...METRICS, ...QUALITY_METRICS].find(metric => metric.key === key)
+/** Compared as well in a phase graded by rules 2 (lib/conditions.mjs), where it was fixed before the first row. */
+const STRENGTH_METRIC = { key: 'mutationScore', label: 'planted faults noticed', valueOf: run => (run.mutation?.status === 'observed' ? run.mutation.score : null), digits: 3 }
+
+const metricOf = key => [...METRICS, ...QUALITY_METRICS, STRENGTH_METRIC].find(metric => metric.key === key)
+
+/** Rules 2 is a phase's own choice, so one row that says so speaks for the phase. */
+const usesRules2 = runs => runs.some(run => run.graderRules >= 2)
+
+/**
+ * The runs that a comparison of two arms may pair. Under rules 2 a run that stalled or was capped counts
+ * with the result it left behind. Leaving it out drops the pair, and so hides the runs of the arm that stops.
+ */
+const comparable = runs => runs.map(run => (run.graderRules >= 2 && (run.status === 'stalled' || run.status === 'capped') ? { ...run, status: 'ok' } : run))
 
 /**
  * The paired test of the given pairs of arms on the given metrics, as one Holm family (design D10).
@@ -633,7 +650,9 @@ function buildQuality({ runs, arms, tasks, smoke, seed }) {
   }
   const sourcesOf = run => Object.values(run.measures).map(entry => entry.source)
   const armPairs = smoke ? [] : pairsOf(arms)
+  const metrics = usesRules2(runs) ? [...QUALITY_METRICS, STRENGTH_METRIC] : QUALITY_METRICS
   return {
+    comparesStrength: usesRules2(runs),
     // A row without the field was written before the measures existed, so they were picked with its phase in view.
     chosenAfterwards: !smoke && scored.some(run => run.lacksQuality),
     perTask,
@@ -641,8 +660,8 @@ function buildQuality({ runs, arms, tasks, smoke, seed }) {
     fromRegrade: scored.filter(run => sourcesOf(run).includes('regrade')).length,
     without: scored.filter(run => sourcesOf(run).every(source => source === 'none')).length,
     missing: missingMeasures(scored),
-    tests: comparePairs(runs, armPairs.filter(pair => pair.against === BASELINE_ARM), QUALITY_METRICS, seed),
-    described: armPairs.filter(pair => pair.against !== BASELINE_ARM).flatMap(pair => QUALITY_METRICS.map(metric => describePair(runs, pair, metric, seed)))
+    tests: comparePairs(comparable(runs), armPairs.filter(pair => pair.against === BASELINE_ARM), metrics, seed),
+    described: armPairs.filter(pair => pair.against !== BASELINE_ARM).flatMap(pair => metrics.map(metric => describePair(comparable(runs), pair, metric, seed)))
   }
 }
 
@@ -683,7 +702,7 @@ function appendQuality(lines, label, quality, { arms, smoke, seed }) {
   else if (quality.tests.length) {
     const tested = quality.tests.filter(entry => entry.tested).length
     lines.push(
-      `The three compared measures are added code lines, erosion and the cloned share of added lines. Each arm is tested against ${BASELINE_ARM} with the sign-flip test of the tables above, in a Holm family of its own over the ${plural(tested, 'comparison')} tested here. A comparison marked underpowered should be read as an effect size with its interval. A pair of runs without the measure on either side is dropped and counted.`,
+      `${quality.comparesStrength ? 'The four compared measures are added code lines, erosion, the cloned share of added lines and the share of planted faults the arm\'s own tests noticed.' : 'The three compared measures are added code lines, erosion and the cloned share of added lines.'} Each arm is tested against ${BASELINE_ARM} with the sign-flip test of the tables above, in a Holm family of its own over the ${plural(tested, 'comparison')} tested here. A comparison marked underpowered should be read as an effect size with its interval. A pair of runs without the measure on either side is dropped and counted.`,
       ''
     )
     table(lines, `Quality comparisons against ${BASELINE_ARM}`, comparisonLabel, ['Arm', ...COMPARISON_HEADER], quality.tests.map(entry => [entry.arm, ...comparisonFigures(entry, seed)]))
@@ -943,7 +962,7 @@ function droppedLine(entries, nameOf) {
 const WORKFLOW_COMPLETE_NOTE =
   'workflow-complete depends on the arm\'s recipe: an arm that names a task list is judged on every task in it being checked, and any other arm on its evidence files existing.'
 
-function renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality }) {
+function renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, focus }) {
   const lines = []
   const phaseId = phase?.id ?? 'unknown'
   lines.push(`# Workflow eval report: ${phaseId}`, '')
@@ -968,6 +987,7 @@ function renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask,
     )
     appendBehaviours(lines, label, runs, tasks, behaviours)
     appendQuality(lines, label, quality, { arms, smoke, seed })
+    appendRunTables(lines, label, runTables, table)
     appendStages(lines, label, runs, arms, true, [])
     appendStatic(lines, label, statics, staticsByArm)
     return lines.join('\n') + '\n'
@@ -1005,6 +1025,8 @@ function renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask,
     )
   }
 
+  appendFocus(lines, label, focus, table)
+
   // Comparison against vibe
   lines.push('## Comparison against vibe', '')
   const tested = pairs.filter(c => c.tested)
@@ -1012,6 +1034,7 @@ function renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask,
     `Per-task sign-flip test: each task's paired differences (arm minus vibe, same task and repetition, both scored) are averaged, then the task means are sign-flipped as whole units, two-sided. Exact enumeration up to 20 tasks, 10,000 seeded Monte Carlo flips above. Holm adjustment over the ${tested.length} comparison${tested.length === 1 ? '' : 's'} tested (every pair of arms on both metrics, the pairs without vibe included). Seed ${seed}. Minimum attainable p is 2/2^n for n tasks; a comparison whose minimum is at least 0.05 is underpowered and should be read as an effect size with its interval.`,
     ''
   )
+  if (usesRules2(runs)) lines.push('In this phase a run that stalled or was capped is paired with the result it left behind, by a rule fixed before the first row. Leaving it out would hide the runs of the arm that stops.', '')
   table(
     lines,
     'Sign-flip comparisons',
@@ -1077,6 +1100,7 @@ function renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask,
 
   appendBehaviours(lines, label, runs, tasks, behaviours)
   appendQuality(lines, label, quality, { arms, smoke, seed })
+  appendRunTables(lines, label, runTables, table)
 
   // Per-arm
   lines.push('## Per-arm', '')
@@ -1213,10 +1237,10 @@ function appendReliability(lines, label, { recorded, orders, reasons, unmet, siz
  * @param {{ rows: object[], phase?: object, seed?: number, judged?: object, measures?: object }} o
  * @returns {{ markdown: string, svg: Record<string, string>, data: object }}
  */
-export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = null, measures = null }) {
+export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = null, measures = null, mutation = null }) {
   const smoke = phase?.id === 'phase-0' || phase?.smoke === true
   const label = phaseLabel(phase, smoke)
-  const runs = oneBasisPerTask(rows.map(row => toRun(row, measures)))
+  const runs = oneBasisPerTask(rows.map(row => toRun(row, measures, mutation)))
   const arms = orderArms(runs.map(run => run.arm))
   const tasks = [...new Set(runs.map(run => run.task))].sort(naturalOrder)
   const criteriaIds = criteriaIdsOf(runs)
@@ -1232,17 +1256,19 @@ export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = n
   const perArm = arms.map(arm => ({ arm, ...armStats(runs.filter(run => run.arm === arm), repetitions) }))
   const statics = staticTable(runs, seed, false)
   const staticsByArm = staticTable(runs, seed, true)
-  const pairs = smoke ? [] : comparePairs(runs, pairsOf(arms), METRICS, seed)
+  const pairs = smoke ? [] : comparePairs(comparable(runs), pairsOf(arms), METRICS, seed)
   const comparisons = pairs.filter(entry => entry.against === BASELINE_ARM)
   const judgedData = smoke ? null : buildJudged(judged, runs, arms)
   const stages = smoke ? [] : stageStats(runs, arms)
   const behaviours = behaviourStats(runs, arms, tasks)
   const quality = buildQuality({ runs, arms, tasks, smoke, seed })
+  const focus = smoke ? null : focusComparison(comparable(runs), { focusArm: phase?.focusArm, arms, metrics: [METRICS[0], STRENGTH_METRIC], seed })
+  const runTables = { unfinished: smoke ? null : unfinishedStats(runs, arms), strength: strengthStats(runs, arms, tasks), models: modelStats(runs, arms) }
 
   const svg = {}
   for (const task of tasks) svg[task] = plotFor(task, runs.filter(run => run.task === task), judgedData, judged)
 
-  const markdown = renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality })
+  const markdown = renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, focus })
   const data = {
     phase: phase?.id ?? null,
     label: smoke ? 'smoke' : phase?.partial ? 'partial' : 'complete',
@@ -1257,6 +1283,8 @@ export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = n
     stages,
     ...(behaviours.length ? { behaviours } : {}),
     quality,
+    runTables,
+    focus,
     judged: judgedData
   }
   return { markdown, svg, data }
@@ -1301,6 +1329,7 @@ export function phaseObjectOf(phaseConfig, partial = null) {
     id: phaseConfig.id,
     repetitions: phaseConfig.repetitions,
     ...(partial ? { partial } : {}),
+    ...(typeof phaseConfig.focusArm === 'string' ? { focusArm: phaseConfig.focusArm } : {}),
     ...(phaseConfig.smoke === true ? { smoke: true } : {})
   }
 }
@@ -1315,6 +1344,17 @@ function writeAtomic(file, text) {
 /** Each run's quality measures: from its row, or from its grades.json where the row holds no values. */
 export function loadMeasures(rows, { runsDir }) {
   return Object.fromEntries(rows.map(row => [runIdOf(row), qualityMeasuresOf(row, runDirOf(row, runsDir))]))
+}
+
+/** Each run's mutation.json (bin/mutation.mjs), for the runs that have one. */
+export function loadMutation(rows, { runsDir }) {
+  return Object.fromEntries(
+    rows.flatMap(row => {
+      const dir = runDirOf(row, runsDir)
+      const file = dir ? join(dir, 'mutation.json') : null
+      return file && existsSync(file) ? [[runIdOf(row), JSON.parse(readFileSync(file, 'utf8'))]] : []
+    })
+  )
 }
 
 /**
@@ -1411,7 +1451,7 @@ export async function main(argv) {
   }
   const phase = phaseObjectOf(phaseConfig, partial)
 
-  const { markdown, svg } = renderReport({ rows, phase, seed, judged: loadJudged(rows, { runsDir, labelsFile }), measures: loadMeasures(rows, { runsDir }) })
+  const { markdown, svg } = renderReport({ rows, phase, seed, judged: loadJudged(rows, { runsDir, labelsFile }), measures: loadMeasures(rows, { runsDir }), mutation: loadMutation(rows, { runsDir }) })
   writeAtomic(join(out, 'report.md'), markdown)
   for (const [task, text] of Object.entries(svg)) writeAtomic(join(out, 'svg', `${task}.svg`), text)
   if (options.stdout) process.stdout.write(markdown)
