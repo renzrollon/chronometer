@@ -1,0 +1,2 @@
+- `POST /orders` takes a `card`
+- `GET /cards/BR-0042` looks one up

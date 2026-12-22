@@ -223,3 +223,30 @@ A run cut short by the driver's own exit has no row. On resume, that cell SHALL 
 #### Scenario: Regrade needs no model call
 - **WHEN** the operator regrades a stored phase
 - **THEN** the graders rerun from each stored run's bundle, `meta.json` and run directory, and no `claude` process is spawned
+
+### Requirement: Run conditions
+A phase MAY list `conditions`, from this closed set. Each gives every arm of the phase something the driver or the graders already have:
+- `git-identity`: the work repository has a local git identity and signs nothing, so an arm can commit whatever the runner's own git settings are;
+- `test-workers`: the environment of every step carries the target's `armWorkers` cap, in the variable the target's test runner reads. A target without `armWorkers` gives none;
+- `shell-model`: the environment of a `shell` step names the phase's model in `ANTHROPIC_MODEL`. A `claude` that the step starts with a `--model` of its own keeps that model.
+
+A phase without the key SHALL run with none of them, so a phase that has rows keeps the conditions of its first row. The chain probes SHALL apply the conditions of the phase they are run for. Every row SHALL record the list and the cap that its target got.
+
+#### Scenario: A phase from before the key
+- **WHEN** a phase file holds no `conditions` and one of its arms runs a `shell` step
+- **THEN** the step's environment holds no `ANTHROPIC_MODEL` and no worker cap, the work repository has no git identity, and the row records an empty list
+
+#### Scenario: Every arm can commit
+- **WHEN** a phase lists `git-identity` and the runner's own git settings ask for signed commits with a key that is not there
+- **THEN** `git commit` in the work repository succeeds
+
+#### Scenario: An unknown condition is refused
+- **WHEN** a phase lists a condition that is not in the set
+- **THEN** the phase is refused before any run, and the message names the set
+
+### Requirement: The last message of a run
+Every row SHALL record what the run said last: the reply of its last step, or, for a `shell` step, the end of what it printed. `finalResult` keeps the reply of the last `claude` step, which for an arm that ends in a `shell` step was written before any code.
+
+#### Scenario: An arm that ends in a shell step
+- **WHEN** a run's last step is a `shell` step that prints a summary
+- **THEN** `lastMessage` holds the end of that summary, the step's number and its kind

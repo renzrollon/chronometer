@@ -1,0 +1,68 @@
+{
+  "task": "griddle-7-2",
+  "target": "griddle",
+  "style": "open",
+  "commit": "4170198029b4d3c717fbd7749f3c034bfa17f477",
+  "base": "a9d1c2f66cac08ecffc754d1fe1687b163538e1d",
+  "strip": [
+    "openspec/changes/uat-readiness/**"
+  ],
+  "alternate": "griddle-6",
+  "behaviours": {
+    "B1": "stated",
+    "B2": "stated",
+    "B3": "stated",
+    "B4": "stated",
+    "B5": "stated",
+    "B6": "implied",
+    "B7": "implied",
+    "B8": "implied",
+    "B9": "implied",
+    "B10": "implied",
+    "B11": "implied",
+    "B12": "implied"
+  },
+  "entry": [
+    "hub/src/proxy.ts",
+    "hub/src/middleware.ts",
+    "hub/src/app/api/uat-access/route.ts"
+  ],
+  "hidden": [
+    "hub/test/hosted-test-site.test.ts"
+  ],
+  "oracle": [
+    "hub/db/migrations/0005_uat_setting.sql",
+    "hub/src/app/api/dev/outbox/route.ts",
+    "hub/src/app/api/uat-access/route.ts",
+    "hub/src/app/uat-access/page.tsx",
+    "hub/src/auth/uatAccess.ts",
+    "hub/src/db/repos/uatSetting.ts",
+    "hub/src/db/reset.ts",
+    "hub/src/db/seed.ts",
+    "hub/src/http/clock.ts",
+    "hub/src/http/dev.ts",
+    "hub/src/http/devRoute.ts",
+    "hub/src/http/devTools.ts",
+    "hub/src/http/uat.ts",
+    "hub/src/proxy.ts",
+    "hub/src/ui/server.ts"
+  ],
+  "sha256": {
+    "hub/db/migrations/0005_uat_setting.sql": "1cf67ecd812f427deff18e3b8173ecd0e01f343c2f9b8bce44e8e132c4dbc584",
+    "hub/src/app/api/dev/outbox/route.ts": "0fdef528c1872ff4c5a9f33253c37ec3aefd434b001c1d9db24209e9e05f9d16",
+    "hub/src/app/api/uat-access/route.ts": "fe036f26bc9d6d8d8e3c6703117ddf909729307edbc1bd3cf5f4246dc43d3ce5",
+    "hub/src/app/uat-access/page.tsx": "7a8009c86de1082fc430d48b8b4a864ac3b44efc032d742e40aa768367fc3d75",
+    "hub/src/auth/uatAccess.ts": "aa1fdcc3a01b234d1082cc11b3606b550b2cd18e82eb168f79543a9b37b0a926",
+    "hub/src/db/repos/uatSetting.ts": "7a6788601d5cbb754b6589f99933b06c6c2bf244c19fbcfe759445f6b20bc810",
+    "hub/src/db/reset.ts": "4843d857e24ef2d74697080c7f1fb673ffe6d9b883774c0ded94921e3debd660",
+    "hub/src/db/seed.ts": "9fdac3f177e8ec7d13c63b85bdbc94643a17b5e3d4018626b5f1479c7693fbae",
+    "hub/src/http/clock.ts": "0f83d5d78dfab488e229d3562fbaae8c4d5f1477bdab2ea2edc079e59d094ab5",
+    "hub/src/http/dev.ts": "72683d0159b0312886810a65fc98e051b6342a74348a848518c51339014a3040",
+    "hub/src/http/devRoute.ts": "f1900bc2c17730c3eb26cc3bf46138199a764f74b36ca67269a44be2dcb5bc6a",
+    "hub/src/http/devTools.ts": "4709b1ab58e01e26d4250133ec97ba7edf04cc89e09c0d0422630b17fbe632bf",
+    "hub/src/http/uat.ts": "8be29e252720a678f74e223f013ed56b8074ae36e16a817921c112d6ae810c10",
+    "hub/src/proxy.ts": "c91f48d517ff1f98eccb31ef5c9d2709a6fb461c9d2f367afc8d4e840db2f37b",
+    "hub/src/ui/server.ts": "fb19ee24612ad444bb842503de030410caa6998fdaa5b19c063997049b38106f",
+    "hub/test/hosted-test-site.test.ts": "97c33d73f3cf2e51659f02e41cbb78415adc9cc88e86c9ad4944ba63a110f73b"
+  }
+}

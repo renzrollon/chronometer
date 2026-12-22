@@ -174,6 +174,8 @@ export function missingPins(guide, pins) {
 
 /** The phase files of the next run, which the guide is written around; every other one is in its closing section. */
 const NEXT_RUN = Object.freeze(['open-tasks-pilot-opus-5-6.json', 'open-tasks-opus-5-6.json'])
+/** The phases that follow it on the same model and CLI (docs/fair-tasks-plan.md). */
+const AFTER_IT = Object.freeze(['fair-tasks-pilot.json', 'fair-tasks.json'])
 
 /** The documents that restate pins, ids or commands, as `[path, text]`. */
 const DOCS = Object.freeze([
@@ -461,8 +463,8 @@ describe('docs/operator-guide.md: names every pin the code enforces', () => {
   test('the next run pins one CLI and every other phase one, and the pins table says which is which', () => {
     const cliOf = files => [...new Set(files.map(file => readJson('phases', file).cli))]
     const files = readdirJson('phases').filter(name => name.endsWith('.json'))
-    const next = cliOf(NEXT_RUN)
-    const others = cliOf(files.filter(name => !NEXT_RUN.includes(name)))
+    const next = cliOf([...NEXT_RUN, ...AFTER_IT])
+    const others = cliOf(files.filter(name => ![...NEXT_RUN, ...AFTER_IT].includes(name)))
     assert.equal(next.length, 1, `the next run pins more than one CLI (${next.join(', ')})`)
     assert.equal(others.length, 1, `the other phases pin more than one CLI (${others.join(', ')})`)
     assert.ok(GUIDE.includes(`| Claude Code (\`claude\`) | ${next[0]} for the next run`), next[0])
@@ -778,12 +780,24 @@ describe('docs/operator-guide.md: the next run, the open tasks', () => {
   })
 
   // The phase files arrive with the adoption, so the arms are named here. phase-zero-probes: Declared probes gate.
-  test('every probe the four arms declare is run for open-tasks-opus-5-6, the chains with the cap flags', () => {
-    for (const arm of ['vibe', 'plan-mode', 'openspec', 'interlock']) {
+  test('every probe the seven arms declare is run for open-tasks-opus-5-6, the chains with the cap flags', () => {
+    for (const arm of ['vibe', 'plan-mode', 'openspec', 'interlock', 'spec-kit', 'superpowers', 'mattpocock']) {
       for (const id of readJson('arms', arm, 'arm.json').probes ?? []) {
         const line = commands[at(new RegExp(`^node bin/probe\\.mjs ${id} --phase open-tasks-opus-5-6\\b`))]
         if (id.endsWith('-chain')) assert.ok(line.endsWith(CHAIN_FLAGS), line)
       }
+    }
+  })
+
+  // operator-guide: The packs join the sixteen rows
+  test('adding the packs checks for the sixteen rows first, then probes, runs, judges and reports', () => {
+    const text = GUIDE.slice(GUIDE.indexOf('### Add the packs to `open-tasks-opus-5-6`'), GUIDE.indexOf('### The packs comparison'))
+    const order = [/must print 16/, /grep -c '"phase":"open-tasks-opus-5-6"' results\/runs\.jsonl/, /probe\.mjs mattpocock-chain/, /bin\/run\.mjs open-tasks-opus-5-6/, /bin\/judge\.mjs open-tasks-opus-5-6/, /bin\/report\.mjs open-tasks-opus-5-6/]
+    let from = 0
+    for (const pattern of order) {
+      const hit = text.slice(from).search(pattern)
+      assert.notEqual(hit, -1, `nothing matches ${pattern} in its place`)
+      from += hit + 1
     }
   })
 
@@ -795,7 +809,7 @@ describe('docs/operator-guide.md: the next run, the open tasks', () => {
   // operator-guide: The costs are marked as estimates
   test('the costs are estimates, scaled from the three-way runs', () => {
     assert.match(GUIDE, /\| `open-tasks-pilot-opus-5-6` \|[^\n]*\| 4 \| about \$11 \|/)
-    assert.match(GUIDE, /\| `open-tasks-opus-5-6` \|[^\n]*\| 16 \| about \$100 \|/)
+    assert.match(GUIDE, /\| `open-tasks-opus-5-6` \|[^\n]*\| 28 \| about \$170 \|/)
     assert.match(GUIDE, /scaled from the three-way runs, not measured/)
   })
 

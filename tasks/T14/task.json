@@ -1,0 +1,41 @@
+{
+  "task": "T14",
+  "target": "kettle",
+  "style": "open",
+  "commit": "93bf4181a194e38e3bfdab5c42869b14f50cd10f",
+  "snapshot": "baseline",
+  "alternate": "T10",
+  "behaviours": {
+    "B1": "stated",
+    "B2": "stated",
+    "B3": "stated",
+    "B4": "stated",
+    "B5": "stated",
+    "B6": "stated",
+    "B7": "implied",
+    "B8": "implied",
+    "B9": "implied"
+  },
+  "hidden": [
+    "test/open-sold-out.test.mjs"
+  ],
+  "oracle": [
+    "src/orders.mjs",
+    "src/router.mjs",
+    "src/routes/sold-out.mjs",
+    "src/server.mjs",
+    "src/sold-out/check.mjs",
+    "src/sold-out/list.mjs",
+    "src/sold-out/menu-today.mjs"
+  ],
+  "sha256": {
+    "src/orders.mjs": "5cb1dc4f5deced92691bcadf543c30568bcfcec6f227f5475e02b861e7ead393",
+    "src/router.mjs": "42f1495aa227c178bdbf8b9c068c837a654d66ccebae2b03cb7e8bf3220eaff8",
+    "src/routes/sold-out.mjs": "e63fa7120a87513be64e2535fd29feba312afd4ba62edbaf7d9492fea9996ee1",
+    "src/server.mjs": "534b054ae06642cf2cc416b2858f1c0714dbfc290c998997b7109cebfe62daab",
+    "src/sold-out/check.mjs": "a9c50cb99d6fa82c681d844ed2c47833c1d87b12709b120e51c2bbbd2b8b6681",
+    "src/sold-out/list.mjs": "228e3a360729cfef04067b20a3f7923bb7a85542d1b7307de9d331d93aebf4dc",
+    "src/sold-out/menu-today.mjs": "fc44cb1809468d8a3dd1004decf9a1530f8c231b83198b9ed4bff5a301b8416b",
+    "test/open-sold-out.test.mjs": "e6720dbd52ec11ac3f3e9cf64b81f185cce9e812a0b956bdb69daffd7739545e"
+  }
+}

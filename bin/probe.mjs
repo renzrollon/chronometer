@@ -38,6 +38,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { judgeCall, runArmChain } from '../lib/arm-chain.mjs'
 import { recipeHash, substitute } from '../lib/catalog.mjs'
 import { runShellStep, transcriptUsageLimit } from '../lib/claude-p.mjs'
+import { applyRepositoryConditions, conditionEnv } from '../lib/conditions.mjs'
 import { cleanChildEnv, loginShellArgv } from '../lib/env.mjs'
 import { loadBuiltinSkills } from '../lib/fired.mjs'
 import { harnessRoot } from '../lib/grade-run.mjs'
@@ -172,7 +173,7 @@ function claudeArgs({ phase, mode, flags = [], prompt, resume, sessionId = null,
 
 /** A probe's context: everything a probe body needs, and the means to run steps in it. */
 function makeContext({ phase, claudePath, env, repoRoot = ROOT, workDir, cfgDir, runBase, stepsDir, caps, runEnvExtra, target = null, shellTickMs = SHELL_WATCHDOG_MS }) {
-  const childEnv = cleanChildEnv({ parentEnv: env, authVar: phase.authVar, runEnv: { CLAUDE_CONFIG_DIR: cfgDir, ...runEnvExtra } })
+  const childEnv = cleanChildEnv({ parentEnv: env, authVar: phase.authVar, runEnv: { CLAUDE_CONFIG_DIR: cfgDir, ...runEnvExtra, ...conditionEnv({ phase, target, kind: 'claude' }) } })
   const wallClockMs = (caps.timeoutMinutes ?? HANG_GUARD_MINUTES) * 60_000
   const log = { events: [], steps: [], problems: [], outputs: [] }
   let counter = 0
@@ -229,7 +230,7 @@ function makeContext({ phase, claudePath, env, repoRoot = ROOT, workDir, cfgDir,
       const run = await runShellStep({
         command,
         cwd: workDir,
-        env: childEnv,
+        env: { ...childEnv, ...conditionEnv({ phase, target, kind: 'shell' }) },
         wallClockMs,
         tickMs: shellTickMs,
         stepDir,
@@ -737,6 +738,7 @@ export async function runProbe(id, o = {}) {
     const cfgDir = join(runBase, 'cfg')
     mkdirSync(cfgDir, { recursive: true })
     initBaseline({ snapshotDir, workDir })
+    applyRepositoryConditions({ phase, workDir })
     const ctx = makeContext({
       phase,
       claudePath: cli.path,

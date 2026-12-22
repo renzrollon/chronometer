@@ -199,6 +199,19 @@ const ARMS = {
       '#!/bin/sh\nset -e\nmkdir -p "$CHRONOMETER_ARM_DIR/cli"\nprintf \'#!/bin/sh\\necho clone-ran > clone-ran\\n\' > "$CHRONOMETER_ARM_DIR/cli/fx-tool"\nchmod +x "$CHRONOMETER_ARM_DIR/cli/fx-tool"\n',
     steps: [shellCommand('fx-tool')],
   },
+  // What a step finds in its environment and whether git takes a commit, for the run conditions.
+  'fx-conditions': {
+    commits: true,
+    steps: [
+      shellCommand('echo "model=${ANTHROPIC_MODEL-unset} workers=${VITEST_MAX_WORKERS-unset} name=$(git config --local user.name || echo none)"; echo x > x.txt; git add x.txt; git -c user.useConfigOnly=true commit -qm "feat: add x" || echo refused'),
+    ],
+  },
+  'fx-conditions-on': {
+    commits: true,
+    steps: [
+      shellCommand('echo "model=${ANTHROPIC_MODEL-unset} workers=${VITEST_MAX_WORKERS-unset} name=$(git config --local user.name || echo none)"; echo x > x.txt; git add x.txt; git -c user.useConfigOnly=true commit -qm "feat: add x" || echo refused'),
+    ],
+  },
   // Its setup lists the work tree as it stands before anything is added to it.
   'fx-tree': {
     setupBody: '#!/bin/sh\nset -e\nls -A > "$HOME/kettle-top.txt"\nfind . -path ./.git -prune -o -type f -print > "$HOME/kettle-tree.txt"\n',
@@ -460,6 +473,31 @@ describe('driver end to end', { timeout: 600_000 }, () => {
       const patch = readFileSync(join(runDirOf(env, 'T1', 'fx-path-prepend'), 'diff.patch'), 'utf8')
       assert.match(patch, /clone-ran/)
       assert.doesNotMatch(patch, /path-ran/)
+    })
+  })
+
+  describe('the run conditions a phase switches on', () => {
+    test('none is on by default: no model in the shell step, and git refuses a commit for want of an identity', () => {
+      runPhase(env, writePhase(env, 'e2e-no-conditions', ['fx-conditions']))
+      const row = rowOf(env, 'e2e-no-conditions', 'fx-conditions')
+      assert.deepEqual([row.conditions, row.armWorkers, row.graderRules], [[], null, 1])
+      assert.equal(row.lastMessage.kind, 'shell')
+      assert.match(row.lastMessage.text, /^model=unset workers=unset name=none\nrefused\n$/)
+      assert.equal(row.armCommits, 0)
+    })
+
+    test('with them the shell step knows the phase\'s model, the commit is taken, and the row says so', () => {
+      const conditions = ['git-identity', 'test-workers', 'shell-model']
+      runPhase(env, writePhase(env, 'e2e-conditions', ['fx-conditions-on'], { conditions, graderRules: 2 }))
+      const row = rowOf(env, 'e2e-conditions', 'fx-conditions-on')
+      assert.deepEqual([row.conditions, row.armWorkers, row.graderRules], [conditions, null, 2], 'kettle declares no cap')
+      assert.equal(row.lastMessage.text, `model=${MODEL} workers=unset name=chronometer\n`)
+      assert.equal(row.armCommits, 1)
+      const runDir = runDirOf(env, 'T1', 'fx-conditions-on')
+      assert.equal(readJson(join(runDir, 'meta.json')).graderRules, 2)
+      const own = criteriaOf(runDir).find(c => c.id === 'own-suite')
+      assert.deepEqual([own.runs, own.redRuns], [5, 0], own.detail)
+      assert.deepEqual(row.ownSuite, { runs: 5, redRuns: 0, failingTests: [] })
     })
   })
 

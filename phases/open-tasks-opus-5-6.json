@@ -4,7 +4,10 @@
     "vibe",
     "plan-mode",
     "openspec",
-    "interlock"
+    "interlock",
+    "spec-kit",
+    "superpowers",
+    "mattpocock"
   ],
   "tasks": [
     "T11",

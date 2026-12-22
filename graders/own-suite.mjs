@@ -7,6 +7,10 @@
 // (Unlike the hidden and pass-to-pass graders, this one is meant to follow what the arm wrote;
 // integrity is what flags a changed script.) A target's `workers` cap reaches the command through
 // the environment only (the adapter's `workerEnv`), so the command itself is never rewritten.
+//
+// Under rules 2 (lib/conditions.mjs) the command runs OWN_SUITE_RUNS times and the criterion passes only
+// when every run is green. One run passes a suite that fails at random by luck, and fails another one for
+// the same fault. `runs`, `redRuns` and the names of the failing tests are recorded.
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -16,6 +20,8 @@ import { gradingEnv } from '../lib/env.mjs'
 import { adapterOf } from '../lib/runners/index.mjs'
 import { shell } from '../lib/shell.mjs'
 import { brief, executionGate, isTestPath, projectDirIn, readDiff } from './common.mjs'
+
+export const OWN_SUITE_RUNS = 5
 
 const TEST_DECLARATION = /^\s*(?:test|it)(?:\.(?:only|todo|skip))?\s*\(/
 
@@ -33,9 +39,9 @@ export function countAddedTests(files) {
 }
 
 /**
- * @param {{ dir: string, base: string, target: object, oracle?: boolean, parentEnv?: object, diff?: object[] }} o
+ * @param {{ dir: string, base: string, target: object, oracle?: boolean, parentEnv?: object, diff?: object[], rules?: number }} o
  */
-export function gradeOwnSuite({ dir, base, target, oracle = false, parentEnv = process.env, diff }) {
+export function gradeOwnSuite({ dir, base, target, oracle = false, parentEnv = process.env, diff, rules = 1 }) {
   const id = 'own-suite'
   const gate = executionGate({ oracle, parentEnv })
   if (!gate.allowed) return criterion(id, { status: STATUS.UNOBSERVED, detail: gate.reason })
@@ -61,15 +67,22 @@ export function gradeOwnSuite({ dir, base, target, oracle = false, parentEnv = p
   const adapter = adapterOf(target)
   const env = gradingEnv({ parentEnv, runEnv: adapter.workerEnv(target.workers) })
   env.PATH = [join(projectDir, 'node_modules', '.bin'), env.PATH].filter(Boolean).join(':')
-  const run = shell(command, { cwd: projectDir, env })
+  const runOnce = () => shell(command, { cwd: projectDir, env })
+  const isGreen = (result) => !result.error && result.exitCode === 0
+  const run = runOnce()
+  // Every further run says whether the suite is steady. The counts and the detail stay the first run's,
+  // unless that one was green and a later one was not.
+  const again = rules >= 2 ? Array.from({ length: OWN_SUITE_RUNS - 1 }, runOnce) : []
+  const steadiness = rules >= 2 ? steadinessOf([run, ...again], { isGreen, adapter }) : null
   const read = adapter.counts(run.stdout + '\n' + run.stderr, { exitCode: run.exitCode })
   const counts = read ?? { total: null, passed: null, failed: null, failures: [] }
   const countsReason = read === null ? `the output held no counts the ${target.runner} runner reads` : null
   const failed = counts.failed
-  const pass = !run.error && run.exitCode === 0
+  const pass = isGreen(run) && (steadiness === null || steadiness.redRuns === 0)
   let detail
-  if (run.error) detail = `the test command did not complete: ${run.error}`
-  else if (pass) detail = `exit 0${counts.passed === null ? '' : `, ${counts.passed} passed`}`
+  if (steadiness !== null && steadiness.redRuns > 0) detail = `${steadiness.redRuns} of ${steadiness.runs} runs red${steadiness.failingTests.length ? `: ${brief(steadiness.failingTests)}` : ''}`
+  else if (run.error) detail = `the test command did not complete: ${run.error}`
+  else if (pass) detail = `exit 0${counts.passed === null ? '' : `, ${counts.passed} passed`}${steadiness === null ? '' : `, green in ${steadiness.runs} of ${steadiness.runs} runs`}`
   else detail = `exit ${run.exitCode}${counts.failed ? `, ${counts.failed} failed: ${brief(counts.failures)}` : ''}`
   return criterion(id, {
     status: pass ? STATUS.PASS : STATUS.FAIL,
@@ -81,6 +94,14 @@ export function gradeOwnSuite({ dir, base, target, oracle = false, parentEnv = p
     failed,
     failures: counts.failures,
     ...(countsReason === null ? {} : { countsReason }),
+    ...(steadiness ?? {}),
     testsAdded
   })
+}
+
+/** How many of the runs were red, and every failing test they named, each once. */
+function steadinessOf(results, { isGreen, adapter }) {
+  const red = results.filter((result) => !isGreen(result))
+  const failingTests = [...new Set(red.flatMap((result) => adapter.failingNames(`${result.stdout}\n${result.stderr}`)))]
+  return { runs: results.length, redRuns: red.length, failingTests }
 }

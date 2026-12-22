@@ -1,0 +1,3 @@
+- `GET /reports/x` is the slip for today so far, as plain text
+- `GET /reports/z/2026-11-02` is the slip for that day, as plain text
+- `GET /reports/x.json` and `GET /reports/z/2026-11-02.json` hold the same figures as JSON

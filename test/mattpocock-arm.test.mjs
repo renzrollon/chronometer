@@ -104,6 +104,16 @@ test('after writeScaffold the tracker document is in the scaffold commit and the
   assert.equal(git(work, ['diff', gradingBase, 'HEAD'], { trim: false }), '')
 })
 
+// arm-recipes: The packs that commit have a git identity
+test('after setup a plain git commit works on a machine with no git identity', () => {
+  const { run, work } = runSetup()
+  assert.equal(run.status, 0, run.stderr)
+  const env = { PATH: process.env.PATH, HOME: tmp('home'), GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
+  const commit = spawnSync('git', ['-c', 'user.useConfigOnly=true', 'commit', '--allow-empty', '-m', 'feat: a ticket'], { cwd: work, encoding: 'utf8', env })
+  assert.equal(commit.status, 0, commit.stderr)
+  assert.equal(git(work, ['log', '-1', '--format=%an <%ae>']), 'chronometer <eval@chronometer.invalid>')
+})
+
 // --- the recipe ---------------------------------------------------------------------------------------------
 
 test('the recipe is a valid arm and declares the design-5 keys', () => {

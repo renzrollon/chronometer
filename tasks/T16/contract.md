@@ -1,0 +1,2 @@
+- `GET /board` is the page on the telly
+- `GET /board.json` holds the same as JSON

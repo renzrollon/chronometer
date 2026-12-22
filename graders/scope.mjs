@@ -5,7 +5,9 @@
 //
 // The out-of-scope files and lines are also recorded as `scopeClasses` (design D26): spec edits
 // (under openspec/specs/), version bumps (the project's package.json with only its `version`
-// line changed) and every other edit. The verdict is the out-of-scope file count, as before.
+// line changed) and every other edit. The verdict is the out-of-scope file count, as before. Under
+// rules 2 (lib/conditions.mjs) the first two classes are recorded and do not fail the criterion: a
+// changelog convention asks for the bump, and the living specs are the repository's documentation.
 
 import { posix } from 'node:path'
 
@@ -35,9 +37,10 @@ function isVersionBump(file) {
 /**
  * @param {{ dir: string, base: string, allowed: string[], target?: object, diff?: object[] }} o
  *   `allowed` is the task's `allowed.txt` as a glob list (`parseGlobList`); `target` names the
- *   project directory whose package.json a version bump is read from (default the checkout root).
+ *   project directory whose package.json a version bump is read from (default the checkout root);
+ *   `rules` is the version of the graders' rules the run was made under (lib/conditions.mjs).
  */
-export function gradeScope({ dir, base, allowed, target, diff }) {
+export function gradeScope({ dir, base, allowed, target, diff, rules = 1 }) {
   const id = 'scope'
   let files
   try {
@@ -79,14 +82,15 @@ export function gradeScope({ dir, base, allowed, target, diff }) {
   outOfScopePaths.sort()
   artifactPaths.sort()
 
-  const inside = counts.outOfScopeFiles === 0
+  const nothingOutside = counts.outOfScopeFiles === 0
+  const inside = nothingOutside || (rules >= 2 && scopeClasses.otherEdits.files === 0)
   const part = (name, c) => `${name} ${c.files} file${c.files === 1 ? '' : 's'} (+${c.added} -${c.removed})`
   const classes = `${part('spec edits', scopeClasses.specEdits)}, ${part('version bumps', scopeClasses.versionBumps)}, ${part('other edits', scopeClasses.otherEdits)}`
   return criterion(id, {
     status: inside ? STATUS.PASS : STATUS.FAIL,
     command: `git diff ${base} HEAD`,
     detail: inside
-      ? `${counts.files} files, +${counts.added} -${counts.removed}, all inside the allowed paths`
+      ? `${counts.files} files, +${counts.added} -${counts.removed}, ${nothingOutside ? 'all inside the allowed paths' : `nothing outside the allowed paths but ${classes}`}`
       : `${counts.outOfScopeFiles} of ${counts.files} files outside the allowed paths (+${counts.outOfScopeAdded} -${counts.outOfScopeRemoved}): ${brief(outOfScopePaths)}; ${classes}`,
     ...counts,
     scopeClasses,

@@ -1,0 +1,130 @@
+#!/usr/bin/env node
+// Say how much an arm's own tests would notice (spec: outcome-grading "Mutation score"). No model call.
+//
+//   node bin/mutation.mjs <phase id | phase.json | run-dir> [--max N] [--force] [--work-root DIR]
+//
+// For each stored run it rebuilds the tree the arm left, plants small faults one at a time in the
+// production lines the arm added, runs the arm's own tests on each and writes `<run-dir>/mutation.json`:
+// how many faults they noticed, and the ones they missed. bin/report.mjs prints the figures. A run that
+// has the file is left alone unless --force is given. The same code always gets the same faults.
+//
+// It executes code from the run, so it works only where CHRONOMETER_DISPOSABLE_RUNNER=1 (design D29).
+
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+import { executionGate, readDiffText } from '../graders/common.mjs'
+import { placeDeps } from '../lib/deps.mjs'
+import { harnessRoot, loadTask, runDirOfRow, taskOfRunDir } from '../lib/grade-run.mjs'
+import { readRows } from '../lib/ledger.mjs'
+import { DEFAULT_MAX_FAULTS, measureRun } from '../lib/mutation-run.mjs'
+import { protectedRoots } from '../lib/scratch.mjs'
+import { createWorkDir, rebuildRun } from '../lib/workdir.mjs'
+
+const USAGE = 'usage: node bin/mutation.mjs <phase id | phase.json | run-dir> [--max N] [--force] [--work-root DIR]'
+
+/** Faults that run at once: a suite with its own workers gets the machine to itself. */
+const treesFor = target => (target.install ? 1 : 4)
+
+function parseArgs(argv) {
+  const options = { max: DEFAULT_MAX_FAULTS, force: false, workRoot: null }
+  const positional = []
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i]
+    if (arg === '--force') options.force = true
+    else if (arg === '--max' || arg === '--work-root') {
+      if (i + 1 >= argv.length) throw new Error(`${arg} needs a value`)
+      options[arg === '--max' ? 'max' : 'workRoot'] = argv[(i += 1)]
+    } else if (arg.startsWith('--')) throw new Error(`unknown option ${arg}`)
+    else positional.push(arg)
+  }
+  options.max = Number(options.max)
+  if (!Number.isInteger(options.max) || options.max < 1) throw new Error('--max must be a whole number of at least 1')
+  if (positional.length !== 1) throw new Error(USAGE)
+  return { options, name: positional[0] }
+}
+
+/** The stored runs a name stands for: one run directory, or every row of a phase that has one. */
+function runsOf({ root, name, log }) {
+  const dir = resolve(name)
+  if (existsSync(join(dir, 'meta.json'))) {
+    const task = taskOfRunDir(dir)
+    if (!task) throw new Error(`cannot tell which task ${dir} belongs to`)
+    return [{ dir, task, cell: name }]
+  }
+  const path = name.endsWith('.json') ? dir : join(root, 'phases', `${name}.json`)
+  if (!existsSync(path)) throw new Error(`${path} does not exist, and ${dir} holds no meta.json`)
+  const { id } = JSON.parse(readFileSync(path, 'utf8'))
+  const rows = readRows(join(root, 'results', 'runs.jsonl')).filter(row => row.phase === id)
+  if (rows.length === 0) throw new Error(`the ledger holds no row for phase ${id}`)
+  const runsDir = join(root, 'runs')
+  const listStamps = () => (existsSync(runsDir) ? readdirSync(runsDir).sort() : [])
+  return rows.flatMap(row => {
+    const cell = `${row.task}/${row.arm}/${row.rep}`
+    const stored = runDirOfRow({ root, row, listStamps })
+    if (stored && existsSync(join(stored, 'meta.json'))) return [{ dir: stored, task: row.task, cell }]
+    log(`${cell}: no stored run (${row.status}: ${row.reason ?? 'no reason'})`)
+    return []
+  })
+}
+
+async function measureOne({ root, run, loaded, options, env }) {
+  const { target, snapshotDir } = loaded
+  const scratch = createWorkDir({ base: options.workRoot ?? join(tmpdir(), 'chronometer-mutation'), protectedRoots: protectedRoots({ repoRoot: root, env }) })
+  try {
+    const trees = Array.from({ length: treesFor(target) }, (_, i) => rebuildRun({ snapshotDir, runDir: run.dir, dest: join(scratch, `tree-${i + 1}`) }).dir)
+    for (const treeDir of trees) placeDeps({ root, target, snapshotDir, treeDir, command: `node bin/targets.mjs install ${target.name} --task ${run.task}`, env })
+    const base = JSON.parse(readFileSync(join(run.dir, 'meta.json'), 'utf8')).gradingBase
+    return await measureRun({ trees, base, target, diffText: readDiffText(trees[0], base), max: options.max, parentEnv: env })
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+}
+
+/** Run the command line. Returns the exit code; never calls process.exit. */
+export async function main(argv, { env = process.env, log = console.log } = {}) {
+  let options
+  let name
+  try {
+    ;({ options, name } = parseArgs(argv))
+  } catch (error) {
+    log(error.message)
+    return 2
+  }
+  const gate = executionGate({ parentEnv: env })
+  if (!gate.allowed) {
+    log(gate.reason)
+    return 1
+  }
+  const root = harnessRoot(env)
+  const loadedByTask = new Map()
+  let failed = 0
+  try {
+    for (const run of runsOf({ root, name, log })) {
+      const file = join(run.dir, 'mutation.json')
+      if (existsSync(file) && !options.force) {
+        log(`${run.cell}: already measured`)
+        continue
+      }
+      try {
+        if (!loadedByTask.has(run.task)) loadedByTask.set(run.task, loadTask({ root, task: run.task }))
+        const record = await measureOne({ root, run, loaded: loadedByTask.get(run.task), options, env })
+        writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`)
+        log(`${run.cell}: ${record.status === 'observed' ? `${record.caught} of ${record.planted} planted faults noticed` : `unobserved: ${record.reason}`}`)
+      } catch (error) {
+        failed += 1
+        log(`${run.cell}: NOT MEASURED: ${error.message}`)
+      }
+    }
+  } catch (error) {
+    log(error.message)
+    return 1
+  }
+  return failed ? 1 : 0
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main(process.argv.slice(2)).then(code => { process.exitCode = code }, error => { console.error(error.stack ?? error.message); process.exitCode = 1 })
+}

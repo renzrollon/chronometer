@@ -1,0 +1,40 @@
+{
+  "task": "T15",
+  "target": "kettle",
+  "style": "open",
+  "commit": "eafba3d230031befedcc02603745ce7b69aebece",
+  "snapshot": "baseline",
+  "alternate": "T10",
+  "behaviours": {
+    "B1": "stated",
+    "B2": "stated",
+    "B3": "stated",
+    "B4": "stated",
+    "B5": "implied",
+    "B6": "implied",
+    "B7": "stated",
+    "B8": "stated",
+    "B9": "implied",
+    "B10": "implied"
+  },
+  "hidden": [
+    "test/open-takings.test.mjs"
+  ],
+  "oracle": [
+    "src/reports/day.mjs",
+    "src/reports/slip.mjs",
+    "src/reports/takings.mjs",
+    "src/router.mjs",
+    "src/routes/reports.mjs",
+    "src/server.mjs"
+  ],
+  "sha256": {
+    "src/reports/day.mjs": "5a6e0244244be017c2c2c741c270954f46a5af1769716da83e844695a1b00e0e",
+    "src/reports/slip.mjs": "2fd8f5a8e9233ce5cac7003cb2eafd3dd83796619fdf98d77038eed88cf7020a",
+    "src/reports/takings.mjs": "433c56d86066775cf01500b84a3d9b0c3ce4ed9ba947f3b2a25da2d0778fe1c5",
+    "src/router.mjs": "e28c2e3cc7b96b8033acc299c7038e5813b4833c08251602bb136161ecff83bf",
+    "src/routes/reports.mjs": "349428fe71db982823f0771f85c1ed654812d8c18654e76012c218ad4cdaf6f0",
+    "src/server.mjs": "b68dc844e5d6d8267a78ccea3426ca45f83864eb2111f03be6d1b4e3471c76c1",
+    "test/open-takings.test.mjs": "048dd7612fd1ff601fd6a4c96bebbdce115039109363700993593642a37932c1"
+  }
+}

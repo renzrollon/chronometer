@@ -306,11 +306,15 @@ The harness SHALL ship `open-tasks-pilot` and `open-tasks`, each with one repeti
 - **THEN** they are as they were, and neither lists an open task
 
 ### Requirement: The open tasks run on Opus 5.6 under their own phase ids
-The harness SHALL ship `open-tasks-pilot-opus-5-6` and `open-tasks-opus-5-6`, equal to `open-tasks-pilot` and `open-tasks` in every field but the id, the model (`claude-opus-5-6`) and the CLI pin (2.1.354, the first release that offers that model). The two Opus 5.5 phase files SHALL stay as they were.
+The harness SHALL ship `open-tasks-pilot-opus-5-6` and `open-tasks-opus-5-6`, equal to `open-tasks-pilot` and `open-tasks` in every field but the id, the model (`claude-opus-5-6`) and the CLI pin (2.1.354, the first release that offers that model). `open-tasks-opus-5-6` SHALL also list the pack arms `spec-kit`, `superpowers` and `mattpocock`, after the arms of `open-tasks` (owner's request of 2026-12-22, made when those arms had rows). The two Opus 5.5 phase files SHALL stay as they were.
 
 #### Scenario: A rerun on the new model mixes no rows
 - **WHEN** the ledger holds rows of `open-tasks` on `claude-opus-5-5` and `open-tasks-opus-5-6` is started
 - **THEN** no cell is skipped on their account, and no table of the new phase holds one of them
+
+#### Scenario: Arms join a phase that has rows
+- **WHEN** the ledger holds the sixteen rows of the first four arms and `open-tasks-opus-5-6` is started
+- **THEN** only the twelve cells of the pack arms run, and the sixteen rows are neither run again nor rewritten
 
 ### Requirement: Packs phases are shipped
 The harness SHALL ship `packs-smoke` and `packs` for the pack arms `spec-kit`, `superpowers` and `mattpocock`, on the model, effort, CLI pin and permission mode of `three-way`, each with one repetition and every cap set. `packs-smoke` SHALL list one or more pack arms and no other arm, on T1 and `griddle-1`, with `smoke: true`. `packs` SHALL list `vibe` and one or more of the pack arms that `packs-smoke` lists, on the tasks of `three-way`. As shipped, both list all three pack arms.
@@ -500,3 +504,30 @@ Each SHALL show the count it rests on, with each reason and each claim counted o
 #### Scenario: Too few runs for a correlation
 - **WHEN** fewer than four judged runs have both values and stand in a task with another such run
 - **THEN** the correlation prints `not computed` with that reason
+
+### Requirement: What the headline leaves out
+For a phase graded by rules 2 (`outcome-grading`, "Grader rules by version") the report SHALL add:
+- the runs that pass every hidden test, per arm, among the scored runs and again with the capped and stalled ones counted by the result they left;
+- per task and arm, the planted faults that the arm's own tests noticed and how often its suite was red on its own code;
+- per arm, the share of its cost that each model took, when an arm used more than one.
+
+In such a phase a stalled or capped run SHALL be paired with the result it left behind in every comparison of two arms, and the share of planted faults noticed SHALL be the fourth measure of the quality family. The report of a phase graded by rules 1 SHALL stay as it was, but for the planted faults of a run that has a `mutation.json`.
+
+#### Scenario: An arm that stops after its work is done
+- **WHEN** an arm stalls on a task of a rules-2 phase and its tree passes every hidden test
+- **THEN** its pair on that task is compared, not dropped, and the table of unfinished runs shows both counts
+
+#### Scenario: An older phase
+- **WHEN** the report of a phase without `graderRules` is rendered again from the same rows
+- **THEN** it is byte-identical to the one rendered before
+
+### Requirement: The arm a phase asks about
+A phase MAY name one of its arms as `focusArm`. The report SHALL then compare that arm with every other arm on the hidden result and on the planted faults noticed, as one Holm family that holds nothing else, before any other comparison. The test SHALL deal the arm labels of the runs again inside each task (10,000 seeded deals, two-sided, the statistic being the mean over tasks of the difference of means), and the report SHALL say that its p speaks for these tasks only. A comparison in which no task has two runs on each side SHALL show its difference and no p.
+
+#### Scenario: A family fixed before the first run
+- **WHEN** `fair-tasks` names `interlock` as its `focusArm` and has four arms
+- **THEN** the report's first comparison table holds six rows, and Holm's correction runs over those six
+
+#### Scenario: One repetition
+- **WHEN** every cell of the phase has one run
+- **THEN** the table shows the differences and says why there is no p

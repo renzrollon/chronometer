@@ -11,6 +11,7 @@
 - **Completion.** The task list is `.scratch/*/issues/*.md`, the same files the implement repeat reads. `workflow-complete` passes when every criterion checkbox of every ticket is ticked. It reads the checkboxes only, not the `**Status:**` line: a ticket whose criteria are all ticked counts as closed whatever its status says, and a ticket with no checkbox fails, as a task list file with no task does.
 - **No human.** Every step carries `--append-system-prompt` with the text of `no-human.txt`. The text is inline in `arm.json` because only `arm.json`, `setup.sh` and `CLAUDE.append.md` enter the recipe hash. `no-human.txt` is the readable copy and must stay identical to that flag.
 - **Tracker.** Local markdown. `setup.sh` reproduces the answers of `/setup-matt-pocock-skills` (tracker A: local files, labels B: defaults, domain C: single-context) by copying the skill's own seed templates into `docs/agents/` and adding the `## Agent skills` block to `CLAUDE.md`, because that skill is interactive and its questions would end a headless run.
+- **Git identity.** `setup.sh` sets one in the work repository. A run has none of its own, and in `open-tasks-opus-5-6` git refused interlock's commits with "Author identity unknown". Without the commit, `code-review` would compare its fixed point with an unchanged `HEAD` and stop on an empty diff.
 - **Code review.** Named `mattpocock-skills:code-review` in the arm-specific block, because Claude Code has a built-in `code-review` skill.
 
 Departures from the published flow, each with its reason:
