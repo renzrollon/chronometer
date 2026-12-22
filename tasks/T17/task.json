@@ -1,0 +1,47 @@
+{
+  "task": "T17",
+  "target": "kettle",
+  "style": "open",
+  "commit": "520939ad15b9d6039ef87505e50337eea87f8dec",
+  "base": "4a65c70c8b8b270054231ea966c5c71b0c6db768",
+  "behaviours": {
+    "B1": "stated",
+    "B2": "stated",
+    "B3": "implied",
+    "B4": "implied",
+    "B5": "implied",
+    "B6": "implied",
+    "B7": "implied",
+    "B8": "implied",
+    "B9": "implied",
+    "B10": "stated",
+    "B11": "stated",
+    "B12": "stated"
+  },
+  "hidden": [
+    "test/open-money-back.test.mjs"
+  ],
+  "oracle": [
+    "src/loyalty/stamps.mjs",
+    "src/orders.mjs",
+    "src/receipt.mjs",
+    "src/refunds/refund.mjs",
+    "src/reports/z-print.mjs",
+    "src/reports/z-report.mjs",
+    "src/router.mjs",
+    "src/routes/refunds.mjs",
+    "src/till.mjs"
+  ],
+  "sha256": {
+    "src/loyalty/stamps.mjs": "00a8b22a6b33eb9463087c90d34194ec923b3a95261b0fe8938a7f6d2bf089f6",
+    "src/orders.mjs": "5b2bfdd9148d621ab5e26c769b9199f9c1cd5e37d44539dee1f4ebf7285ab32b",
+    "src/receipt.mjs": "aef57c07c2bd6383a2670cbe2f83218a788bb65e98a5a7fa4c6bcdac63023f97",
+    "src/refunds/refund.mjs": "2f01e3c1fee8792b5d1545f645fd108b989932b33e922d2fdffd119d165da578",
+    "src/reports/z-print.mjs": "bdec757f1b1a06af516d27e42bfa8f3206374ef453bc59ef3e91b26d2cee68dd",
+    "src/reports/z-report.mjs": "f71e6dd53d003f7d3a2daafa463a487d482ce04a76d006876274726d0ee81639",
+    "src/router.mjs": "d1b0e931e7589a5f225d9b05107a9f985fbdb69cca053ccc045c5e07eae7bc91",
+    "src/routes/refunds.mjs": "57e4c637b92b0e93cd7eb59c4078008b03d2d385a09eea7a5222aca25415e141",
+    "src/till.mjs": "531d8509caa880f2f86baf7069376f7855d64ae8b79bf1f1e85a1222b7050da5",
+    "test/open-money-back.test.mjs": "c35141ecdd972efff53470049a646a5a9b363356cf8cae88a6432b36bfb704db"
+  }
+}

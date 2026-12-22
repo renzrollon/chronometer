@@ -1,0 +1,38 @@
+{
+  "task": "T16",
+  "target": "kettle",
+  "style": "open",
+  "commit": "e0c1f744e44cdc9503c115588dc88dd094985d6c",
+  "snapshot": "baseline",
+  "alternate": "T10",
+  "behaviours": {
+    "B1": "stated",
+    "B2": "stated",
+    "B3": "stated",
+    "B4": "stated",
+    "B5": "stated",
+    "B6": "stated",
+    "B7": "stated",
+    "B8": "implied",
+    "B9": "implied",
+    "B10": "implied"
+  },
+  "hidden": [
+    "test/open-door-screen.test.mjs"
+  ],
+  "oracle": [
+    "src/board/columns.mjs",
+    "src/board/page.mjs",
+    "src/router.mjs",
+    "src/routes/board.mjs",
+    "src/server.mjs"
+  ],
+  "sha256": {
+    "src/board/columns.mjs": "605d183babc787b7fe49bbd3942c90eddd7e550e98f3eca3e78b8f0491b294cb",
+    "src/board/page.mjs": "c56e8cfcd0458ba81f8349b13a162cc7034ef4d23d2d606cb99776c083556739",
+    "src/router.mjs": "e28c2e3cc7b96b8033acc299c7038e5813b4833c08251602bb136161ecff83bf",
+    "src/routes/board.mjs": "7eddc35ddc352a426076c834fef2990c64110cfff58d080e41175c51f704b6dc",
+    "src/server.mjs": "9cfc5bda5c7c6c496ae641dc618292128d30df4d7214b86bcf23cff0b312175e",
+    "test/open-door-screen.test.mjs": "c502711dc3794f99b81aa69adfb6ec97fc9be09f56f55531a33a1ab2eb70d56b"
+  }
+}

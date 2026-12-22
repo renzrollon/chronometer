@@ -1,0 +1,3 @@
+- `PUT /sold-out/brownie` marks one as gone
+- `DELETE /sold-out/brownie` puts it back
+- `GET /menu/today` is today's menu, as JSON

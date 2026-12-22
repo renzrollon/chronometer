@@ -1,0 +1,37 @@
+{
+  "task": "T18",
+  "target": "kettle",
+  "style": "open",
+  "commit": "8df58aa76020b4646a2f7bbfaccc48f6f3b24980",
+  "base": "4a65c70c8b8b270054231ea966c5c71b0c6db768",
+  "behaviours": {
+    "B1": "stated",
+    "B2": "stated",
+    "B3": "stated",
+    "B4": "stated",
+    "B5": "implied",
+    "B6": "stated",
+    "B7": "stated",
+    "B8": "implied",
+    "B9": "implied",
+    "B10": "implied",
+    "B11": "implied",
+    "B12": "implied"
+  },
+  "hidden": [
+    "test/open-changed-order.test.mjs"
+  ],
+  "oracle": [
+    "src/change/added.mjs",
+    "src/inventory.mjs",
+    "src/orders.mjs",
+    "src/router.mjs"
+  ],
+  "sha256": {
+    "src/change/added.mjs": "e2a81f861d690c7c06001180df4f0e68e068d580b2d195c97b257eaeb38662a1",
+    "src/inventory.mjs": "adef2a07ca3dac3388234717377fec9c4bb24ebdda0823a8ad9bf7c9178761e5",
+    "src/orders.mjs": "f78a46b7e32f50334c186dcc9f2eedbd9e067d1280abe8670535887d33431766",
+    "src/router.mjs": "2d9dfdc8c762e62bc476203d26544ff125a3d069f12a016601c6e6fee8ce6115",
+    "test/open-changed-order.test.mjs": "59499e5672e6f69b16b8f023038850c2b33548e9c6344b11c9d3494678c581a9"
+  }
+}
