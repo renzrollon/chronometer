@@ -198,7 +198,7 @@ runner$ node bin/report.mjs open-tasks-opus-5-6
 
 - **Phase ceiling:** raise `ceilingUsd` in the phase file first, or report what you have with `--partial`.
 - **Step cap:** the run is recorded as `capped` and is never retried.
-- **Judge limit or `unobserved` answers:** the judge asks again only for what is missing.
+- **Judge limit or `unobserved` answers:** run the judge again. It first reads the replies it has stored, which costs nothing, and asks again only for what is still missing. Do not add `--force`: it pays for every call again.
 
 ## 5. Read the results
 

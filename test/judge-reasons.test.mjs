@@ -199,6 +199,27 @@ describe('Reasons with a place in the code', () => {
     assert.deepEqual(mark.place, { path: 'src/inventory.mjs', line: 88, side: 'head' })
   })
 
+  it('reads a last block one brace short, and no other broken block', () => {
+    const parse = text => fromPrep('parseGroupJudgment')(text, NONCE, { dimensions: ['design'], labels: ['A', 'B'] })
+    const why = { text: 'x', file: null, line: null }
+    const whole = JSON.stringify({ nonce: NONCE, scores: { design: { A: 7, B: 4 } }, verdicts: { A: 'merge', B: 'reject' }, reasons: { design: { A: why, B: why } }, unmet: { A: [], B: [] } })
+    const slipped = whole.replace('}},"unmet":', '},"unmet":')
+    const fenced = body => `Text.\n\n\`\`\`json\n${body}\n\`\`\``
+    assert.equal(slipped.length, whole.length - 1)
+    assert.deepEqual(parse(fenced(slipped)), parse(fenced(whole)))
+    assert.equal(parse(fenced(slipped)).status, 'ok')
+    const unread = {
+      'another nonce': fenced(slipped.replace(NONCE, 'other')),
+      'text after the block': `${fenced(slipped)}\nmore`,
+      'one brace short at the end': fenced(whole.slice(0, -1)),
+      'cut in the middle': fenced(whole.slice(0, 90)),
+      'no closing fence': `\`\`\`json\n${slipped}`
+    }
+    for (const [name, text] of Object.entries(unread)) assert.equal(parse(text).status, 'unobserved', name)
+    const other = whole.replace('"A":7', '"A":1')
+    assert.equal(parse(`${fenced(other)}\n${fenced(slipped)}`).scores.design.A, 1, 'a block that parses comes first')
+  })
+
   it('A reason about a deleted line', () => {
     const mark = fromPrep('reasonMark')(DIFF, { file: 'src/inventory.mjs', line: 7 })
     assert.equal(mark.mark, 'anchored')

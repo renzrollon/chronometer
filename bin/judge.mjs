@@ -89,6 +89,7 @@ import {
   stripArtifactHunks,
   TASK_BRIEF_FILE,
   TASK_CONTRACT_FILE,
+  NO_BLOCK,
   parseAbsoluteJudgment,
   parseFrictionJudgment,
   parseJudgeEnvelope,
@@ -369,6 +370,49 @@ const groupCache = (existing, prompt, judgeModel) => {
   return hit && prompt.dimensions.every(d => hit.scores?.[d]) ? hit : null
 }
 
+/** What a group entry stores of a parsed judgment: the scores with their marked reasons, or why there are none. */
+function groupAnswer(judgment, prompt) {
+  if (judgment.status !== 'ok') return { status: 'unobserved', reason: judgment.reason, raw: judgment.raw }
+  return {
+    status: 'ok',
+    scores: judgment.scores,
+    verdicts: judgment.verdicts,
+    ...(Object.keys(judgment.problems).length ? { problems: judgment.problems } : {}),
+    reasons: Object.fromEntries(
+      prompt.dimensions.map(dimension => [
+        dimension,
+        Object.fromEntries(prompt.labels.map(label => [label, storedReason(judgment.reasons?.[dimension]?.[label], prompt.files?.[groupFileName(label)], prompt.order)]))
+      ])
+    ),
+    unmet: Object.fromEntries(prompt.labels.map(label => [label, storedUnmet(judgment.unmet?.[label], taskTextsOf(prompt.files))]))
+  }
+}
+
+/**
+ * A stored group call whose reply no parser of its time could read, read again: the reply is
+ * paid for and kept whole in `raw`, so a parser that can read it now saves the call. It must be the
+ * same judge model, order, runs and labels, carry that call's own nonce, and score every dimension
+ * with a verdict for every change; otherwise null, and the call is made again. A call that failed
+ * for another reason (a limit, an error) is never read again.
+ */
+function rereadGroup(existing, prompt, judgeModel) {
+  if (existing?.judgeModel !== judgeModel) return null
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+  const stored = existing.groups?.find(g => g.order === prompt.order && g.status === 'unobserved' && g.reason === NO_BLOCK && same(g.runs, prompt.runs) && same(g.labels, prompt.labels))
+  if (typeof stored?.raw !== 'string' || typeof stored.nonce !== 'string' || !stored.nonce) return null
+  const judgment = parseGroupJudgment(stored.raw, stored.nonce, { dimensions: prompt.dimensions, labels: prompt.labels })
+  if (judgment.status !== 'ok' || !judgment.verdicts || !prompt.dimensions.every(d => judgment.scores[d])) return null
+  return {
+    order: stored.order,
+    runs: stored.runs,
+    labels: stored.labels,
+    ...groupAnswer(judgment, prompt),
+    nonce: stored.nonce,
+    costUsd: stored.costUsd,
+    ...(stored.costReason ? { costReason: stored.costReason } : {})
+  }
+}
+
 /** One order's winner of the pair (x, y) from a group call's scores: 'A' for x, 'B' for y. */
 function pairWinner(scores, labelOf, x, y) {
   const [sx, sy] = [scores[labelOf.get(x)], scores[labelOf.get(y)]]
@@ -614,7 +658,8 @@ export async function judgeBatch({
     index += 1
     onProgress({ index, total: batch.prompts.length, kind: prompt.kind, task: prompt.task })
     if (prompt.kind === 'group') {
-      let entry = force ? null : groupCache(existing.get(prompt.runs[0]), prompt, judgeModel)
+      const stored = force ? null : existing.get(prompt.runs[0])
+      let entry = groupCache(stored, prompt, judgeModel) ?? rereadGroup(stored, prompt, judgeModel)
       if (entry) totals.reused += 1
       else {
         const outcome = interpretCall(
@@ -629,21 +674,7 @@ export async function judgeBatch({
           order: prompt.order,
           runs: prompt.runs,
           labels: prompt.labels,
-          ...(judgment.status === 'ok'
-            ? {
-                status: 'ok',
-                scores: judgment.scores,
-                verdicts: judgment.verdicts,
-                ...(Object.keys(judgment.problems).length ? { problems: judgment.problems } : {}),
-                reasons: Object.fromEntries(
-                  prompt.dimensions.map(dimension => [
-                    dimension,
-                    Object.fromEntries(prompt.labels.map(label => [label, storedReason(judgment.reasons?.[dimension]?.[label], prompt.files?.[groupFileName(label)], prompt.order)]))
-                  ])
-                ),
-                unmet: Object.fromEntries(prompt.labels.map(label => [label, storedUnmet(judgment.unmet?.[label], taskTextsOf(prompt.files))]))
-              }
-            : { status: 'unobserved', reason: judgment.reason, raw: judgment.raw }),
+          ...groupAnswer(judgment, prompt),
           nonce: prompt.nonce,
           costUsd: outcome.costUsd,
           ...(outcome.costReason ? { costReason: outcome.costReason } : {})

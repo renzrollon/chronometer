@@ -613,7 +613,10 @@ if (labels.length) {
 } else {
   block = { nonce, events: [] };
 }
-console.log(JSON.stringify(envelope('done\\n\`\`\`json\\n' + JSON.stringify(block) + '\\n\`\`\`')));
+let body = JSON.stringify(block);
+if (config.slip === 'brace') body = body.replace('}},"unmet":', '},"unmet":');
+if (config.slip === 'cut') body = body.slice(0, -40);
+console.log(JSON.stringify(envelope('done\\n\`\`\`json\\n' + body + '\\n\`\`\`')));
 `;
 
 // Line numbers of this diff file as the Read tool shows them: 5 is context (line 40 at HEAD),
@@ -1067,6 +1070,49 @@ describe('judge: the judge file of schema 2', () => {
         assert.ok(Array.isArray(entry.unmet[label]), arm);
       }
     }
+  });
+
+  it('reads a reply one brace short, with its reasons and its unmet lists', () => {
+    const r = scenario({ config: { slip: 'brace', unmetByLabel: { A: [{ quote: 'The contract of T5.', why: 'x' }] } } });
+    assert.equal(r.go().status, 0);
+    const { groups, pairs } = r.judgeOf('T5', 'vibe');
+    assert.deepEqual(groups.map((g) => g.status), ['ok', 'ok']);
+    assert.equal(groups[0].reasons.design.B.mark, 'anchored');
+    assert.equal(groups[0].unmet.A.length, 1);
+    assert.deepEqual(groups[0].unmet.B, []);
+    assert.ok(pairs.every((p) => p.status === 'ok'));
+  });
+
+  it('reads a stored reply again before it calls: nothing is paid twice, and the result is that of a reply read at once', () => {
+    const r = scenario({ config: { slip: 'brace' } });
+    assert.equal(r.go().status, 0);
+    const wanted = r.tree();
+    // Put back what the earlier parser left: the reply unread, the pairs of that order unobserved.
+    for (const arm of ['vibe', 'plan-mode']) {
+      const file = r.judgeOf('T5', arm);
+      file.groups = file.groups.map(({ order, runs, labels, scores, verdicts, reasons, unmet, nonce, costUsd }) => {
+        const plain = Object.fromEntries(Object.entries(reasons).map(([d, by]) => [d, Object.fromEntries(Object.entries(by).map(([l, { text, file: f, line }]) => [l, { text, file: f, line }]))]));
+        const body = JSON.stringify({ nonce, scores, verdicts, reasons: plain, unmet }).replace('}},"unmet":', '},"unmet":');
+        return { order, runs, labels, status: 'unobserved', reason: 'no JSON block carries the call nonce', raw: 'done\n```json\n' + body + '\n```', nonce, costUsd };
+      });
+      file.absolute = { status: 'unobserved', reason: 'no group call scored this run on every dimension with a verdict' };
+      r.write(`runs/s/T5/${arm}/1/judge.json`, JSON.stringify(file));
+    }
+    const again = r.go();
+    assert.equal(again.status, 0, again.stderr);
+    assert.match(again.stdout, /0 calls, 2 reused, judge cost \$1\.0000/);
+    assert.equal(r.calls().length, 2, 'no further call');
+    assert.deepEqual(r.tree(), wanted);
+    assert.match(r.go(['--force']).stdout, /2 calls, 0 reused/);
+  });
+
+  it('asks again when the stored reply was cut short', () => {
+    const r = scenario({ config: { slip: 'cut' } });
+    assert.equal(r.go().status, 0);
+    assert.deepEqual(r.judgeOf('T5', 'vibe').groups.map((g) => g.status), ['unobserved', 'unobserved']);
+    r.setConfig({});
+    assert.match(r.go().stdout, /2 calls, 0 reused/);
+    assert.deepEqual(r.judgeOf('T5', 'vibe').groups.map((g) => g.status), ['ok', 'ok']);
   });
 
   it('counts 4 groups, 24 pairs and 8 group calls in a dry run of a sixteen-run phase, and sends nothing', () => {
