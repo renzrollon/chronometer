@@ -764,7 +764,7 @@ describe('docs/operator-guide.md: the next run, the open tasks', () => {
       /^git fetch origin && git reset --hard origin\/main$/,
       /\bsh setup\.sh open-tasks-opus-5-6\b/,
       /^node bin\/doctor\.mjs --network open-tasks-opus-5-6$/,
-      /^node bin\/probe\.mjs builtin-skills\b/,
+      /^node bin\/probe\.mjs builtin-skills --phase open-tasks-opus-5-6\b/,
       /^node bin\/doctor\.mjs open-tasks-opus-5-6$/,
       /node bin\/run\.mjs open-tasks-pilot-opus-5-6$/,
       /^node bin\/report\.mjs open-tasks-pilot-opus-5-6$/,

@@ -150,7 +150,7 @@ runner$ node bin/doctor.mjs --network open-tasks-opus-5-6
 Only `phase.probes` and `phase.builtin-skills` may fail at this point. If they do, run the probes below. They make model calls, and the two chains each do one small task.
 
 ```sh
-runner$ node bin/probe.mjs builtin-skills --max-budget-usd 1 --max-turns 2
+runner$ node bin/probe.mjs builtin-skills --phase open-tasks-opus-5-6 --max-budget-usd 1 --max-turns 2
 runner$ node bin/probe.mjs project-skill --phase open-tasks-opus-5-6
 runner$ node bin/probe.mjs plugin-slash --phase open-tasks-opus-5-6
 runner$ node bin/probe.mjs openspec-chain --phase open-tasks-opus-5-6 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
