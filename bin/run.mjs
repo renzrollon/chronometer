@@ -15,7 +15,8 @@
 //   6. every task's target readiness (a built snapshot, a Node at the target's floor, a dependency
 //      entry: lib/target-readiness.mjs, run findings only, so no checkout is needed), then its
 //      oracle check and oracle grade;
-//   7. the recipe freeze;
+//   7. the recipe freeze, then the living specs: each arm's state for each task (lib/living-specs.mjs),
+//      refused when the phase cannot withhold as written or an earlier row records another value;
 //   8. the ledger resume: every cell that already has a row is skipped, whatever its status.
 //
 // It then runs the pending cells one at a time (concurrency 1). One run:
@@ -67,8 +68,9 @@ import { cleanChildEnv, gradingEnv } from '../lib/env.mjs'
 import { decideContinuation, evaluatePredicate } from '../lib/gate.mjs'
 import { checkFired, readTaskLists, workflowComplete } from '../lib/fired.mjs'
 import { gradeOracle, gradeStoredRun, harnessRoot, loadTask } from '../lib/grade-run.mjs'
-import { appendRow, assertRecipeFrozen, pendingCells, phaseSpend, readRows, resolveStatus } from '../lib/ledger.mjs'
+import { appendRow, assertLivingSpecsFrozen, assertRecipeFrozen, pendingCells, phaseSpend, readRows, resolveStatus } from '../lib/ledger.mjs'
 import { auditAutonomy, auditLeakage } from '../lib/leakage.mjs'
+import { livingSpecsOf, withheldDirs } from '../lib/living-specs.mjs'
 import { assertAuth, assertBypassGuard, assertClaudeCli, assertValidPhase, executeMatrix, interleave, normalizePhase, PHASE_KEY_ALIASES, phasePathOf, phaseRefOf } from '../lib/phase.mjs'
 import { MODEL_PRICES } from '../lib/prices.mjs'
 import { assertScratchRootOutside, realish, runProtectedRoots } from '../lib/scratch.mjs'
@@ -362,6 +364,45 @@ async function checkRecipes({ phase, arms, rows }) {
   if (problems.length) throw new Refusal(7, problems.join('\n'))
 }
 
+// --- 7. living specs --------------------------------------------------------------------------------
+
+/**
+ * The record of every arm and task of the phase, `{ [arm]: { [task]: livingSpecs } }`. Refuses a
+ * declared path that is no directory (D25), a phase with `livingSpecsFor` in which no task has a
+ * living-spec directory (D16), and a value an earlier row of the same arm and task does not record.
+ */
+export function checkLivingSpecs({ phase, tasks, rows }) {
+  const answer = Object.fromEntries(phase.arms.map(arm => [arm, {}]))
+  const refuse = problems => {
+    if (problems.length) throw new Refusal(7, problems.map(problem => `livingSpecsFor: ${problem}`).join('\n'))
+  }
+  const unusable = []
+  for (const task of phase.tasks) {
+    const { target, snapshotDir } = tasks[task]
+    try {
+      for (const arm of phase.arms) answer[arm][task] = livingSpecsOf({ phase, target, arm, snapshotDir })
+    } catch (error) {
+      unusable.push(`${task}: ${error.message}`)
+    }
+  }
+  refuse(unusable)
+  if (phase.livingSpecsFor !== undefined && phase.arms.every(arm => phase.tasks.every(task => answer[arm][task] === null))) {
+    refuse(['no task of the phase has a living-spec directory'])
+  }
+  const drifted = []
+  for (const arm of phase.arms) {
+    for (const task of phase.tasks) {
+      try {
+        assertLivingSpecsFrozen({ rows, phase: phase.id, arm, task, livingSpecs: answer[arm][task] })
+      } catch (error) {
+        drifted.push(error.message)
+      }
+    }
+  }
+  refuse(drifted)
+  return answer
+}
+
 // --- all preconditions ---------------------------------------------------------------------------------
 
 /**
@@ -401,7 +442,7 @@ export async function preflight({ root = harnessRoot(), phasePath, env = process
   // 6. Target readiness, oracle check and oracle grade per task.
   const tasks = await checkOracles({ root, phase, env, log })
 
-  // 7. Recipe freeze against this phase's earlier rows.
+  // 7. Recipe freeze, then the living specs, against this phase's earlier rows.
   const ledgerFile = join(root, 'results', 'runs.jsonl')
   let rows
   try {
@@ -410,6 +451,7 @@ export async function preflight({ root = harnessRoot(), phasePath, env = process
     throw new Refusal(7, error.message)
   }
   await checkRecipes({ phase, arms, rows })
+  const livingSpecs = checkLivingSpecs({ phase, tasks, rows })
 
   // 8. Resume: the cells with no row in this phase, in interleaved order.
   const cells = interleave({ tasks: phase.tasks, arms: phase.arms, repetitions: phase.repetitions })
@@ -421,7 +463,7 @@ export async function preflight({ root = harnessRoot(), phasePath, env = process
       `; $${spentUsd.toFixed(2)} of the $${phase.ceilingUsd} ceiling spent`
   )
 
-  return { root, env, phase, arms, tasks, builtinSkills, claudePath: cli.path, cliVersion: cli.version, ledgerFile, rows, cells, pending, spentUsd }
+  return { root, env, phase, arms, tasks, livingSpecs, builtinSkills, claudePath: cli.path, cliVersion: cli.version, ledgerFile, rows, cells, pending, spentUsd }
 }
 
 // --- interrupts -------------------------------------------------------------------------------------
@@ -608,7 +650,7 @@ async function prepareRun({ ctx, run }) {
     run.workDir = createWorkDir({ base: phase.workRoot, protectedRoots: ctx.protectedRoots })
     run.cloneDir = `${run.workDir}.arm`
     live.dirs.push(run.workDir, run.cloneDir)
-    run.baseline = initBaseline({ snapshotDir: run.loaded.snapshotDir, workDir: run.workDir }).sha
+    run.baseline = initBaseline({ snapshotDir: run.loaded.snapshotDir, workDir: run.workDir, withhold: withheldDirs(run.livingSpecs) }).sha
     applyRepositoryConditions({ phase, workDir: run.workDir })
     if (run.arm.branch) run.branch = checkoutWorkBranch({ dir: run.workDir, branch: substitute(run.arm.branch, run.vars) })
   } catch (error) {
@@ -658,7 +700,7 @@ async function prepareRun({ ctx, run }) {
   if (setup.exitCode !== 0) return fail(`setup: exit ${setup.exitCode ?? setup.signal}`)
 
   try {
-    const scaffold = writeScaffold({ workDir: run.workDir, armDir: run.armDir, armName: run.armName, target })
+    const scaffold = writeScaffold({ workDir: run.workDir, armDir: run.armDir, armName: run.armName, target, withheld: run.livingSpecs?.state === 'withheld' })
     run.gradingBase = scaffold.gradingBase
     run.baseTree = scaffold.baseTree
   } catch (error) {
@@ -981,6 +1023,8 @@ async function executeRun({ ctx, cell, stamp }) {
     arm: armEntry.arm,
     armDir: armEntry.dir,
     recipeHash: armEntry.hash,
+    // Set here, so a run that ends anywhere in its setup still records it (D23).
+    livingSpecs: ctx.livingSpecs[cell.arm][cell.task],
     loaded,
     startedAt: new Date().toISOString(),
     startedMs: Date.now(),
@@ -1090,7 +1134,9 @@ function captureRun({ ctx, run }) {
         // recipe edit never changes how the run grades. `null`: the recipe did not say.
         askedToCommit: typeof run.arm.commits === 'boolean' ? run.arm.commits : null,
         // Which version of the graders' rules the run is graded by (lib/conditions.mjs), so a regrade never changes it.
-        graderRules: graderRulesOf(ctx.phase)
+        graderRules: graderRulesOf(ctx.phase),
+        // The directories this run started without, which a rebuild of its baseline removes again.
+        livingSpecs: run.livingSpecs
       }
       writeFileSync(join(run.runDir, 'meta.json'), JSON.stringify(meta, null, 2) + '\n')
       capture.meta = meta
@@ -1361,6 +1407,7 @@ async function finishRun({ ctx, run, log }) {
     permissionMode: phase.permissionMode,
     ...conditionFields({ phase, target: run.loaded.target }),
     graderRules: graderRulesOf(phase),
+    livingSpecs: run.livingSpecs,
     baseline: run.baseline ?? null,
     gradingBase: run.gradingBase ?? null,
     head: capture?.meta?.head ?? null,

@@ -385,11 +385,12 @@ Every shipped phase sets these caps to `null` (D8). The driver lists every cap t
 
 `gateRepeatLimit` (default 3) is the number of shared-answer resumes allowed per step. `workRoot` is where work directories and grading checkouts are built. It must resolve outside this repository and the kettle checkout.
 
-Three optional keys, each absent from the phases that already have rows:
+Four optional keys, each absent from the phases that already have rows:
 
 - `conditions`: a list of `git-identity`, `test-workers` and `shell-model` (`lib/conditions.mjs`). Each gives every arm something the driver or the graders have: a git identity in the work repository, the target's `armWorkers` cap, and the phase's model for a `shell` step.
 - `graderRules`: `2` for the second version of the graders' rules (`openspec/specs/outcome-grading`, "Grader rules by version").
 - `focusArm`: the arm the phase asks about. The report opens with it against each other arm.
+- `livingSpecsFor`: the arms that start with the target's living specs, the directories its `target.json` names under `livingSpecDirs`. Every other arm starts without them, and an empty list withholds them from every arm. It needs `graderRules` 2. When a phase has both groups, the report labels it `unequal inputs`.
 
 The ceiling only decides how many runs start, so you may raise it to finish a partial phase. The step caps shape every run. Change them only under a new phase id.
 

@@ -17,6 +17,7 @@
   "sourcePaths": ["hub/src/**", "hub/db/**", "hub/scripts/**"],
   "frozen": ["hub/package-lock.json", "hub/vitest.config.ts"],
   "strip": [],
+  "livingSpecDirs": ["openspec"],
   "requiredAllowed": ["hub/test/**", "hub/src/**/*.test.ts"],
   "staticTools": ["eslint", "jscpd"],
   "briefLine": "tests required, vitest, no sleeping, no ports, no new dependencies",

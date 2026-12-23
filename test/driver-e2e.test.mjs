@@ -31,7 +31,8 @@
 //               a starting commit. The four arms of the three-way comparison, each with the stage
 //               names, the commit declaration and the task list its shipped recipe declares, run on
 //               one task with the stub claude and a stand-in `interlock-run`; then bin/report.mjs
-//               renders their rows as a smoke phase and as a comparison phase
+//               renders their rows as a smoke phase and as a comparison phase. Its target declares a
+//               living-spec directory: a phase that sets `livingSpecsFor` withholds it from an arm
 //   fxt-*       a second harness root whose task belongs to a target of its own, with a project
 //               directory and a stub install: the dependency copy is in the work tree before the
 //               scaffold and in none of the driver's commits, a failed copy is a setup failure, and
@@ -1377,6 +1378,18 @@ echo fixture > fixture-setup.txt
     })
   })
 
+  test('a phase that sets livingSpecsFor with nothing to withhold is refused at precondition 7', () => {
+    install()
+    const runs = () => (existsSync(join(env.root, 'runs')) ? readdirSync(join(env.root, 'runs')).length : 0)
+    const before = [ledger(env).length, runs()]
+    const result = node(env, RUN, [phaseOf('fxt-nothing-withheld', ['fxt-plain'], { livingSpecsFor: [], graderRules: 2 })])
+    assert.equal(result.status, 1, `stdout: ${result.stdout?.slice(-1500)}\nstderr: ${result.stderr?.slice(-1500)}`)
+    assert.match(result.stdout, /refused at precondition 7/)
+    assert.match(result.stdout, /livingSpecsFor/)
+    assert.match(result.stdout, /no task of the phase has a living-spec directory/)
+    assert.deepEqual([ledger(env).length, runs()], before, 'no run directory and no ledger row')
+  })
+
   test('a copy that fails ends the run as a setup failure before the scaffold, and no step spawns', () => {
     install()
     const PHASE = 'fxt-copy-fails'
@@ -1404,8 +1417,9 @@ echo fixture > fixture-setup.txt
 
 const REPORT = join(REPO, 'bin', 'report.mjs')
 const GX_TASK = 'gx-1'
-const GX_TARGET = { ...FXT_TARGET, name: 'gx', repo: { env: 'GX_REPO', default: '~/chrono-gx-not-there' } }
+const GX_TARGET = { ...FXT_TARGET, name: 'gx', repo: { env: 'GX_REPO', default: '~/chrono-gx-not-there' }, livingSpecDirs: ['openspec'] }
 const GX_NOTE = '## Workflow in this session\n\nThe workflow section of this file does not apply in this session.\n\n- Every other rule in this file still applies.\n'
+const GX_WITHHELD_NOTE = '## This copy of the fixture\n\nThe fixture specs are not part of this copy.\n\n- The rest of this file stands.\n'
 const GX_BASE = {
   ...FXT_BASE,
   'CLAUDE.md': '# Fixture target\n\n## Workflow\n\nWork spec-first. Never implement from chat.\n',
@@ -1508,7 +1522,11 @@ exec '${process.execPath}' '${join(STUB_BIN, 'claude')}' -p --output-format stre
     writeFileSync(join(env.root, 'probes', 'builtin-skills.json'), JSON.stringify({ cli: CLI, skills: [] }))
     mkdirSync(join(env.root, 'arms', '_shared'), { recursive: true })
     writeFileSync(join(env.root, 'arms', '_shared', 'autonomy.md'), AUTONOMY)
-    writeTree(join(env.root, 'targets', 'gx'), { 'target.json': JSON.stringify(GX_TARGET, null, 2) + '\n', 'CLAUDE.append.md': GX_NOTE })
+    writeTree(join(env.root, 'targets', 'gx'), {
+      'target.json': JSON.stringify(GX_TARGET, null, 2) + '\n',
+      'CLAUDE.append.md': GX_NOTE,
+      'CLAUDE.withheld.md': GX_WITHHELD_NOTE
+    })
     for (const [name, spec] of Object.entries(arms(buildInterlockSource()))) writeArm(env.root, name, spec)
 
     // The target's checkout: the starting commit, then the source commit that solves the task.
@@ -1699,6 +1717,93 @@ exec '${process.execPath}' '${join(STUB_BIN, 'claude')}' -p --output-format stre
       assert.deepEqual([...new Set(pairs.rows.map(row => `${row[0]} / ${row[1]}`))].sort(), [
         'interlock / openspec', 'interlock / plan-mode', 'interlock / vibe', 'openspec / vibe', 'plan-mode / openspec', 'plan-mode / vibe',
       ])
+    })
+  })
+
+  // Its arms are its own, so the run directories the tests above look up by arm stay one each.
+  describe('a phase that keeps the living specs for named arms', () => {
+    const SPLIT = 'gx-split'
+    const KEPT = 'ls-alpha'
+    const WITHHELD = 'ls-beta'
+    const SPEC = 'openspec/specs/base/spec.md'
+    const recorded = state => ({ state, dirs: ['openspec'] })
+    const split = (livingSpecsFor = [KEPT]) => writePhase(env, SPLIT, [KEPT, WITHHELD], { tasks: [GX_TASK], livingSpecsFor, graderRules: 2 })
+    const storedDir = row => join(env.root, row.runDir)
+    const metaOf = row => readJson(join(storedDir(row), 'meta.json'))
+    let output
+
+    before(() => {
+      for (const name of [KEPT, WITHHELD]) writeArm(env.root, name, { steps: [claudeStep('plain')] })
+      output = runPhase(env, split()).stdout
+    }, { timeout: 240_000 })
+
+    test('the arm off the list starts without the directory, and both runs record their state and are graded', () => {
+      assert.ok(callsOf(env, KEPT)[0].tracked.includes(SPEC), 'the arm on the list starts with the living specs')
+      assert.deepEqual(callsOf(env, WITHHELD)[0].tracked.filter(path => path.startsWith('openspec/')), [])
+      for (const [arm, state] of [[KEPT, 'kept'], [WITHHELD, 'withheld']]) {
+        const row = rowOf(env, SPLIT, arm)
+        assert.equal(row.status, 'ok', `${arm}: ${row.status} ${row.reason ?? ''}`)
+        assert.deepEqual(row.livingSpecs, recorded(state), `${arm}: the row`)
+        assert.deepEqual(metaOf(row).livingSpecs, recorded(state), `${arm}: meta.json`)
+        // A baseline that does not rebuild leaves the run ungraded, with the mismatch as the reason.
+        assert.equal(row.grading.status, 'graded', `${arm}: ${row.grading.reason}`)
+      }
+      assert.match(output, new RegExp(`${GX_TASK}: oracle grade passes`))
+      assert.equal(readFileSync(join(snapshotDir, SPEC), 'utf8'), GX_BASE[SPEC], 'the snapshot still holds the directory')
+    })
+
+    test('both scaffold commits hold the session note, only the withheld one the second note, and neither diff a line of either', () => {
+      for (const [arm, notes] of [[KEPT, [GX_NOTE]], [WITHHELD, [GX_NOTE, GX_WITHHELD_NOTE]]]) {
+        const row = rowOf(env, SPLIT, arm)
+        const { dir } = rebuildRun({ snapshotDir, runDir: storedDir(row), dest: mkdtempSync(join(base, 'rebuilt-')) })
+        const block = readFileSync(join(env.root, 'arms', arm, 'CLAUDE.append.md'), 'utf8')
+        const text = git(dir, ['show', `${row.gradingBase}:CLAUDE.md`], { trim: false })
+        assert.equal(text, [GX_BASE['CLAUDE.md'], ...notes, block].join('\n'), arm)
+        const patch = readFileSync(join(storedDir(row), 'diff.patch'), 'utf8')
+        for (const line of `${GX_NOTE}${GX_WITHHELD_NOTE}`.split('\n').filter(Boolean)) assert.ok(!patch.includes(line), `${arm}: diff.patch holds "${line}"`)
+      }
+    })
+
+    test('a list changed after the first row is refused at precondition 7, and the unchanged phase resumes', () => {
+      const rows = ledger(env).length
+      const changed = node(env, RUN, [split([KEPT, WITHHELD])])
+      const unchanged = node(env, RUN, [split()])
+      assert.equal(changed.status, 1, `stdout: ${changed.stdout?.slice(-1500)}\nstderr: ${changed.stderr?.slice(-1500)}`)
+      for (const expected of [/refused at precondition 7/, new RegExp(WITHHELD), new RegExp(GX_TASK), /\bwithheld\b/, /\bkept\b/]) assert.match(changed.stdout, expected)
+      assert.equal(unchanged.status, 0, `stdout: ${unchanged.stdout?.slice(-1500)}\nstderr: ${unchanged.stderr?.slice(-1500)}`)
+      assert.match(unchanged.stdout, /every cell has a row; nothing to run/)
+      assert.equal(ledger(env).length, rows, 'no row is written')
+    })
+
+    test('the four-arm phase, which has no key, records livingSpecs as null', () => {
+      for (const arm of FOUR) {
+        const row = rowOf(env, PHASE, arm)
+        for (const [where, record] of [['the row', row], ['meta.json', metaOf(row)]]) {
+          assert.ok(Object.hasOwn(record, 'livingSpecs'), `${arm}: ${where} has no livingSpecs key`)
+          assert.equal(record.livingSpecs, null, `${arm}: ${where}`)
+        }
+      }
+    })
+
+    test('a run that ends in its setup, before or after the baseline commit, records the state, and the phase resumes', () => {
+      const ARM = 'ls-gamma'
+      const ENDS = 'gx-setup-end'
+      const aside = join(base, 'gx-snapshot-aside')
+      writeArm(env.root, ARM, { setupBody: `#!/bin/sh\nset -e\nmv '${snapshotDir}' '${aside}'\nexit 1\n`, steps: [claudeStep('plain')] })
+      const phase = writePhase(env, ENDS, [ARM], { tasks: [GX_TASK], repetitions: 2, livingSpecsFor: [], graderRules: 2 })
+      try {
+        runPhase(env, phase)
+      } finally {
+        if (existsSync(aside)) renameSync(aside, snapshotDir)
+      }
+      const rows = ledger(env).filter(row => row.phase === ENDS)
+      assert.equal(rows.length, 2)
+      const [exited, unbuilt] = rows
+      assert.equal(exited.reason, 'setup: exit 1')
+      assert.match(unbuilt.reason, /^setup: the work directory could not be built/)
+      assert.equal(unbuilt.baseline, null)
+      assert.deepEqual(rows.map(row => row.livingSpecs), [recorded('withheld'), recorded('withheld')])
+      assert.match(runPhase(env, phase).stdout, /every cell has a row; nothing to run/)
     })
   })
 })

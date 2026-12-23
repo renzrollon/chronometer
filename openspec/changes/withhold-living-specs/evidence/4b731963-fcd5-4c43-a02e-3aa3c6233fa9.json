@@ -1,0 +1,135 @@
+{
+  "schema": "interlock.run-evidence/1",
+  "runId": "4b731963-fcd5-4c43-a02e-3aa3c6233fa9",
+  "change": "withhold-living-specs",
+  "base": "62125c2c89eb0aed5756c0ae86987530831d48ee",
+  "writtenAt": "2026-12-23T04:37:27.920Z",
+  "cliVersion": "1.27.0",
+  "review": false,
+  "strict": false,
+  "verify": {
+    "unit": {
+      "status": "green",
+      "exitCode": 0,
+      "counts": {
+        "total": 1987,
+        "passed": 1973,
+        "failed": 0,
+        "skipped": null
+      }
+    },
+    "typecheck": null,
+    "lint": null,
+    "build": null,
+    "e2e": null
+  },
+  "redProof": {
+    "red": 3,
+    "passes": 0,
+    "notShown": 0,
+    "couldNotRun": 0,
+    "unproven": 0
+  },
+  "paths": [
+    {
+      "path": "CHANGELOG.md",
+      "blob": "2710d1d4634b3f2fe9b67bb86ef8833724375de3"
+    },
+    {
+      "path": "README.md",
+      "blob": "da25cda292ae1bf760709815e5a70753fb3da777"
+    },
+    {
+      "path": "bin/report.mjs",
+      "blob": "af17a392839b68a0a16bfcf7ba58698c5bde21d9"
+    },
+    {
+      "path": "bin/run.mjs",
+      "blob": "35b872c31f760def37d13fd4dd38157035b27f0c"
+    },
+    {
+      "path": "lib/ledger.mjs",
+      "blob": "04ec5dab26a368c9a87bf0915049b80d3179cc4f"
+    },
+    {
+      "path": "lib/living-specs.mjs",
+      "blob": "5e21a015e57a28ddd7b8e6ad5ef45343509bb5b4"
+    },
+    {
+      "path": "lib/phase.mjs",
+      "blob": "21736cd711f2f4aca4fa98dfdc33cf68ac1b80d8"
+    },
+    {
+      "path": "lib/scaffold.mjs",
+      "blob": "bd8f0eb07bf1fcc7d16904cc7ddc6f7a6a9c10dd"
+    },
+    {
+      "path": "lib/targets.mjs",
+      "blob": "740cc0cac8540bd43b7f350463cb4284457fee8f"
+    },
+    {
+      "path": "lib/workdir.mjs",
+      "blob": "b6ee19c020f495c3e549efc5fbec0dd05badadc0"
+    },
+    {
+      "path": "openspec/changes/withhold-living-specs/.openspec.yaml",
+      "blob": "8c3ce8a7cbf61c581c43ed8450aa1ac2c732a64e"
+    },
+    {
+      "path": "openspec/changes/withhold-living-specs/decisions.md",
+      "blob": "56ecc4f619249f4371165fa92367106390010ebb"
+    },
+    {
+      "path": "openspec/changes/withhold-living-specs/design.md",
+      "blob": "2fa543b8103416b1ee6628093a416bd473740194"
+    },
+    {
+      "path": "openspec/changes/withhold-living-specs/proposal.md",
+      "blob": "4e3caf462ffff03ca89d837fb2c8658a76ae6fc2"
+    },
+    {
+      "path": "openspec/changes/withhold-living-specs/specs/arm-recipes/spec.md",
+      "blob": "0ea54336f0d3d7f37a1a498f05a2aa554a8cf1cc"
+    },
+    {
+      "path": "openspec/changes/withhold-living-specs/specs/eval-report/spec.md",
+      "blob": "0e2a87a9356bdab7c9552551ba9fabf9485a2867"
+    },
+    {
+      "path": "openspec/changes/withhold-living-specs/specs/eval-targets/spec.md",
+      "blob": "89b1361a7001b515e0d92e8c4e791deeaa49f798"
+    },
+    {
+      "path": "openspec/changes/withhold-living-specs/specs/run-driver/spec.md",
+      "blob": "d148f7ca17d874354550b545852c532331530f35"
+    },
+    {
+      "path": "openspec/changes/withhold-living-specs/specs/run-isolation/spec.md",
+      "blob": "d20782ed6ef700e65bf0348452c07d2b9b288be8"
+    },
+    {
+      "path": "openspec/changes/withhold-living-specs/tasks.md",
+      "blob": "93fea6e57d5feb7129946a23c3e8742834d86f68"
+    },
+    {
+      "path": "targets/griddle/CLAUDE.withheld.md",
+      "blob": "1737e1846dd1262d9d574b9481bb7fe4c0cfa0c7"
+    },
+    {
+      "path": "targets/griddle/target.json",
+      "blob": "34b59de80374712bf11d89e9982f9123da5ec2f7"
+    },
+    {
+      "path": "test/driver-e2e.test.mjs",
+      "blob": "dc3419d253332908c32d7e967384594b23c8e64d"
+    },
+    {
+      "path": "test/living-specs.test.mjs",
+      "blob": "a07011e7b3170f0d43ff2fe089cea86fe2451be4"
+    },
+    {
+      "path": "test/report-living-specs.test.mjs",
+      "blob": "7b378bb194fb19109b0b4ceddd93f105e7f7e27e"
+    }
+  ]
+}
