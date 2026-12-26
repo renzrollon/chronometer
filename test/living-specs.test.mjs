@@ -469,6 +469,100 @@ describe('The rebuild', () => {
   })
 })
 
+describe('The grade and the judge\'s input of a withheld run', () => {
+  // What the OpenSpec CLI writes when it starts a change in a tree without its folder.
+  const CREATED = { 'openspec/config.yaml': 'schema: x\n', 'openspec/changes/x/tasks.md': '- [x] 1\n' }
+  const target = { name: 'fixt', runner: 'node-test', projectDir: '.', install: null, testPaths: ['test/**'], frozen: [], staticTools: [] }
+
+  /** Grade a run that adds CREATED and one allowed file. `record` is meta.json's livingSpecs; undefined leaves the field out. */
+  async function graded(record) {
+    const workdir = await load('../lib/workdir.mjs')
+    const { gradeRun } = await load('../lib/grade-run.mjs')
+    const root = tmp()
+    const snapshotDir = snapshot({ ...SNAPSHOT, 'package.json': '{ "scripts": { "test": "node --test" } }\n' })
+    const work = join(root, 'work')
+    const { sha } = workdir.initBaseline({ snapshotDir, workDir: work, withhold: record?.state === 'withheld' ? record.dirs : [] })
+    put(work, { ...CREATED, 'src/b.mjs': 'export const b = 1\n' })
+    workdir.git(work, ['add', '-A'])
+    workdir.git(work, ['commit', '-q', '-m', 'feat: change'])
+    const head = workdir.git(work, ['rev-parse', 'HEAD'])
+    const runDir = join(root, 'stored')
+    workdir.writeBundle({ dir: work, baseline: sha, out: join(runDir, 'run.bundle') })
+    put(runDir, { 'meta.json': JSON.stringify({ arm: 'vibe', baseline: sha, gradingBase: sha, head, commits: [{ sha: head, subject: 'feat: change' }, { sha, subject: 'baseline' }], graderRules: 2, livingSpecs: record }) })
+    const { criteria } = gradeRun({ runDir, snapshotDir, hiddenDir: tmp(), hiddenPaths: [], allowed: ['src/**'], target, workRoot: join(root, 'checkouts'), repoRoot: tmp(), parentEnv: { PATH: '/usr/bin:/bin', HOME: root } })
+    const of = id => criteria.find(c => c.id === id)
+    return { scope: of('scope'), artifacts: of('artifacts') }
+  }
+
+  it('every file a withheld run adds under the withheld directory is an artifact, and scope passes under rules 2', async () => {
+    const { scope, artifacts } = await graded(withheld('openspec'))
+    assert.equal(scope.status, 'pass', scope.detail)
+    assert.deepEqual(scope.artifactPaths, ['openspec/changes/x/tasks.md', 'openspec/config.yaml'])
+    assert.deepEqual([scope.files, scope.added, scope.outOfScopeFiles, scope.scopeClasses.otherEdits.files], [1, 1, 0, 0])
+    assert.deepEqual(artifacts.files, scope.artifactPaths)
+    assert.equal(artifacts.bytes, Object.values(CREATED).join('').length)
+  })
+
+  it('the same files fail scope for a run that kept the specs, and for a run without the record (guard)', async () => {
+    for (const record of [kept('openspec'), null, undefined]) {
+      const { scope, artifacts } = await graded(record)
+      const what = JSON.stringify(record)
+      assert.equal(scope.status, 'fail', what)
+      assert.deepEqual(scope.outOfScopePaths, ['openspec/config.yaml'], what)
+      assert.equal(scope.scopeClasses.otherEdits.files, 1, what)
+      assert.deepEqual(artifacts.files, ['openspec/changes/x/tasks.md'], what)
+    }
+  })
+
+  it('only a path inside a withheld directory is an artifact for it', async () => {
+    const { isArtifactPath } = await load('../lib/artifact-paths.mjs')
+    assert.equal(isArtifactPath('living/specs/a.md', ['docs', 'living/specs']), true)
+    for (const path of ['living/specs-old/a.md', 'living/other.md', 'src/living/specs/a.md']) assert.equal(isArtifactPath(path, ['living/specs']), false, path)
+    assert.equal(isArtifactPath('living/specs/a.md'), false)
+  })
+
+  /** One added file, as a stored diff.patch holds it. */
+  const added = (path, line) => `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+${line}\n`
+  const edited = path => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-old\n+new\n`
+
+  it('the stripped diff of a withheld run holds none of them, and that of another run is as before', async () => {
+    const { prepareDiff, stripArtifactHunks } = await load('../lib/judge-prep.mjs')
+    const source = added('src/b.mjs', 'export const b = 1')
+    const config = added('openspec/config.yaml', 'schema: x')
+    const diff = config + added('openspec/changes/x/tasks.md', '- [x] 1') + source
+    assert.equal(stripArtifactHunks(diff, { withheldDirs: ['openspec'] }), source)
+    assert.equal(prepareDiff(diff, { withheldDirs: ['openspec'] }), source)
+    for (const options of [undefined, {}, { withheldDirs: [] }]) assert.equal(stripArtifactHunks(diff, options), config + source)
+  })
+
+  it('a withheld run gives the judge no original from the withheld directory', async () => {
+    const { originalPolicy } = await load('../lib/judge-prep.mjs')
+    const { readOriginals } = await load('../bin/judge.mjs')
+    const snapshotDir = snapshot({ 'openspec/tool.mjs': 'old\n', 'src/a.mjs': 'old\n' })
+    const diff = edited('openspec/tool.mjs') + edited('src/a.mjs')
+    assert.deepEqual(readOriginals({ snapshotDir, diff, withheldDirs: ['openspec'] }), { 'src/a.mjs': 'old\n' })
+    assert.deepEqual(readOriginals({ snapshotDir, diff }), { 'openspec/tool.mjs': 'old\n', 'src/a.mjs': 'old\n' })
+    assert.deepEqual(originalPolicy('openspec/tool.mjs', { withheldDirs: ['openspec'] }), { include: false, reason: 'stripped' })
+    assert.deepEqual(originalPolicy('openspec/tool.mjs'), { include: true })
+  })
+
+  it('the judge reads the record from the row, and from meta.json when the row has none', async () => {
+    const { loadRun } = await load('../bin/judge.mjs')
+    const row = { runId: 'r', task: 't', arm: 'vibe', rep: 1, status: 'ok' }
+    const dirsOf = (rowRecord, metaRecord) => {
+      const runDir = put(tmp(), metaRecord === undefined ? { 'diff.patch': '' } : { 'diff.patch': '', 'meta.json': JSON.stringify({ livingSpecs: metaRecord }) })
+      return loadRun({ ...row, runDir, ...(rowRecord === undefined ? {} : { livingSpecs: rowRecord }) }).withheldDirs
+    }
+    assert.deepEqual(dirsOf(withheld('openspec')), ['openspec'])
+    assert.deepEqual(dirsOf(undefined, withheld('openspec')), ['openspec'])
+    for (const record of [kept('openspec'), null, undefined]) {
+      assert.deepEqual(dirsOf(record), [], JSON.stringify(record))
+      assert.deepEqual(dirsOf(undefined, record), [], JSON.stringify(record))
+    }
+    assert.throws(() => dirsOf({ state: 'gone', dirs: ['openspec'] }), saying('livingSpecs'))
+  })
+})
+
 describe('The scaffold', () => {
   const TARGET = { name: 'plain', install: null, sessionNote: '## Session\n', withheldNote: '## Second\n' }
   const PLAIN = 'project rules\n\n## Session\n\narm block\n'

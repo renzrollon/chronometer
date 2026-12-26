@@ -15,6 +15,7 @@
 //   - the criterion ids the graders can emit, by scanning for `criterion('<id>'`, `const id = '<id>'` and
 //     `id: '<id>'` literals, with the scan asserted to find at least 12 so a refactor that breaks it fails
 //     loudly instead of passing with nothing to check;
+//   - OWN_SUITE_RUNS (graders/own-suite.mjs), and the `graderRules` of every phase;
 //   - ROW_IDS (bin/doctor.mjs), WORK_ROOT_PATTERNS and TMP_PATTERNS (bin/clean.mjs), USAGE_LIMIT_EXIT
 //     (bin/run.mjs) and every phase's `authVar`.
 //
@@ -32,6 +33,7 @@ import { fileURLToPath } from 'node:url'
 import { TMP_PATTERNS, WORK_ROOT_PATTERNS } from '../bin/clean.mjs'
 import { ROW_IDS } from '../bin/doctor.mjs'
 import { USAGE_LIMIT_EXIT } from '../bin/run.mjs'
+import { OWN_SUITE_RUNS } from '../graders/own-suite.mjs'
 import { STATIC_TOOLS } from '../graders/static.mjs'
 import { MEASUREMENT_IDS } from '../lib/change-quality.mjs'
 import { TASK_SOURCE_COMMIT } from '../lib/catalog.mjs'
@@ -604,6 +606,23 @@ describe('docs/operator-guide.md: explains the results', () => {
     assert.match(section, /reads `measured` where a pass would/)
   })
 
+  // operator-guide: Version 2 of the graders' rules is explained
+  test('the criteria that version 2 of the graders\' rules changes are named under the table, and so is the exception to the scored status', () => {
+    const at = section.indexOf('**Under version 2 of the graders\' rules**')
+    assert.ok(at > section.lastIndexOf('\n| '), 'the paragraph does not follow the criteria table')
+    const text = section.slice(at, section.indexOf('### Bring the results back'))
+    const named = readdirJson('phases').filter(name => name.endsWith('.json') && text.includes(`\`${name.replace(/\.json$/, '')}\``))
+    assert.ok(named.length >= 1, 'the paragraph names no phase')
+    for (const file of named) assert.equal(readJson('phases', file).graderRules, 2, `${file} is not graded by version 2`)
+    const line = id => text.split('\n').find(entry => entry.startsWith(`- \`${id}\``)) ?? assert.fail(`no line for ${id}`)
+    assert.ok(line('own-suite').includes(`${Object.keys(NUMBER_WORDS).find(word => NUMBER_WORDS[word] === OWN_SUITE_RUNS)} times`), line('own-suite'))
+    assert.match(line('integrity'), /title/)
+    assert.match(line('integrity'), /time limit/)
+    assert.match(line('scope'), /version number/)
+    assert.match(line('scope'), /living specs/)
+    assert.match(section, /Only `ok` is scored, with one exception[^\n]*pairs a `capped` or `stalled` run with the result it left behind/)
+  })
+
   test('explains the four values and the five labels', () => {
     for (const word of ['pass', 'fail', 'unobserved', 'n/a', 'underpowered', 'uncalibrated', 'chosen afterwards', 'partial', 'smoke']) {
       assert.ok(section.includes(`\`${word}\``) || section.includes(`**\`${word}\`**`), `section 5 does not explain ${word}`)
@@ -640,6 +659,20 @@ describe('docs/code-quality.md', () => {
   test('README.md links to it, and it explains each compared measure', () => {
     assert.ok(read('README.md').includes('(docs/code-quality.md)'))
     for (const word of ['Added code lines', 'Erosion', 'Cloned added lines', 'Cyclomatic complexity', 'Cognitive complexity']) assert.ok(page.includes(`**${word}`) || page.includes(`| ${word} |`), word)
+  })
+
+  // eval-report: What the headline leaves out. The share of planted faults noticed is the fourth measure under rules 2.
+  test('counts three compared measures, and a fourth under version 2 of the graders\' rules, with the smallest adjusted p-value of each', () => {
+    const smallest = (tests, tasks) => (tests * 2 / 2 ** tasks).toFixed(3)
+    const paragraph = start => page.split('\n').find(line => line.startsWith(start)) ?? assert.fail(`no paragraph starts with "${start}"`)
+    const three = paragraph('Three measures are compared with `vibe`')
+    assert.ok(three.includes(`nine tests, and the smallest adjusted p-value is ${smallest(9, 9)}`))
+    const four = paragraph('A phase under version 2 of the graders\' rules')
+    assert.match(four, /a fourth/)
+    assert.match(four, /planted faults/)
+    assert.ok(four.includes(`twelve tests, and for nine tasks the smallest adjusted p-value is ${smallest(12, 9)}`), four)
+    assert.ok(four.includes(smallest(24, 9)), 'all six pairs')
+    assert.ok(four.includes(`six tasks at most, and there it is at least ${smallest(12, 6)}`), four)
   })
 
   test('every source carries a mark', () => {
@@ -789,9 +822,11 @@ describe('docs/operator-guide.md: the next run, the open tasks', () => {
     }
   })
 
+  const packs = GUIDE.slice(GUIDE.indexOf('### Add the packs to `open-tasks-opus-5-6`'), GUIDE.indexOf('### The packs comparison'))
+
   // operator-guide: The packs join the sixteen rows
   test('adding the packs checks for the sixteen rows first, then probes, runs, judges and reports', () => {
-    const text = GUIDE.slice(GUIDE.indexOf('### Add the packs to `open-tasks-opus-5-6`'), GUIDE.indexOf('### The packs comparison'))
+    const text = packs
     const order = [/must print 16/, /grep -c '"phase":"open-tasks-opus-5-6"' results\/runs\.jsonl/, /probe\.mjs mattpocock-chain/, /bin\/run\.mjs open-tasks-opus-5-6/, /bin\/judge\.mjs open-tasks-opus-5-6/, /bin\/report\.mjs open-tasks-opus-5-6/]
     let from = 0
     for (const pattern of order) {
@@ -799,6 +834,32 @@ describe('docs/operator-guide.md: the next run, the open tasks', () => {
       assert.notEqual(hit, -1, `nothing matches ${pattern} in its place`)
       from += hit + 1
     }
+  })
+
+  // operator-guide: The packs need an earlier commit
+  test('the packs run from the last commit that can run their phase: main refuses it, and the way back to main comes after the report', () => {
+    const order = [/`main` no longer runs this phase/, /^\s*runner\$ tar .*\bruns results probes$/m, /^\s*runner\$ git fetch origin && git checkout a701718$/m, /must print 16/, /bin\/report\.mjs open-tasks-opus-5-6/, /`git switch main`/]
+    let from = 0
+    for (const pattern of order) {
+      const hit = packs.slice(from).search(pattern)
+      assert.notEqual(hit, -1, `nothing matches ${pattern} in its place`)
+      from += hit + 1
+    }
+    assert.ok(!fencedBlocks(packs.split('\n')).some(block => /reset --hard/.test(block.text)), 'a block of the section resets to a commit that cannot run the phase')
+  })
+
+  test('every place that sends a reader to the 12 pack runs names the commit they need', () => {
+    const next = GUIDE.slice(GUIDE.indexOf('### The next run'), GUIDE.indexOf('## 1. Get the code'))
+    const fair = GUIDE.slice(GUIDE.indexOf('### The fair tasks'), GUIDE.indexOf('### Add the packs to'))
+    const lineOf = (text, pattern) => text.split('\n').find(line => pattern.test(line)) ?? assert.fail(`no line matches ${pattern}`)
+    for (const [what, line] of [
+      ['the table of the next run', lineOf(next, /^\| `open-tasks-opus-5-6` \|/)],
+      ['the paragraph under it', lineOf(next, /runs only those 12/)],
+      ['the note of the fair tasks', lineOf(fair, /^\*\*Finish `open-tasks-opus-5-6` first/)],
+      ['the changelog', lineOf(read('CHANGELOG.md'), /12 runs are left of 28/)],
+      ['README.md', lineOf(read('README.md'), /#add-the-packs-to-open-tasks-opus-5-6/)],
+    ]) assert.ok(line.includes('`a701718`'), `${what} does not name the commit`)
+    assert.match(fair, /fair tasks need `main`/)
   })
 
   test('the backup comes before the reset, and says why not to pull', () => {

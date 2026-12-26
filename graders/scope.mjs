@@ -2,6 +2,7 @@
 // task's allowed globs. Paths on the canonical artifact list (lib/artifact-paths.mjs) are excluded
 // from every count here and returned as `artifactPaths`; the artifacts criterion that records
 // their files and bytes is built from that list by lib/grade-run.mjs. Diff-only, executes nothing.
+// In a run that started without its living specs, every path under a withheld directory is one too.
 //
 // The out-of-scope files and lines are also recorded as `scopeClasses` (design D26): spec edits
 // (under openspec/specs/), version bumps (the project's package.json with only its `version`
@@ -38,9 +39,10 @@ function isVersionBump(file) {
  * @param {{ dir: string, base: string, allowed: string[], target?: object, diff?: object[] }} o
  *   `allowed` is the task's `allowed.txt` as a glob list (`parseGlobList`); `target` names the
  *   project directory whose package.json a version bump is read from (default the checkout root);
- *   `rules` is the version of the graders' rules the run was made under (lib/conditions.mjs).
+ *   `rules` is the version of the graders' rules the run was made under (lib/conditions.mjs);
+ *   `withheldDirs` are the living-spec directories the run started without (default none).
  */
-export function gradeScope({ dir, base, allowed, target, diff, rules = 1 }) {
+export function gradeScope({ dir, base, allowed, target, diff, rules = 1, withheldDirs = [] }) {
   const id = 'scope'
   let files
   try {
@@ -55,7 +57,7 @@ export function gradeScope({ dir, base, allowed, target, diff, rules = 1 }) {
   const outOfScopePaths = []
   const artifactPaths = []
   for (const file of files) {
-    if (isArtifactPath(file.path)) {
+    if (isArtifactPath(file.path, withheldDirs)) {
       artifactPaths.push(file.path)
       continue
     }

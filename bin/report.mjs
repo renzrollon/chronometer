@@ -31,9 +31,11 @@
 // the medians, never read as zero.
 //
 // Only `ok` runs are scored (RUN_STATUS via lib/ledger.mjs). Capped, stalled, harness-failure and
-// contaminated runs are counted on every row; a capped or stalled run's hidden pass fraction is
-// shown beside the counts and is never a trial. The output is a pure function of the rows and the
-// seed: given the same ledger and seed it is byte-identical.
+// contaminated runs are counted on every row, and a capped or stalled run's hidden pass fraction is
+// shown beside the counts. In a phase graded by rules 1 it is never a trial. In a phase graded by rules 2
+// it is no trial of a pass rate or a per-arm figure, but a comparison of two arms pairs the run with the
+// result it left behind (`comparable`), and the test-strength table counts it. The output is a pure
+// function of the rows and the seed: given the same ledger and seed it is byte-identical.
 //
 // Importing this module runs nothing.
 
@@ -46,7 +48,7 @@ import { MEASUREMENT_IDS, qualityMeasuresOf, rowLacksQuality } from '../lib/chan
 import { calibrate, CALIBRATED, readLabels } from '../lib/judge-prep.mjs'
 import { JUDGE_SCHEMA, JUDGE_SCHEMA_1, readJudgeFile } from '../lib/judge-file.mjs'
 import { isScored, readRows } from '../lib/ledger.mjs'
-import { appendFocus, appendRunTables, focusComparison, modelStats, strengthStats, unfinishedStats } from '../lib/report-runs.mjs'
+import { appendFocus, appendRunTables, focusComparison, modelStats, PAIRING_NOTE, strengthStats, unfinishedStats } from '../lib/report-runs.mjs'
 import { DEFAULT_SEED, bootstrapCI, holmAdjust, median, passAt1, passPowK, pairedTaskMeans, signFlipTest } from '../lib/stats.mjs'
 import { scatterSvg } from '../lib/svg.mjs'
 import { DIMENSIONS } from '../judge/rubric.mjs'
@@ -989,6 +991,12 @@ function droppedLine(entries, nameOf) {
 const WORKFLOW_COMPLETE_NOTE =
   'workflow-complete depends on the arm\'s recipe: an arm that names a task list is judged on every task in it being checked, and any other arm on its evidence files existing.'
 
+/** What the header says about scoring. The first text is fixed, so the report of an older phase stays byte-identical. */
+const SCORING_NOTE =
+  'Only `ok` runs are scored. Capped, stalled, harness_failure and contaminated runs are counted on every row; a capped or stalled run\'s hidden pass fraction is shown beside the counts and is never a trial.'
+const SCORING_NOTE_RULES_2 =
+  'Pass rates and per-arm figures score `ok` runs only, unless a table says that it counts more. Capped, stalled, harness_failure and contaminated runs are counted on every row, and a capped or stalled run\'s hidden pass fraction is shown beside the counts. A comparison of two arms also pairs a capped or stalled run with the result it left behind, by a rule fixed before the first row. The judge scores `ok` runs only, so its records of one arm against another leave them out.'
+
 function renderMarkdown({ phase, seed, smoke, label: phaseStatus, inputs, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, focus }) {
   const lines = []
   const phaseId = phase?.id ?? 'unknown'
@@ -1005,7 +1013,8 @@ function renderMarkdown({ phase, seed, smoke, label: phaseStatus, inputs, runs, 
   lines.push('Known confounds:')
   const confounds = inputs.withheld ? [...CONFOUNDS.slice(0, 2), WITHHELD_CONFOUND] : CONFOUNDS
   for (const confound of confounds) lines.push(`- ${confound}`)
-  lines.push('', 'Only `ok` runs are scored. Capped, stalled, harness_failure and contaminated runs are counted on every row; a capped or stalled run\'s hidden pass fraction is shown beside the counts and is never a trial.', '')
+  const pairingNote = usesRules2(runs) ? PAIRING_NOTE : null
+  lines.push('', usesRules2(runs) ? SCORING_NOTE_RULES_2 : SCORING_NOTE, '')
 
   if (smoke) {
     lines.push('## Runs', '')
@@ -1056,7 +1065,7 @@ function renderMarkdown({ phase, seed, smoke, label: phaseStatus, inputs, runs, 
     )
   }
 
-  appendFocus(lines, label, focus, table)
+  appendFocus(lines, label, focus, table, pairingNote)
 
   // Comparison against vibe
   lines.push('## Comparison against vibe', '')
@@ -1065,7 +1074,7 @@ function renderMarkdown({ phase, seed, smoke, label: phaseStatus, inputs, runs, 
     `Per-task sign-flip test: each task's paired differences (arm minus vibe, same task and repetition, both scored) are averaged, then the task means are sign-flipped as whole units, two-sided. Exact enumeration up to 20 tasks, 10,000 seeded Monte Carlo flips above. Holm adjustment over the ${tested.length} comparison${tested.length === 1 ? '' : 's'} tested (every pair of arms on both metrics, the pairs without vibe included). Seed ${seed}. Minimum attainable p is 2/2^n for n tasks; a comparison whose minimum is at least 0.05 is underpowered and should be read as an effect size with its interval.`,
     ''
   )
-  if (usesRules2(runs)) lines.push('In this phase a run that stalled or was capped is paired with the result it left behind, by a rule fixed before the first row. Leaving it out would hide the runs of the arm that stops.', '')
+  if (pairingNote) lines.push(pairingNote, '')
   table(
     lines,
     'Sign-flip comparisons',
@@ -1294,7 +1303,7 @@ export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = n
   const behaviours = behaviourStats(runs, arms, tasks)
   const quality = buildQuality({ runs, arms, tasks, smoke, seed })
   const focus = smoke ? null : focusComparison(comparable(runs), { focusArm: phase?.focusArm, arms, metrics: [METRICS[0], STRENGTH_METRIC], seed })
-  const runTables = { unfinished: smoke ? null : unfinishedStats(runs, arms), strength: strengthStats(runs, arms, tasks), models: modelStats(runs, arms) }
+  const runTables = { unfinished: smoke ? null : unfinishedStats(runs, arms), strength: strengthStats(comparable(runs), arms, tasks), models: modelStats(runs, arms) }
 
   const svg = {}
   for (const task of tasks) svg[task] = plotFor(task, runs.filter(run => run.task === task), judgedData, judged)

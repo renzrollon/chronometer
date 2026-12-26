@@ -25,6 +25,7 @@ This is the first of two changes. The second adds the larger griddle task that l
 
 - Every row and `meta.json` records `livingSpecs`: `kept` or `withheld` and the directories, or null when there was nothing to keep or withhold.
 - A stored run rebuilds to the tree it started from, and grading still refuses a baseline that does not match.
+- In a withheld run, a file under a withheld directory is the workflow's own: scope counts it as an artifact, and the judge does not see it. The OpenSpec CLI writes `openspec/config.yaml` again when it starts a change in such a copy, so scope would otherwise fail only for an arm that works with OpenSpec.
 - The driver refuses, before any run: a list that names an arm outside the phase; the key without version 2 of the graders' rules; a phase in which no task has a living-spec directory; and a phase whose earlier rows record another state for the same arm and task.
 
 **The report**
@@ -52,12 +53,15 @@ None.
 - `eval-targets`: a target declares its living-spec directories and may have a note for a copy without them; the scenario that every arm's instruction text is identical is narrowed to phases that withhold nothing.
 - `arm-recipes`: the scaffold commit places the second note between the session note and the arm's block.
 - `eval-report`: the unequal-inputs statement and label, and a griddle confound that follows the rows.
+- `outcome-grading`: in a withheld run, every changed path under a withheld directory is an artifact.
+- `judged-grading`: the judge sees no file under a directory that was withheld from the run.
 
 ## Impact
 
 - **Driver:** `bin/run.mjs` (run preparation, preconditions, the row, `meta.json`), `lib/workdir.mjs` (baseline and rebuild), `lib/scaffold.mjs`, `lib/phase.mjs`, `lib/ledger.mjs`, and one new module that decides a run's state.
 - **Targets:** `lib/targets.mjs` (the new field and the second note), `targets/griddle/target.json`, a new `targets/griddle/CLAUDE.withheld.md`.
 - **Report:** `bin/report.mjs`.
-- **Unchanged on purpose:** every arm recipe, every snapshot and its id, the oracle cache, the chain probes, the oracle run, the graders, the judge, every phase file that exists, and `fair-tasks` with its plan.
+- **Grading and the judge:** `lib/artifact-paths.mjs`, `graders/scope.mjs`, `lib/grade-run.mjs`, `lib/judge-prep.mjs` and `bin/judge.mjs`, for withheld runs only.
+- **Unchanged on purpose:** every arm recipe, every snapshot and its id, the oracle cache, the chain probes, the oracle run, the grade and the judge's input of every run that is not withheld, every phase file that exists, and `fair-tasks` with its plan.
 - **Docs:** `README.md` (the phase keys), `CHANGELOG.md`.
 - **Dependencies:** none. Node standard library only.

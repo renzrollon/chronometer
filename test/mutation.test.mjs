@@ -3,7 +3,7 @@
 
 import { after, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -51,12 +51,59 @@ describe('planting a fault', () => {
     for (const still of ["import { a1 } from './b2.mjs'", 'const f = (x: Array<string>) => x', "throw new Error('1 && 2')", 'type T = { n: 1 }', 'const h2 = v3.x4']) assert.deepEqual(all(still), [], still)
   })
 
+  const placesIn = (path, lines) => candidates({ path, text: lines.join('\n'), lines: lines.map((_, i) => i + 1) }).map(fault => `${fault.line} ${fault.rule}: ${fault.from}`)
+  const TYPES = [
+    'export interface Reply<T = { n: 1 }> extends Base<{ n: 2 }> {',
+    '  kind: 3',
+    '  open: true',
+    '  inner: { code: 200 | 404 }',
+    '}',
+    'export type Result =',
+    '  | { ok: true; status: 200 }',
+    '  | {',
+    '      ok: false',
+    '      status: 401',
+    '    }',
+    "type Level = 'low'",
+    'const limit = 5',
+    'type Check = (grams: 1) =>',
+    '  true'
+  ]
+
+  it('plants nothing in a type, however many lines it takes, and still plants in the logic beside it', () => {
+    assert.deepEqual(placesIn('src/a.ts', [
+      ...TYPES,
+      'export function check(grams: number, level?: 7): 200 | 404 {',
+      '  const most = limit as 6',
+      '  if ((grams as number) > most && !level) return 200',
+      '  return 404',
+      '}'
+    ]), ['13 number: 5', '18 boundary: >', '18 logic: &&', '18 number: 200', '18 negation: !', '18 guard: ((grams as number) > most && !level)', '19 number: 404'])
+  })
+
+  it('leaves the type declarations out where the types cannot be stripped, and plants as before in plain code', () => {
+    assert.deepEqual(placesIn('src/a.tsx', [...TYPES, 'export const Box = ({ size }: Props) => (size === 1 ? <b>one</b> : null)']), ['13 number: 5', '16 equality: ===', '16 number: 1'])
+    assert.deepEqual(placesIn('src/a.ts', [...TYPES, 'enum Size { Small = 2 }']), ['13 number: 5', '16 number: 2'], 'an enum is code, and Node cannot strip a file that has one')
+    assert.deepEqual(placesIn('src/a.mjs', ['const type = pick(1)', 'const kind = type === 2', '{ const interface1 = 3 }']), ['1 number: 1', '2 equality: ===', '2 number: 2', '3 number: 3'])
+  })
+
   it('chooses the same faults every time, and refuses a file that has changed', () => {
     const text = Array.from({ length: 30 }, (_, i) => `const v${i} = n === ${i}`).join('\n')
     const chosen = sample(all(text), 10)
     assert.equal(chosen.length, 10)
     assert.deepEqual(sample([...all(text)].reverse(), 10), chosen)
     assert.throws(() => applyFault('something else', chosen[0]), /no longer holds/)
+  })
+
+  it('a change is called invalid only where the file could be read before it', async () => {
+    const { parses } = await import('../lib/mutation-run.mjs')
+    const plain = 'export const limit: number = 3\nexport function over(n: number): boolean {\n  return n > limit\n}\n'
+    assert.equal(parses('src/a.ts', plain, plain), true)
+    assert.equal(parses('src/a.ts', plain.replace('n > limit', 'n > > limit'), plain), false, 'a change that breaks the syntax')
+    // Right TypeScript that Node's stripper refuses: the file is unreadable before any fault, so no fault of it is called invalid.
+    const withEnum = 'export enum Kind { A, B }\n' + plain
+    assert.equal(parses('src/b.ts', withEnum.replace('n > limit', 'n >= limit'), withEnum), null)
+    assert.equal(parses('src/c.mjs', 'export const x = 1 >\n', 'export const x = 1\n'), null, 'not a kind of file it strips')
   })
 
   it('leaves a fault that could not be judged out of the score, and counts it', () => {
@@ -104,6 +151,68 @@ describe('running the arm\'s tests on each fault', () => {
     assert.match(red.reason, /not green on its own code/)
     const plain = await measureRun(trees({ 'src/names.mjs': "export const name = 'x'\n" }))
     assert.deepEqual([plain.status, plain.candidates], ['unobserved', 0])
+  })
+
+  it('the time limit is taken with a suite in every tree at once, and a suite that is red in any of them has no score', async () => {
+    const files = { 'src/low.mjs': SOURCE, 'test/low.test.mjs': testFile("test('low', () => assert.equal(low(1, 500), true))") }
+    // Green only once a suite has started in the other tree too, and each start leaves a line behind.
+    const meet = 'echo x >> calls; : > "$HOME/up-$(basename "$PWD")"; n=0; until [ -e "$HOME/up-t0" ] && [ -e "$HOME/up-t1" ]; do n=$((n+1)); [ $n -lt 50 ] || exit 1; sleep 0.1; done; [ ! -e red ] && node --test'
+    const pkg = JSON.stringify({ type: 'module', scripts: { test: meet } })
+    const homeOf = name => { const dir = join(TMP, name); mkdirSync(dir); return { ...process.env, HOME: dir } }
+    const calls = dir => readFileSync(join(dir, 'calls'), 'utf8').trim().split('\n').length
+
+    const loaded = trees({ ...files, 'package.json': pkg })
+    const record = await measureRun({ ...loaded, max: 1, parentEnv: homeOf('home-meet') })
+    assert.deepEqual([record.status, record.planted, record.timeouts], ['observed', 1, 0], record.reason)
+    assert.deepEqual(loaded.trees.map(calls).sort(), [2, 3], 'two green runs in each tree, then the one fault')
+
+    const half = trees({ ...files, 'package.json': pkg })
+    writeFileSync(join(half.trees[1], 'red'), '')
+    const red = await measureRun({ ...half, max: 1, parentEnv: homeOf('home-red') })
+    assert.deepEqual([red.status, red.planted], ['unobserved', 0])
+    assert.match(red.reason, /not green on its own code/)
+  })
+
+  it('a fault that a run past its time limit notices counts as caught, and is counted apart', async () => {
+    // One more per step never meets an odd number, so that fault loops for ever; the other two end.
+    const steps = 'export function steps(n) {\n  let i = 0\n  while (i !== n) i += 1\n  return i\n}\n'
+    const loop = trees({ 'src/steps.mjs': steps, 'test/steps.test.mjs': "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { steps } from '../src/steps.mjs'\ntest('steps', () => assert.equal(steps(3), 3))\n" })
+    const record = await measureRun({ ...loop, limitOf: slowestMs => slowestMs * 3 + 2000 })
+    assert.deepEqual([record.planted, record.caught, record.timeouts], [3, 2, 1], JSON.stringify(record))
+  })
+
+  it('a source file that is a link is left out and counted, and what it leads to is never changed', async () => {
+    const outside = join(TMP, 'outside.mjs')
+    const text = 'export const most = (a, b) => (a >= b ? a : b)\n'
+    writeFileSync(outside, text)
+    const linked = trees({ 'src/low.mjs': SOURCE, 'test/low.test.mjs': testFile("test('low', () => assert.equal(low(1, 500), true))") })
+    for (const dir of linked.trees) {
+      symlinkSync(outside, join(dir, 'src/most.mjs'))
+      git(dir, ['add', '-A'])
+      git(dir, ['commit', '-q', '-m', 'link'])
+    }
+    // The suite writes down what it sees of the linked file, so a fault that is put back is seen too.
+    const seen = join(TMP, 'seen')
+    for (const dir of linked.trees) writeFileSync(join(dir, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: `cat '${outside}' >> '${seen}'; node --test` } }))
+    const record = await measureRun({ ...linked, diffText: readDiffText(linked.trees[0], linked.base) })
+    assert.deepEqual([record.status, record.skippedLinks], ['observed', 1])
+    assert.ok(record.missed.every(fault => fault.path === 'src/low.mjs'), JSON.stringify(record.missed))
+    assert.equal(readFileSync(outside, 'utf8'), text)
+    assert.deepEqual([...new Set(readFileSync(seen, 'utf8').trim().split('\n'))], [text.trim()])
+    assert.ok(existsSync(join(linked.trees[0], 'src/most.mjs')))
+  })
+
+  it('a file below a linked directory is left out too', async () => {
+    const outsideDir = join(TMP, 'outside-dir')
+    mkdirSync(outsideDir)
+    writeFileSync(join(outsideDir, 'most.mjs'), 'export const most = (a, b) => (a >= b ? a : b)\n')
+    const linked = trees({ 'src/far/most.mjs': 'export const most = (a, b) => (a >= b ? a : b)\n' })
+    for (const dir of linked.trees) {
+      rmSync(join(dir, 'src/far'), { recursive: true })
+      symlinkSync(outsideDir, join(dir, 'src/far'))
+    }
+    const record = await measureRun(linked)
+    assert.deepEqual([record.status, record.candidates, record.skippedLinks], ['unobserved', 0, 1])
   })
 
   it('on vitest only the tests that reach the file run, and the file is one quoted word', () => {

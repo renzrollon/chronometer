@@ -105,8 +105,8 @@ The running section SHALL state that the driver itself runs each arm's workflow 
 ### Requirement: Explains the results
 The reading section SHALL explain:
 - each report section, the quality section among them;
-- the run statuses and which are scored;
-- every criterion and what pass, fail, `measured`, unobserved and n/a mean for it;
+- the run statuses and which are scored, with the exception that version 2 of the graders' rules makes for a comparison of two arms;
+- every criterion and what pass, fail, `measured`, unobserved and n/a mean for it, and what version 2 of the graders' rules changes;
 - the `underpowered`, `uncalibrated`, `chosen afterwards`, `partial` and `smoke` labels;
 - where each per-run file lives, `judge.1.json` included;
 - what the judge is given, and that its list of unmet requirements is information only.
@@ -120,6 +120,10 @@ It SHALL show `bin/summary.mjs` as the per-run reading.
 #### Scenario: A measurement is not explained as a pass
 - **WHEN** the guide test reads the row of the criteria table that holds `complexity`
 - **THEN** that row holds every id of the harness's list of measurements and the word `measured`, and no other row holds one of those ids
+
+#### Scenario: Version 2 of the graders' rules is explained
+- **WHEN** a reader reads the results of a phase that has `graderRules` 2
+- **THEN** the guide says, below the criteria table, how `own-suite`, `integrity` and `scope` differ under it, and at the status table that a comparison of two arms also pairs a capped or stalled run with the result it left behind
 
 #### Scenario: The guide says what the judge sees
 - **WHEN** the guide test reads the reading section
@@ -167,11 +171,16 @@ The guide SHALL tell the operator to read every behaviour that the pilot left un
 - **THEN** the guide says not to, because the test would be fitted to the arms' answers
 
 ### Requirement: The guide adds the packs to the phase that has rows
-The guide SHALL have a section that adds the three pack arms to `open-tasks-opus-5-6`. It SHALL check that the sixteen rows are on the runner before anything is paid for, SHALL give the probes of the packs, the run, the judge and the report, and SHALL say that the judge scores every task again and that no other condition may change.
+The guide SHALL have a section that adds the three pack arms to `open-tasks-opus-5-6`. It SHALL say first that `main` no longer runs that phase and why, and SHALL have the runner check out commit `a701718`, the last one whose `interlock` recipe is that of the sixteen rows. It SHALL check that the sixteen rows are on the runner before anything is paid for, SHALL give the probes of the packs, the run, the judge and the report, and SHALL say that the judge scores every task again and that no other condition may change.
 
 #### Scenario: The packs join the sixteen rows
 - **WHEN** the guide test reads that section
 - **THEN** it finds, in this order: the count of the rows, which must be 16; the probes; the run; the judge; and the report
+
+#### Scenario: The packs need an earlier commit
+- **WHEN** the guide test reads that section
+- **THEN** it finds, in this order: that `main` no longer runs the phase; the archive of old results; the checkout of `a701718`; the count of the rows; the report; and the return to `main`
+- **AND** the table of the next run, the text under it, the note of the fair tasks, the changelog entry and `README.md` name that commit wherever they send a reader to the 12 runs
 
 ### Requirement: The packs are prepared by their probes
 The closing section SHALL give every probe the packs arms declare, the chains with the cap flags, and SHALL say that no phase ceiling covers a probe. It SHALL give the worst case at those flags: 200 USD for `spec-kit-chain`, 110 USD for `superpowers-chain` and 160 USD for `mattpocock-chain`.

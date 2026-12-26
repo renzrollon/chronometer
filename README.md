@@ -283,7 +283,7 @@ Setup, the next run, reading the results and cleanup are in [`docs/operator-guid
 7. `node bin/judge.mjs <phase id>`, then `node bin/report.mjs <phase id>`.
 8. Copy `runs/`, `results/` and `probes/` out, then `node bin/clean.mjs --state --yes`.
 
-The next run is the open tasks on Opus 5.6 (`open-tasks-pilot-opus-5-6`, then `open-tasks-opus-5-6`): the guide is written around it. Its first four arms are done, and [the guide adds `spec-kit`, `superpowers` and `mattpocock`](docs/operator-guide.md#add-the-packs-to-open-tasks-opus-5-6) to the same phase. The three-way comparison (`three-way-smoke`, then `three-way`) is finished; see `docs/three-way-results.md`. The packs comparison of `vibe`, `spec-kit`, `superpowers` and `mattpocock` (`packs-smoke`, then `packs`) is in [the guide's last section](docs/operator-guide.md#the-packs-comparison). Its probes come first.
+The next run is the open tasks on Opus 5.6 (`open-tasks-pilot-opus-5-6`, then `open-tasks-opus-5-6`): the guide is written around it. Its first four arms are done, and [the guide adds `spec-kit`, `superpowers` and `mattpocock`](docs/operator-guide.md#add-the-packs-to-open-tasks-opus-5-6) to the same phase, from commit `a701718`, because `main` pins a newer `interlock` and can no longer run it. The three-way comparison (`three-way-smoke`, then `three-way`) is finished; see `docs/three-way-results.md`. The packs comparison of `vibe`, `spec-kit`, `superpowers` and `mattpocock` (`packs-smoke`, then `packs`) is in [the guide's last section](docs/operator-guide.md#the-packs-comparison). Its probes come first.
 
 The plan-mode pair (`phases/plan-mode-smoke.json`, then `phases/plan-mode-vs-vibe.json`) is finished too; its checks are in `docs/workflow-test-plan.md`.
 
@@ -352,7 +352,7 @@ A stored run lives in `runs/<stamp>/<task>/<arm>/<rep>/`:
 
 ### Outcomes
 
-Every run that finishes ends with exactly one status and gets exactly one row in `results/runs.jsonl`. A run stopped by a usage limit or an interrupt gets none (see "Resume and interruption"). When several statuses apply, the run takes the first that applies, in this order: `contaminated`, `harness_failure`, `capped`, `stalled`, `ok`. Only `ok` runs are scored. The others are counted, and a capped or stalled run's hidden pass fraction is shown, but it is never a trial.
+Every run that finishes ends with exactly one status and gets exactly one row in `results/runs.jsonl`. A run stopped by a usage limit or an interrupt gets none (see "Resume and interruption"). When several statuses apply, the run takes the first that applies, in this order: `contaminated`, `harness_failure`, `capped`, `stalled`, `ok`. Only `ok` runs are scored. The others are counted, and a capped or stalled run's hidden pass fraction is shown, but it is never a trial. Version 2 of the graders' rules makes one exception: a comparison of two arms also pairs a capped or stalled run with the result it left behind.
 
 | Status | Reason prefixes |
 |---|---|

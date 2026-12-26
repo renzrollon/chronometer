@@ -24,7 +24,7 @@ See `proposal.md` for the motivation. What shapes the approach:
 **Non-Goals:**
 
 - Separating the effect of the workflow from the effect of the specs. This change makes the control possible (an empty list); running it is for the next change.
-- Changing a grader, the judge, an arm recipe, a snapshot or a probe.
+- Changing an arm recipe, a snapshot or a probe, or the grade or the judge's input of a run that is not withheld. A withheld run is the one exception (D27): the files it writes under a withheld directory are its workflow's own.
 - Withholding anything on kettle.
 
 ## Decisions
@@ -184,7 +184,8 @@ The value whose meaning changes is the tree behind `baseline`: it was a function
 | `bin/probe.mjs:740`, `lib/grade-run.mjs:474` | unchanged, whole snapshot on purpose (D9) |
 | `writeBundle` (`lib/workdir.mjs:192`) | unchanged: the prerequisite is whatever `baseline` is |
 | graders that read the snapshot directory | unchanged, guarded by decision 5 |
-| the judge (`readOriginals`, `bin/judge.mjs:532`) | unchanged: it reads the snapshot's version of any changed path, not only declared ones, but `originalPolicy` (`lib/judge-prep.mjs:325`) admits code files only and leaves out the living specs |
+| the judge (`readOriginals`, `bin/judge.mjs:532`) | for a run that is not withheld, unchanged: it reads the snapshot's version of any changed path, not only declared ones, but `originalPolicy` (`lib/judge-prep.mjs:325`) admits code files only and leaves out the living specs. For a withheld run it is given the run's withheld directories and shows nothing under them (D27) |
+| `gradeScope` (`graders/scope.mjs`) | for a withheld run, a changed path under a withheld directory is an artifact and is left out of every scope count (D27); for every other run, unchanged |
 | tests that call `initBaseline` or `createWorkdir` | unchanged: the new argument is optional |
 
 ### 10. Tests and existing pins (D6)
@@ -211,6 +212,8 @@ The flow crosses five capabilities, which is where a journey would help a review
 - **A withheld `openspec` or `interlock` arm starts with no OpenSpec project** → checked on 2026-12-23 without a model, on throwaway trees that never held the folder, with OpenSpec 2.3.0 and the CLI of the installed Interlock 1.27.0 package:
   - the `openspec` arm's install command exits 0 and leaves the same seven skills with and without the folder, and leaves an existing spec file as it was;
   - `openspec new change`, which `/interlock:spec` calls, creates `openspec/` itself when there is none, and `status`, `instructions`, `validate` and `archive` then work, as do `interlock validate`, `interlock review brief` and `interlock gate`.
+  - that command also writes `openspec/config.yaml` when the copy has none (seen again on 2026-12-24 with OpenSpec 2.3.0 on a throwaway tree). The file is in the arm's graded diff, under no allowed path, so scope would fail for an arm that works with OpenSpec and for no other. D27 answers it: in a withheld run every changed path under a withheld directory counts as an artifact, and the judge does not see it.
+  - not covered by D27: the measures of the added code (`lib/change-quality.mjs`, `graders/static.mjs`) still leave out the canonical artifact paths only. They read code files, and a withheld directory of living specs holds none, so a run would have to write a code file under `openspec/` and outside `openspec/changes/` to be counted there.
 
   What no check covers: a model-driven run of either chain from such a tree. The chain probes start from a whole snapshot (D9), so a `pass` verdict says nothing about it. No phase of this change withholds from either arm. The first phase that does, the control of D12, must run one repetition of each and read it before it runs more; that is an input to the second change. It is not refused here, because the control needs exactly that phase (D26).
 - **The second note is not in any recipe hash** → the same holds for the session note today. An edit after a phase has rows is prevented by convention only.

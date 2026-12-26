@@ -70,3 +70,13 @@ Each task below runs its own part of `test/living-specs.test.mjs` alone with `--
 ## 5. The whole change
 
 - [x] 5.1 Run `npm test` and see every test pass. Then check that no tracked or new file of this change names another repository of the owner's: `git grep --untracked -n -i -E` over the folder names of the owner's other checkouts finds nothing in the files this change added or edited, `openspec/changes/withhold-living-specs/` included. Report both results.
+
+## 6. Review fixes
+
+Findings of the code review of 2026-12-24. This section edits `graders/`, which the rules at the top leave out: the review showed that a withheld run could not be graded fairly without it. The living specs of `outcome-grading` are edited in place where a fix concerns the graders' rules and not this change (6.4, 6.5).
+
+- [x] 6.1 `isArtifactPath` in `lib/artifact-paths.mjs` takes the directories withheld from a run (default none) and is the one place that says a path under one is an artifact. `gradeScope` in `graders/scope.mjs` takes them as `withheldDirs`. `gradeRun` in `lib/grade-run.mjs` reads them from `meta.json` with `withheldDirs` of `lib/living-specs.mjs`; its artifacts criterion follows from scope's list [outcome-grading: Files under a withheld directory are artifacts]. Verify: "The grade and the judge's input of a withheld run" in `test/living-specs.test.mjs` passes.
+- [x] 6.2 `stripArtifactHunks`, `prepareDiff` and `originalPolicy` in `lib/judge-prep.mjs` take the same list, and `prepareJudgeBatch` reads it from each run. In `bin/judge.mjs`, `loadRun` sets it from the row, or from `meta.json` when the row has no such field, and `readOriginals` takes it [judged-grading: The judge does not see a withheld directory]. Verify: the same part of `test/living-specs.test.mjs`, and "shows the judge nothing under a directory that was withheld from the run" in `test/judge-targets.test.mjs`.
+- [x] 6.3 Add the two delta specs, `specs/outcome-grading/spec.md` and `specs/judged-grading/spec.md`, and name both capabilities in `proposal.md`. Verify: `openspec validate withhold-living-specs --strict`.
+- [x] 6.4 `diffViolations` in `graders/integrity.mjs` no longer skips a whole line that holds `test.setTimeout(`. `timedText` takes the name off that call alone, so a sleep or a bound port on the same line is found under rules 2 [living outcome-grading: Grader rules by version]. Verify: "the call that sets the time limit hides nothing else on its line under rules 2" in `test/run-conditions.test.mjs`.
+- [x] 6.5 State at `gradeOracle` in `lib/grade-run.mjs`, and in the living spec, that the oracle grade always uses rules 1 and why. No behaviour changes [living outcome-grading: Grader rules by version].

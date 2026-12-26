@@ -468,13 +468,19 @@ The complexity measures SHALL load `eslint-plugin-sonarjs` and `@typescript-esli
 
 ### Requirement: Grader rules by version
 A phase MAY name `graderRules`: 1, which is what a phase without the key gets, or 2. The driver SHALL write the version into the run's `meta.json`, and the graders SHALL read it there, so a regrade uses the rules the run was made under. Under version 2, and only there:
-- integrity SHALL NOT count a line that opens a test when the same hunk adds that line again with another title only, nor a call that sets the test runner's own time limit (`test.setTimeout(...)`). A lost or changed assertion, a skipped test and a timer SHALL still fail;
+- integrity SHALL NOT count a line that opens a test when the same hunk adds that line again with another title only, nor a call that sets the test runner's own time limit (`test.setTimeout(...)`). A lost or changed assertion, a skipped test, a timer and a bound port SHALL still fail, on the line of such a call too;
 - scope SHALL record version bumps and edits of the living specs in their classes and SHALL fail only for other edits outside the allowed paths;
 - the arm's own suite SHALL run five times. Own-suite SHALL pass only when every run is green, and SHALL record how many were red and the names of the failing tests.
+
+The oracle grade of a task (see `task-catalog`) SHALL use version 1 whatever version the phase names, so it runs the reference suite once.
 
 #### Scenario: A stored run keeps its rules
 - **WHEN** a run whose `meta.json` names no version is graded again
 - **THEN** its integrity, scope and own-suite verdicts are those of version 1
+
+#### Scenario: A time limit hides nothing on its line
+- **WHEN** a run graded under version 2 adds the test line `test.setTimeout(9000); await new Promise(r => setTimeout(r, 5000))`
+- **THEN** integrity is `fail` and names the line, and a line that holds only `test.setTimeout(9000)` is no violation
 
 #### Scenario: A suite that fails now and then
 - **WHEN** an arm's suite is red in one of five runs under version 2
@@ -483,9 +489,14 @@ A phase MAY name `graderRules`: 1, which is what a phase without the key gets, o
 ### Requirement: Mutation score
 `node bin/mutation.mjs <phase | run-dir>` SHALL say how much an arm's own tests would notice. For each stored run it SHALL rebuild the tree the arm left, plant one small fault at a time in the production lines the arm added, run the arm's own tests, and write `mutation.json` beside `meta.json` with the faults planted, those noticed and the place of each one missed. It makes no model call, and it executes run code, so it SHALL refuse to run off a disposable runner.
 - A fault SHALL change one token on one added line: a comparison, a logical operator, a sign, a boolean, a whole number, a negation, or a guard that never fires. None SHALL be planted in a string, a comment, a regular expression, an import or a type.
-- At most 40 faults per run SHALL be planted, chosen by a hash of what each one is, so the same code always gets the same faults.
+- An `interface` or `type` declaration SHALL be left out over every line it takes, on every Node. In a `.ts`, `.mts` or `.cts` file that Node can strip the types of, a type anywhere else SHALL be left out too: an annotation, a return type, an `as` assertion. Where Node cannot strip the file, a `.tsx` or one with an enum, only the declarations are left out.
+- At most 40 faults per run SHALL be planted, chosen by a hash of what each one is, so the same code always gets the same faults. `--max` SHALL lower that number and never raise it: a value above 40 is a usage error, exit 2.
+- An added file that is a symbolic link, or that lies behind one, SHALL be neither read nor changed. The record SHALL count these files as `skippedLinks`.
 - On a `vitest` target the tests that reach the changed file SHALL run; on `node-test`, the arm's whole suite.
 - A suite that is not green twice on the arm's own code, or an added change with nothing to plant a fault in, SHALL leave the score `unobserved` with the reason.
+- Where several faults run at once, each in a tree of its own, the green runs SHALL run in every one of those trees at once too. A suite red in any of them is not green. The time limit of a run on a fault SHALL come from the slowest green run, so it is taken under the load it is applied under.
+- A run on a fault that is ended by the time limit SHALL count as noticed, because a fault may make a loop never end. The record SHALL count these as `timeouts`, so a reader can see how much of a score the clock decided.
+- SIGINT or SIGTERM SHALL end every test process under way, remove the scratch trees, write no `mutation.json` for the run under way, and exit 130 or 143.
 
 #### Scenario: Two suites over the same code
 - **WHEN** one arm's tests check the edges of a rule and another's check one value inside it, over the same source
@@ -494,3 +505,31 @@ A phase MAY name `graderRules`: 1, which is what a phase without the key gets, o
 #### Scenario: A red suite has no score
 - **WHEN** the arm's own suite fails on the arm's own code
 - **THEN** the score is `unobserved`, not 100%
+
+#### Scenario: Literal types beside logic
+- **WHEN** an arm adds a `.ts` file with an interface and a union of object types over several lines, a function that returns `200 | 404` as its type, an `as 5`, and an `if` with a comparison
+- **THEN** faults are planted in the `if` and in the numbers the code returns, and none in the types
+
+#### Scenario: A file whose types cannot be stripped
+- **WHEN** an arm adds a `.tsx` file with an interface over several lines and a comparison
+- **THEN** the comparison gets its faults and the interface gets none
+
+#### Scenario: More faults than the cap
+- **WHEN** the command is given `--max 41`
+- **THEN** it exits 2 with a message that names 40, and measures nothing
+
+#### Scenario: A suite that is red only under load
+- **WHEN** faults run in four trees at once, and the arm's own suite fails in one of the four on the arm's own code
+- **THEN** the score is `unobserved`
+
+#### Scenario: A fault that makes a loop never end
+- **WHEN** a planted fault makes the arm's code loop for ever and the run on it is ended by the time limit
+- **THEN** the fault counts as noticed, and `timeouts` is 1
+
+#### Scenario: A linked source file
+- **WHEN** an arm adds a file under the production paths that is a symbolic link to a file outside the tree
+- **THEN** no fault is planted through it, the file it leads to is never changed, and `skippedLinks` is 1
+
+#### Scenario: An interrupt
+- **WHEN** the operator presses Ctrl-C while the arm's tests run on a fault
+- **THEN** no process of those tests is left, the scratch trees are gone, the run has no `mutation.json`, and the command exits 130

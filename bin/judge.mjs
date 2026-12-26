@@ -99,6 +99,7 @@ import {
   prepareJudgeBatch
 } from '../lib/judge-prep.mjs'
 import { readRows } from '../lib/ledger.mjs'
+import { withheldDirs } from '../lib/living-specs.mjs'
 import { assertClaudeCli } from '../lib/phase.mjs'
 import { assertScratchRootOutside, realish, runProtectedRoots } from '../lib/scratch.mjs'
 import { createConfigDir } from '../lib/workdir.mjs'
@@ -211,15 +212,18 @@ function transcriptText(dir, max = FRICTION_MAX_CHARS) {
 
 /**
  * A ledger row as prepareJudgeBatch reads it: `{ id, task, rep, arm, status, modelUsage, diff,
- * transcript }`, plus the run's directory. A missing modelUsage or diff stays null, which the
- * batch turns into an excluded reason; nothing is guessed. The transcript is read only when asked.
+ * transcript, withheldDirs }`, plus the run's directory. A missing modelUsage or diff stays null, which
+ * the batch turns into an excluded reason; nothing is guessed. The transcript is read only when asked.
+ * `withheldDirs` are the living-spec directories the run started without, from the row's `livingSpecs`,
+ * or from meta.json when the row has no such field; a malformed record is refused.
  */
 export function loadRun(row, { runsDir, root = ROOT, friction = false } = {}) {
   const dir = runDirOf(row, runsDir, root)
-  const run = { id: runIdOf(row), task: row.task, rep: row.rep, arm: row.arm, status: row.status, startedAt: row.startedAt ?? null, dir, modelUsage: null, diff: null, transcript: null }
+  const run = { id: runIdOf(row), task: row.task, rep: row.rep, arm: row.arm, status: row.status, startedAt: row.startedAt ?? null, dir, modelUsage: null, diff: null, transcript: null, withheldDirs: [] }
   if (!dir || !existsSync(dir)) return run
   run.modelUsage = row.modelUsage && typeof row.modelUsage === 'object' ? row.modelUsage : modelUsageFromSteps(dir)
   run.diff = tryRead(join(dir, 'diff.patch'))
+  run.withheldDirs = withheldDirs(row.livingSpecs === undefined ? tryJson(join(dir, 'meta.json'))?.livingSpecs : row.livingSpecs)
   if (friction) run.transcript = transcriptText(dir)
   return run
 }
@@ -527,13 +531,14 @@ export function resolveTaskFiles({ root, tasks }) {
  * `prepareJudgeBatch`: `{ path: text }`, or `{ path: null }` for a file that is not text. A file
  * the snapshot lacks is left out (a file the run adds has none), a path that is not safe or not a
  * source file is never read (see `originalPolicy`), and nothing but a regular file is read. A file
- * over the size cap is still returned, so the prompt can name it as not shown.
+ * over the size cap is still returned, so the prompt can name it as not shown. `withheldDirs` are the
+ * run's (`loadRun`): nothing under one is read.
  */
-export function readOriginals({ snapshotDir, diff, cache = new Map() }) {
+export function readOriginals({ snapshotDir, diff, withheldDirs = [], cache = new Map() }) {
   const originals = {}
   if (typeof diff !== 'string' || !snapshotDir) return originals
-  for (const path of changedPaths(stripArtifactHunks(diff))) {
-    if (!originalPolicy(path).include) continue
+  for (const path of changedPaths(stripArtifactHunks(diff, { withheldDirs }))) {
+    if (!originalPolicy(path, { withheldDirs }).include) continue
     const file = join(snapshotDir, path)
     if (!cache.has(file)) cache.set(file, readOriginal(file))
     const text = cache.get(file)
@@ -914,7 +919,7 @@ export async function main(argv, env = process.env) {
             conventions: entry.facts.conventions,
             description: entry.facts.description,
             ...taskFiles.get(row.task),
-            originals: readOriginals({ snapshotDir: snapshotDirOf(row.task, root, targets), diff: run.diff, cache: originalsCache })
+            originals: readOriginals({ snapshotDir: snapshotDirOf(row.task, root, targets), diff: run.diff, withheldDirs: run.withheldDirs, cache: originalsCache })
           }
         : {})
     }

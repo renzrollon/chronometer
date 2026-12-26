@@ -104,6 +104,23 @@ describe('grader rules by version', () => {
     assert.equal(integrity({ 'test/b.spec.mjs': 'await new Promise(r => setTimeout(r, 100));\n' }, 2).status, 'fail')
   })
 
+  it('the call that sets the time limit hides nothing else on its line under rules 2', () => {
+    const rules = (line, version) => integrity({ 'test/b.spec.mjs': `${line}\n` }, version).violations.map(v => v.rule)
+    for (const [line, found] of [
+      ['test.setTimeout(9000); await new Promise(r => setTimeout(r, 5000))', ['test-sleep']],
+      ['server.listen(3000) // test.setTimeout(', ['test-listen']],
+      ['test.setTimeout(9000); await sleep(500); server.listen(0)', ['test-sleep', 'test-listen']],
+      ['test.setTimeout(await sleep(500))', ['test-sleep']],
+      ['await setTimeout(500); test.setTimeout(', ['test-sleep']]
+    ]) assert.deepEqual(rules(line, 2), found, line)
+    for (const line of ['test.setTimeout(120_000)', 'test.setTimeout(\n  120_000,\n)', 'test.setTimeout(2 * (60_000))', 'const steps = [setTimeout(go, delay), test.setTimeout(9000)]']) {
+      assert.deepEqual(rules(line, 2), [], line)
+    }
+    // Rules 1 knows no such call: the limit itself is a sleep there, and stays one.
+    assert.deepEqual(rules('test.setTimeout(120_000)', 1), ['test-sleep'])
+    assert.deepEqual(rules('server.listen(3000) // test.setTimeout(', 1), ['test-listen'])
+  })
+
   it('a version bump and a living spec do not fail scope under rules 2, and are still counted; another file does', () => {
     const bumped = { 'package.json': '{\n  "version": "1.1.0",\n  "scripts": { "test": "node --test" }\n}\n', 'openspec/specs/x/spec.md': '# x\n', 'src/a.mjs': 'export {}\n' }
     const scope = (files, rules) => { const made = change({}, files); return gradeScope({ dir: made.dir, base: made.base, allowed: ['src/**'], target, rules }) }

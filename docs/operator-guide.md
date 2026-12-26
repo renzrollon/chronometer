@@ -16,10 +16,10 @@ This guide runs the next comparison, the open tasks, from an empty account to a 
 | Phase | Arms | Tasks | Runs | Estimated cost | Estimated time | Stops at |
 |---|---|---|---:|---:|---:|---:|
 | `open-tasks-pilot-opus-5-6` | `vibe` | T11, T12, T13, `griddle-7` | 4 | about $11 | about 35 minutes | $120 |
-| `open-tasks-opus-5-6` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers`, `mattpocock` | T11, T12, `griddle-7` and `griddle-5` | 28 | about $170 | about 9 hours | not in practice: $100,000, and 24 hours a step |
+| `open-tasks-opus-5-6` | `vibe`, `plan-mode`, `openspec`, `interlock` (done); `spec-kit`, `superpowers`, `mattpocock` (left, and only possible at commit `a701718`) | T11, T12, `griddle-7` and `griddle-5` | 28 | about $170 | about 9 hours | not in practice: $100,000, and 24 hours a step |
 | Judge of `open-tasks-opus-5-6` | | | 8 calls | about $60 | not measured | no ceiling |
 
-The estimates are scaled from the three-way runs, not measured. In `open-tasks-opus-5-6` the 16 runs of the first four arms are done: they took $76 and 4.2 hours, and their judge $32. The 12 runs of the packs are a guess from `openspec` and `interlock`. [Add the packs](#add-the-packs-to-open-tasks-opus-5-6) runs only those 12. Dollars are list prices. With a subscription token you pay in usage limits, not a bill.
+The estimates are scaled from the three-way runs, not measured. In `open-tasks-opus-5-6` the 16 runs of the first four arms are done: they took $76 and 4.2 hours, and their judge $32. The 12 runs of the packs are a guess from `openspec` and `interlock`. [Add the packs](#add-the-packs-to-open-tasks-opus-5-6) runs only those 12, and only from commit `a701718`: `main` pins a newer `interlock`, so there the driver refuses this phase. [The fair tasks](#the-fair-tasks) need `main`. Dollars are list prices. With a subscription token you pay in usage limits, not a bill.
 
 **Held the same for every arm:** Opus 5.6 at high effort, Claude Code 2.1.354, the same brief, a clean snapshot, an empty Claude config, no human input, the same caps and the same graders. One exception: interlock's `ship` step starts Claude itself and keeps its own effort.
 
@@ -220,7 +220,7 @@ runner$ node bin/report.mjs open-tasks-opus-5-6
 - **Every pair of arms**: *Mean diff* is *Arm* minus *Against*, so a positive cost means *Arm* cost more.
 - **Behaviours**: for the open tasks, `<met>/<total>` behaviours by kind, in place of a test count. T11 has 11, T12 has 12, T13 has 10 and `griddle-7` has 11. `griddle-5` still counts its 485 tests.
 - **Per-task**, **Per-arm** and **Per-stage**: every criterion, and the cost, time and turns of each step as median / maximum.
-- **Quality of the added code**: the size, complexity and duplication of what each run added, with size first. Three measures are compared with `vibe`: added code lines, erosion and the cloned share. They are no verdict: a run that did less adds fewer lines, so read them beside the hidden result. [`docs/code-quality.md`](code-quality.md) explains each one and how to check it by hand.
+- **Quality of the added code**: the size, complexity and duplication of what each run added, with size first. Three measures are compared with `vibe`: added code lines, erosion and the cloned share. They are no verdict: a run that did less adds fewer lines, so read them beside the hidden result. Under version 2 of the graders' rules (below) there is a fourth: the share of small planted faults that the arm's own tests notice. [`docs/code-quality.md`](code-quality.md) explains each one and how to check it by hand.
 - **Judged**: scores from 0 to 10 on six dimensions and a merge verdict. The judge reads the brief, the contract, the diffs and the original files, without knowing the arm. It scores the quality of the code. It also lists requirements it thinks a run missed. That list is information only: hidden tests stay the measure of correctness.
 - **How far the judge can be trusted**: four counts about the judge, such as how often it claims a missed requirement on a run that passed every hidden test. None is a result about an arm.
 
@@ -234,7 +234,7 @@ Labels:
 
 ### Statuses
 
-Only `ok` is scored.
+Only `ok` is scored, with one exception: under version 2 of the graders' rules (below), a comparison of two arms also pairs a `capped` or `stalled` run with the result it left behind. The judge scores `ok` runs only.
 
 | Status | Meaning |
 |---|---|
@@ -262,6 +262,12 @@ Each is `pass`, `fail`, `unobserved` (the harness could not tell, and says why) 
 | `readme-route`, `changelog` | the README route row and the changelog entry were added; `n/a` when the task needs none |
 | `artifacts`, `duplication`, `unused-exports`, `complexity`, `change-complexity`, `change-duplication` | `measured`, not judged. The first four are whole-tree numbers. `change-complexity` is the complexity of the functions the run touched, with erosion, and `change-duplication` is the share of the run's added lines that lie inside a clone. Both read only the production code the run added |
 
+**Under version 2 of the graders' rules** three rows differ. A phase asks for version 2 with `graderRules: 2` in its file, as `fair-tasks-pilot` and `fair-tasks` do. Every phase without that key has version 1, the table as it stands.
+
+- `own-suite`: the arm's own `npm test` runs five times and must pass every time. The reason says how many runs failed and names the tests.
+- `integrity`: an existing test whose title alone was changed still passes, and so does a call that sets the test runner's time limit, such as `test.setTimeout(60_000)`. A lost or changed assertion, a skipped test, and a test that waits for a fixed time or opens a port, still fail.
+- `scope`: a new version number in the project's `package.json` and an edit of the living specs (the files under `openspec/specs/`) are recorded and do not fail it. Any other change outside the allowed files still does.
+
 ### Bring the results back to your account
 
 Check first that no token reached a transcript. If `grep` names a file, nothing is packed: delete that file and make a new token.
@@ -288,7 +294,7 @@ Kettle and griddle need no reset. The harness only reads the kettle checkout and
 **What a phase leaves on the machine:**
 
 - under each phase's `workRoot` (`/tmp/chronometer-work`): `work-*`, `work-*.arm`, `chrono-materialized-*`, `chrono-oracle-*` and `doctor-*`
-- under the system temporary directory: `chrono-cfg-*`, `chrono-judge-*`, `chrono-oracle-*`, `chrono-report-*`, `chrono-jscpd-*`, `chronometer-grade` and `chronometer-probes`
+- under the system temporary directory: `chrono-cfg-*`, `chrono-judge-*`, `chrono-oracle-*`, `chrono-report-*`, `chrono-jscpd-*`, `chronometer-grade`, `chronometer-probes` and `chronometer-mutation`
 - in the checkout: `.cache/`, `runs/`, `results/` and `probes/`
 
 **The commands.** Each only lists until you add `--yes`. `--state` also deletes `.cache/`, `runs/`, `results/` and the probe outputs, so copy the results out first.
@@ -353,7 +359,7 @@ The steps are the same: `sh setup.sh <phase>`, the doctor, the probes it names, 
 
 `fair-tasks-pilot` and `fair-tasks` ask whether Interlock, after its repairs, does better than `plan-mode`, `openspec` and `vibe`. [The plan](fair-tasks-plan.md) was fixed before the first run: read it before you change anything here.
 
-**Finish `open-tasks-opus-5-6` first, packs included.** This comparison moves the `interlock` pin, and the driver refuses a phase whose arm has another recipe than its earlier rows. `node bin/report.mjs open-tasks-opus-5-6` must say 28 of 28 before the runner fetches the new pin.
+**Finish `open-tasks-opus-5-6` first, packs included.** Its 12 pack runs are possible only at commit `a701718` ([Add the packs](#add-the-packs-to-open-tasks-opus-5-6)). The fair tasks need `main`, which pins a newer `interlock`. When `node bin/report.mjs open-tasks-opus-5-6` says 28 of 28, go back to `main` and reset it (section 1).
 
 ```sh
 runner$ node bin/probe.mjs builtin-skills --phase fair-tasks --max-budget-usd 1 --max-turns 2
@@ -389,9 +395,19 @@ runner$ node bin/report.mjs fair-tasks
 
 ### Add the packs to `open-tasks-opus-5-6`
 
+**`main` no longer runs this phase.** It pins a newer `interlock` than the 16 finished runs used, and the driver refuses a phase when any of its arms has another recipe than its earlier rows. The 12 runs that are left are possible only at commit `a701718`, the last one before the pin moved.
+
 `spec-kit`, `superpowers` and `mattpocock` run in the same phase as the first four arms, so one report and one judge cover all seven. The driver skips every cell that has a row: it runs the 12 cells of the packs and leaves the other 16 as they are.
 
-1. **On the runner that ran the first 16**, back up and reset (section 1), run the setup script again (section 2; it adds `uv` 0.12.24 for `spec-kit`), then open a new login window and type the token.
+1. **On the runner that ran the first 16**, back up and check out that commit. Do not reset to `origin/main` here.
+
+   ```sh
+   runner$ cd ~/IdeaProjects/chronometer
+   runner$ tar -czf ~/chronometer-results-$(date +%F).tgz runs results probes
+   runner$ git fetch origin && git checkout a701718
+   ```
+
+   Run the setup script again (section 2; it adds `uv` 0.12.24 for `spec-kit`), then open a new login window and type the token. The checkout now holds an older copy of this guide, so go on with this page and not with that copy.
 2. **Check that the rows are there.** This must print 16. With fewer, the driver would pay for the missing runs again: copy `runs/`, `results/` and `probes/` back from the archive first.
 
    ```sh
@@ -415,6 +431,8 @@ runner$ node bin/report.mjs fair-tasks
    runner$ caffeinate -i node bin/judge.mjs open-tasks-opus-5-6
    runner$ node bin/report.mjs open-tasks-opus-5-6
    ```
+
+5. **After the report, go back to `main`** with `git switch main`. Reset it as in section 1 before you run another phase.
 
 - **A probe answers `no`:** the whole phase is refused. Take that arm out of `phases/open-tasks-opus-5-6.json` and go on with the others, or fix its recipe and probe it again. Either is possible only while the arm has no row.
 - **The judge asks about every task again.** It scores the arms of a task together, so new arms make a new group and replace the scores of the first four. The archive of step 1 keeps the old ones.

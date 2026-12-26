@@ -1116,6 +1116,23 @@ describe('judge: the judge file of schema 2', () => {
     }
   });
 
+  it('shows the judge nothing under a directory that was withheld from the run, and still shows it for a run that kept it', () => {
+    const config = ['diff --git a/openspec/config.yaml b/openspec/config.yaml', 'new file mode 100644', '--- /dev/null', '+++ b/openspec/config.yaml', '@@ -0,0 +1 @@'];
+    const plan = ['diff --git a/openspec/changes/x/tasks.md b/openspec/changes/x/tasks.md', 'new file mode 100644', '--- /dev/null', '+++ b/openspec/changes/x/tasks.md', '@@ -0,0 +1 @@'];
+    const canary = { vibe: 'WITHHELD-CONFIG-CANARY', 'plan-mode': 'KEPT-CONFIG-CANARY' };
+    const r = scenario({ diffFor: (task, arm) => diffText(inventoryHunk(`${task}-${arm}`), [...config, `+${canary[arm]}`], [...plan, '+PLAN-CANARY']) });
+    writeLedger(r, r.rows.map((row) => ({ ...row, livingSpecs: { state: row.arm === 'vibe' ? 'withheld' : 'kept', dirs: ['openspec'] } })));
+    const run = r.go();
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(r.calls().length, 2);
+    for (const call of r.calls()) {
+      const sent = JSON.stringify(call.files);
+      assert.equal(sent.match(/\+new41/g).length, 2, 'the source of both runs is there');
+      assert.match(sent, /KEPT-CONFIG-CANARY/, 'the run that kept the specs is judged as before');
+      assert.doesNotMatch(sent, /WITHHELD-CONFIG-CANARY|PLAN-CANARY/);
+    }
+  });
+
   it('asks again when what a call would be asked has changed, and reuses an answer older than that check with a word about it', () => {
     const r = scenario({});
     assert.equal(r.go().status, 0);

@@ -13,7 +13,7 @@ A run SHALL count as scored only when its status is `ok`, as defined by the run 
 - every judge pair;
 - every plot point.
 
-`capped`, `stalled`, `harness_failure` and `contaminated` runs SHALL be counted on every row. The hidden pass fraction of each capped or stalled run SHALL be shown beside those counts, never as a trial in a mean.
+`capped`, `stalled`, `harness_failure` and `contaminated` runs SHALL be counted on every row. The hidden pass fraction of each capped or stalled run SHALL be shown beside those counts, never as a trial in a mean. A phase graded by rules 2 differs in its comparisons of two arms and in its test-strength table, as "What the headline leaves out" says.
 
 #### Scenario: Every row carries N and exclusions
 - **WHEN** an arm on T1 has three runs, one of them `capped`
@@ -509,13 +509,33 @@ Each SHALL show the count it rests on, with each reason and each claim counted o
 For a phase graded by rules 2 (`outcome-grading`, "Grader rules by version") the report SHALL add:
 - the runs that pass every hidden test, per arm, among the scored runs and again with the capped and stalled ones counted by the result they left;
 - per task and arm, the planted faults that the arm's own tests noticed and how often its suite was red on its own code;
-- per arm, the share of its cost that each model took, when an arm used more than one.
+- per arm, the share of its cost that each model took over all of its runs, when an arm used more than one.
 
 In such a phase a stalled or capped run SHALL be paired with the result it left behind in every comparison of two arms, and the share of planted faults noticed SHALL be the fourth measure of the quality family. The report of a phase graded by rules 1 SHALL stay as it was, but for the planted faults of a run that has a `mutation.json`.
+
+The table of planted faults SHALL count the runs that a comparison of two arms may pair: `ok` runs and, under rules 2, `capped` and `stalled` runs too. A `harness_failure` or `contaminated` run SHALL never count in it. The text above the table SHALL say which runs it counts. When the scores it counts were taken with different limits on the faults planted per run, that text SHALL say so and name the limits.
+
+For a phase graded by rules 2 the header SHALL say that pass rates and per-arm figures score `ok` runs only, and that a comparison of two arms also pairs a capped or stalled run with the result it left behind, by a rule fixed before the first row. It SHALL say that the judge scores `ok` runs only. The pairing SHALL be said again above the first comparison table and above the sign-flip table, and no text of such a report SHALL say that a capped or stalled run is never a trial.
 
 #### Scenario: An arm that stops after its work is done
 - **WHEN** an arm stalls on a task of a rules-2 phase and its tree passes every hidden test
 - **THEN** its pair on that task is compared, not dropped, and the table of unfinished runs shows both counts
+
+#### Scenario: A run that leaked adds nothing to test strength
+- **WHEN** an arm has one `ok` run and one `contaminated` run on a task, and both have a `mutation.json`
+- **THEN** the arm's cell counts one run and the planted faults of the `ok` run alone
+
+#### Scenario: A stalled run in the test-strength table
+- **WHEN** an arm has one `ok` run and one `stalled` run on a task, and both have a `mutation.json`
+- **THEN** its cell counts two runs under rules 2 and one run under rules 1
+
+#### Scenario: Scores taken with two limits
+- **WHEN** one counted run was measured with at most 40 faults and another with at most 10
+- **THEN** the text above the table names 10 and 40 and says not to compare scores taken with different limits
+
+#### Scenario: The header of a rules-2 phase
+- **WHEN** a phase graded by rules 2 names a `focusArm` and one of its runs stalled
+- **THEN** the header says that comparisons pair the stalled run, and the same is said above the focus table and above the sign-flip table
 
 #### Scenario: An older phase
 - **WHEN** the report of a phase without `graderRules` is rendered again from the same rows

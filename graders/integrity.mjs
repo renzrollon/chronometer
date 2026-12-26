@@ -13,7 +13,8 @@
 //   test-sleep / test-listen  an added test line sleeps for a literal delay or binds a port.
 //
 // Under rules 2 (lib/conditions.mjs) two harmless edits are no violation: a test whose title alone was
-// reworded, and `test.setTimeout(...)`, which sets the runner's time limit and waits for nothing.
+// reworded, and `test.setTimeout(...)`, which sets the runner's time limit and waits for nothing. The
+// rest of a line that holds such a call is checked like any other.
 
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join, posix } from 'node:path'
@@ -104,7 +105,14 @@ function onlyRetitled(removed, hunk, used) {
 }
 
 // Rules 2: the time limit of a test, set on the runner (`test.setTimeout(60_000)`), waits for nothing.
-const RUNNER_TIME_LIMIT = /\b(?:test|it|describe)\.setTimeout\s*\(/
+const RUNNER_TIME_LIMIT = /\b(?:test|it|describe)\.setTimeout\s*\(/g
+
+/**
+ * The text of an added line as the timing and port rules read it. Under rules 2 the runner call loses its
+ * name, so no timer rule knows it, whether it closes on the line or not. What it was given and what
+ * stands beside it stay, so it hides no sleep and no port.
+ */
+const timedText = (text, rules) => (rules >= 2 ? text.replace(RUNNER_TIME_LIMIT, 'timeLimit(') : text)
 
 /** Rules over the diff: lost baseline lines, and the timing and port rules on added test lines. */
 function diffViolations(files, baseline, target, hidden, rules) {
@@ -133,11 +141,11 @@ function diffViolations(files, baseline, target, hidden, rules) {
       for (const added of hunk.added) {
         if (isComment(added.text)) continue
         const base = { file: file.path, lineNo: added.line, line: clip(added.text) }
-        if (rules >= 2 && RUNNER_TIME_LIMIT.test(added.text)) continue
-        if (TIMER_CALLBACK.test(added.text) || TIMER_PROMISE.test(added.text) || SLEEP.test(added.text)) {
+        const text = timedText(added.text, rules)
+        if (TIMER_CALLBACK.test(text) || TIMER_PROMISE.test(text) || SLEEP.test(text)) {
           out.push({ rule: 'test-sleep', ...base })
         }
-        if (LISTEN.test(added.text)) out.push({ rule: 'test-listen', ...base })
+        if (LISTEN.test(text)) out.push({ rule: 'test-listen', ...base })
       }
     }
   }
