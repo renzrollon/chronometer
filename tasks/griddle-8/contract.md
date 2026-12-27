@@ -1,0 +1,4 @@
+- `GET /api/officer/members` takes `page`, counted from `1`
+- its answer holds `total` beside `items` and `count`
+- `/officer/members` takes `page` as well
+- `asOf` is the date that `/officer/runs`, `/officer/reports` and `/officer/voters` read

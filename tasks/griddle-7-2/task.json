@@ -2,8 +2,8 @@
   "task": "griddle-7-2",
   "target": "griddle",
   "style": "open",
-  "commit": "4170198029b4d3c717fbd7749f3c034bfa17f477",
-  "base": "a9d1c2f66cac08ecffc754d1fe1687b163538e1d",
+  "commit": "aa1a5c0c77d71cf1a2437612bf81deb40a4d2f15",
+  "base": "027fb3a9df341a548849ee532ab81f576993ca42",
   "strip": [
     "openspec/changes/uat-readiness/**"
   ],
