@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Say how much an arm's own tests would notice (spec: outcome-grading "Mutation score"). No model call.
 //
-//   node bin/mutation.mjs <phase id | phase.json | run-dir> [--max N] [--force] [--work-root DIR]
+//   node bin/mutation.mjs <phase id | phase.json | run-dir> [--max N, at most 40] [--force] [--work-root DIR]
 //
 // For each stored run it rebuilds the tree the arm left, plants small faults one at a time in the
 // production lines the arm added, runs the arm's own tests on each and writes `<run-dir>/mutation.json`:
 // how many faults they noticed, and the ones they missed. bin/report.mjs prints the figures. A run that
-// has the file is left alone unless --force is given. The same code always gets the same faults.
+// has the file is left alone unless --force is given. The same code always gets the same faults. An
+// interrupt ends the tests under way, removes the scratch trees and leaves the run without the file.
 //
 // It executes code from the run, so it works only where CHRONOMETER_DISPOSABLE_RUNNER=1 (design D29).
 
@@ -19,11 +20,11 @@ import { executionGate, readDiffText } from '../graders/common.mjs'
 import { placeDeps } from '../lib/deps.mjs'
 import { harnessRoot, loadTask, runDirOfRow, taskOfRunDir } from '../lib/grade-run.mjs'
 import { readRows } from '../lib/ledger.mjs'
-import { DEFAULT_MAX_FAULTS, measureRun } from '../lib/mutation-run.mjs'
+import { DEFAULT_MAX_FAULTS, killLiveCommands, measureRun } from '../lib/mutation-run.mjs'
 import { protectedRoots } from '../lib/scratch.mjs'
 import { createWorkDir, rebuildRun } from '../lib/workdir.mjs'
 
-const USAGE = 'usage: node bin/mutation.mjs <phase id | phase.json | run-dir> [--max N] [--force] [--work-root DIR]'
+const USAGE = `usage: node bin/mutation.mjs <phase id | phase.json | run-dir> [--max N, at most ${DEFAULT_MAX_FAULTS}] [--force] [--work-root DIR]`
 
 /** Faults that run at once: a suite with its own workers gets the machine to itself. */
 const treesFor = target => (target.install ? 1 : 4)
@@ -41,7 +42,9 @@ function parseArgs(argv) {
     else positional.push(arg)
   }
   options.max = Number(options.max)
-  if (!Number.isInteger(options.max) || options.max < 1) throw new Error('--max must be a whole number of at least 1')
+  if (!Number.isInteger(options.max) || options.max < 1 || options.max > DEFAULT_MAX_FAULTS) {
+    throw new Error(`--max must be a whole number from 1 to ${DEFAULT_MAX_FAULTS}, the most faults a run may get`)
+  }
   if (positional.length !== 1) throw new Error(USAGE)
   return { options, name: positional[0] }
 }
@@ -70,9 +73,31 @@ function runsOf({ root, name, log }) {
   })
 }
 
-async function measureOne({ root, run, loaded, options, env }) {
+/**
+ * For the length of `main`: SIGINT and SIGTERM end every test command under way, which no signal of the
+ * terminal reaches, remove the scratch directory in use and exit. Returns what takes the handlers off.
+ */
+function installInterruptHandlers({ inUse, log }) {
+  const stop = (signal, code) => () => {
+    log(`${signal}: stopping; the run under way gets no mutation.json`)
+    killLiveCommands()
+    try {
+      // A killed test may still be on its way out of the directory, hence the retries.
+      if (inUse.scratch) rmSync(inUse.scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    } catch (error) {
+      log(`${inUse.scratch} could not be removed: ${error.message}`)
+    }
+    process.exit(code)
+  }
+  const handlers = { SIGINT: stop('SIGINT', 130), SIGTERM: stop('SIGTERM', 143) }
+  for (const [signal, handler] of Object.entries(handlers)) process.on(signal, handler)
+  return () => { for (const [signal, handler] of Object.entries(handlers)) process.removeListener(signal, handler) }
+}
+
+async function measureOne({ root, run, loaded, options, env, inUse }) {
   const { target, snapshotDir } = loaded
   const scratch = createWorkDir({ base: options.workRoot ?? join(tmpdir(), 'chronometer-mutation'), protectedRoots: protectedRoots({ repoRoot: root, env }) })
+  inUse.scratch = scratch
   try {
     const trees = Array.from({ length: treesFor(target) }, (_, i) => rebuildRun({ snapshotDir, runDir: run.dir, dest: join(scratch, `tree-${i + 1}`) }).dir)
     for (const treeDir of trees) placeDeps({ root, target, snapshotDir, treeDir, command: `node bin/targets.mjs install ${target.name} --task ${run.task}`, env })
@@ -80,10 +105,11 @@ async function measureOne({ root, run, loaded, options, env }) {
     return await measureRun({ trees, base, target, diffText: readDiffText(trees[0], base), max: options.max, parentEnv: env })
   } finally {
     rmSync(scratch, { recursive: true, force: true })
+    inUse.scratch = null
   }
 }
 
-/** Run the command line. Returns the exit code; never calls process.exit. */
+/** Run the command line. Returns the exit code; only an interrupt calls process.exit. */
 export async function main(argv, { env = process.env, log = console.log } = {}) {
   let options
   let name
@@ -101,6 +127,8 @@ export async function main(argv, { env = process.env, log = console.log } = {}) 
   const root = harnessRoot(env)
   const loadedByTask = new Map()
   let failed = 0
+  const inUse = { scratch: null }
+  const removeInterruptHandlers = installInterruptHandlers({ inUse, log })
   try {
     for (const run of runsOf({ root, name, log })) {
       const file = join(run.dir, 'mutation.json')
@@ -110,7 +138,7 @@ export async function main(argv, { env = process.env, log = console.log } = {}) 
       }
       try {
         if (!loadedByTask.has(run.task)) loadedByTask.set(run.task, loadTask({ root, task: run.task }))
-        const record = await measureOne({ root, run, loaded: loadedByTask.get(run.task), options, env })
+        const record = await measureOne({ root, run, loaded: loadedByTask.get(run.task), options, env, inUse })
         writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`)
         log(`${run.cell}: ${record.status === 'observed' ? `${record.caught} of ${record.planted} planted faults noticed` : `unobserved: ${record.reason}`}`)
       } catch (error) {
@@ -121,6 +149,8 @@ export async function main(argv, { env = process.env, log = console.log } = {}) 
   } catch (error) {
     log(error.message)
     return 1
+  } finally {
+    removeInterruptHandlers()
   }
   return failed ? 1 : 0
 }

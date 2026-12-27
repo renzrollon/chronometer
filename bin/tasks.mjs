@@ -28,6 +28,8 @@
 // "Open tasks are tested through existing entry points", "Behaviours are declared", "No behaviour is
 // met at the start"): the contract counts as empty, every declared behaviour must be tested and none
 // met on the snapshot, and a task about planted bugs must leave the snapshot's own suite green.
+// For a spec-backed task (`specBacked`) it first looks in the snapshot for the living spec of every
+// capability the task names ("The precheck finds the specs a task names"); that needs no checkout.
 // `oracle` of an open task that names an `alternate` also runs the hidden tests alone over that
 // task's oracle files (`runSecondAnswer`, the one function bin/run.mjs `checkOracles` calls too).
 //
@@ -41,7 +43,7 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { tallyBehaviours } from '../lib/behaviours.mjs'
-import { TASK_ID_PATTERN, listTaskIds, loadRules, validateCatalog } from '../lib/catalog.mjs'
+import { TASK_ID_PATTERN, listTaskIds, loadRules, specBackedProblems, validateCatalog } from '../lib/catalog.mjs'
 import { placeDeps } from '../lib/deps.mjs'
 import { gradingEnv } from '../lib/env.mjs'
 import { matchesAny } from '../lib/globs.mjs'
@@ -525,6 +527,24 @@ export function behaviourProblems({ task, manifest, target, snapshotDir, tests }
   return { problems, tally }
 }
 
+/**
+ * The capabilities a spec-backed task names whose living spec the snapshot does not hold, each with
+ * the path looked for (under the first declared directory when there are several). A key the
+ * validator refuses is reported instead, and none of its names is looked for. Empty without the key.
+ */
+export function capabilityProblems({ manifest, target, snapshotDir }) {
+  if (manifest.specBacked === undefined) return []
+  const refused = specBackedProblems(manifest, target)
+  if (refused.length > 0) return refused
+  const isFile = path => existsSync(path) && statSync(path).isFile()
+  const problems = []
+  for (const name of manifest.specBacked.capabilities) {
+    const paths = target.livingSpecDirs.map(dir => `${dir}/specs/${name}/spec.md`)
+    if (!paths.some(path => isFile(join(snapshotDir, path)))) problems.push(`the snapshot holds no spec of the capability "${name}"; looked for ${paths[0]}`)
+  }
+  return problems
+}
+
 function readManifest(task, root) {
   if (!TASK_ID_PATTERN.test(String(task ?? ''))) throw new Error(`${JSON.stringify(task)} is not a task id; use letters, digits, _ and -, starting with a letter or digit`)
   const manifest = JSON.parse(readFileSync(join(root, 'tasks', task, 'task.json'), 'utf8'))
@@ -615,9 +635,17 @@ async function commandPrecheck({ arg, root, env, log, error }) {
       const manifest = readManifest(task, root)
       const target = targetOf(manifest, targets)
       const snapshot = await ensureSnapshot({ root, target, manifest, env })
+      let ok = true
+      // Before the hidden tests are read: this check needs the snapshot only, not the checkout.
+      const unfound = capabilityProblems({ manifest, target, snapshotDir: snapshot.dir })
+      for (const problem of unfound) error(`${task}: precheck FAILED: ${problem}`)
+      if (unfound.length > 0) ok = false
+      else if (manifest.specBacked !== undefined) {
+        const count = manifest.specBacked.capabilities.length
+        log(`${task}: precheck: the snapshot holds the living specs of the ${count} ${count === 1 ? 'capability' : 'capabilities'} the task names`)
+      }
       const { dir } = await materializeTask({ manifest, repo: repoPath(target, env), target, cacheDir: cacheDir(root, target) })
       const suite = runPrecheckSuite({ manifest, target, snapshotDir: snapshot.dir, materializedDir: dir, parentEnv: env, repoRoot: root })
-      let ok = true
       if (suite.error) {
         ok = false
         error(`${task}: precheck FAILED: ${suite.error}`)

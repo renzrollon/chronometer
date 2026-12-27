@@ -7,8 +7,10 @@
 //   renderReport({ rows, phase, seed, judged, measures }) -> { markdown, svg: { [task]: string }, data }
 //
 // `rows` are ledger rows of one phase (results/runs.jsonl). `phase` is `{ id, repetitions?,
-// partial?: { completed, planned }, smoke? }`: `phase-0` is a smoke run, and `partial` is set when
-// the phase hit its ceiling. `judged` is optional:
+// partial?: { completed, planned }, focusArm?, focusAgainst?, smoke? }`: `phase-0` is a smoke run, and
+// `partial` is set when the phase hit its ceiling. `focusArm` is the arm the phase asks about: the first
+// comparison is that arm against every other one, or against the arms that `focusAgainst` lists.
+// `judged` is optional:
 //
 //   { absolute: { [runId]: { scores, verdict } },           bin/judge.mjs judge.json, status ok
 //     pairs: [ { dimension, task, rep, runs: [x, y], winner } ],   winner A is the run listed first
@@ -31,9 +33,11 @@
 // the medians, never read as zero.
 //
 // Only `ok` runs are scored (RUN_STATUS via lib/ledger.mjs). Capped, stalled, harness-failure and
-// contaminated runs are counted on every row; a capped or stalled run's hidden pass fraction is
-// shown beside the counts and is never a trial. The output is a pure function of the rows and the
-// seed: given the same ledger and seed it is byte-identical.
+// contaminated runs are counted on every row, and a capped or stalled run's hidden pass fraction is
+// shown beside the counts. In a phase graded by rules 1 it is never a trial. In a phase graded by rules 2
+// it is no trial of a pass rate or a per-arm figure, but a comparison of two arms pairs the run with the
+// result it left behind (`comparable`), and the test-strength table counts it. The output is a pure
+// function of the rows and the seed: given the same ledger and seed it is byte-identical.
 //
 // Importing this module runs nothing.
 
@@ -46,7 +50,7 @@ import { MEASUREMENT_IDS, qualityMeasuresOf, rowLacksQuality } from '../lib/chan
 import { calibrate, CALIBRATED, readLabels } from '../lib/judge-prep.mjs'
 import { JUDGE_SCHEMA, JUDGE_SCHEMA_1, readJudgeFile } from '../lib/judge-file.mjs'
 import { isScored, readRows } from '../lib/ledger.mjs'
-import { appendFocus, appendRunTables, focusComparison, modelStats, strengthStats, unfinishedStats } from '../lib/report-runs.mjs'
+import { appendFocus, appendRunTables, focusComparison, modelStats, PAIRING_NOTE, strengthStats, unfinishedStats } from '../lib/report-runs.mjs'
 import { DEFAULT_SEED, bootstrapCI, holmAdjust, median, passAt1, passPowK, pairedTaskMeans, signFlipTest } from '../lib/stats.mjs'
 import { scatterSvg } from '../lib/svg.mjs'
 import { DIMENSIONS } from '../judge/rubric.mjs'
@@ -68,6 +72,9 @@ export const CONFOUNDS = Object.freeze([
   "The `interlock` arm measures Interlock's secondary `claude -p` host (`interlock-run --host claude`), not `/interlock:ship`.",
   "The griddle snapshots keep the repository's living `openspec/specs/` and its own instruction file, which was written for spec-first work and names commands of the `interlock` and `openspec` arms. A session note tells every arm that its workflow section does not apply."
 ])
+/** The third confound of a phase in which a row records living specs `withheld` (design D19 of withhold-living-specs). */
+const WITHHELD_CONFOUND =
+  "The griddle snapshots keep the repository's own instruction file, which was written for spec-first work and names commands of the `interlock` and `openspec` arms. A session note tells every arm that its workflow section does not apply, and a second note tells an arm that started without the living specs that they are not in its copy. One test of the repository compares its code with a file of the living specs and is skipped when that file is absent, so it can fail only for an arm that has the file."
 /** The classes a run's out-of-scope lines are split into (design D26), and their column names. */
 export const SCOPE_CLASSES = Object.freeze([
   ['specEdits', 'spec edit lines'],
@@ -915,6 +922,30 @@ function phaseLabel(phase, smoke) {
   return null
 }
 
+/** Names in backticks, joined by commas and a final "and". */
+function nameList(names) {
+  const quoted = names.map(name => `\`${name}\``)
+  return quoted.length < 2 ? quoted.join('') : `${quoted.slice(0, -1).join(', ')} and ${quoted.at(-1)}`
+}
+
+/**
+ * What the rows record about the living specs: the header line, whether the arms had unequal inputs,
+ * and whether any run started without them. It reads the rows alone, never the phase file.
+ */
+function inputsOf(rows, arms) {
+  const recorded = rows.filter(row => row.livingSpecs)
+  const inState = state => arms.filter(arm => recorded.some(row => row.arm === arm && row.livingSpecs.state === state))
+  const kept = inState('kept')
+  const withheld = inState('withheld')
+  if (!withheld.length) return { line: null, unequal: false, withheld: false }
+  const tasks = nameList([...new Set(recorded.map(row => row.task))].sort(naturalOrder))
+  const dirs = nameList([...new Set(recorded.flatMap(row => row.livingSpecs.dirs))].map(dir => `${dir}/`))
+  const line = kept.length
+    ? `Inputs: unequal. On ${tasks}, ${nameList(kept)} started with the target's living specs (${dirs}) and ${nameList(withheld)} started without them. A difference between an arm of one group and an arm of the other is the workflow and the specs together; two arms of the same group had the same inputs.`
+    : `Inputs: without living specs. On ${tasks}, no arm that has a row started with the target's living specs (${dirs}).`
+  return { line, unequal: kept.length > 0, withheld: true }
+}
+
 function table(lines, caption, label, header, rows) {
   lines.push(`**${caption}**${label ? ` (${label})` : ''}`, '')
   lines.push(`| ${header.map(cell).join(' | ')} |`)
@@ -962,19 +993,30 @@ function droppedLine(entries, nameOf) {
 const WORKFLOW_COMPLETE_NOTE =
   'workflow-complete depends on the arm\'s recipe: an arm that names a task list is judged on every task in it being checked, and any other arm on its evidence files existing.'
 
-function renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, focus }) {
+/** What the header says about scoring. The first text is fixed, so the report of an older phase stays byte-identical. */
+const SCORING_NOTE =
+  'Only `ok` runs are scored. Capped, stalled, harness_failure and contaminated runs are counted on every row; a capped or stalled run\'s hidden pass fraction is shown beside the counts and is never a trial.'
+const SCORING_NOTE_RULES_2 =
+  'Pass rates and per-arm figures score `ok` runs only, unless a table says that it counts more. Capped, stalled, harness_failure and contaminated runs are counted on every row, and a capped or stalled run\'s hidden pass fraction is shown beside the counts. A comparison of two arms also pairs a capped or stalled run with the result it left behind, by a rule fixed before the first row. The judge scores `ok` runs only, so its records of one arm against another leave them out.'
+
+function renderMarkdown({ phase, seed, smoke, label: phaseStatus, inputs, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, focus }) {
   const lines = []
   const phaseId = phase?.id ?? 'unknown'
   lines.push(`# Workflow eval report: ${phaseId}`, '')
   if (smoke) lines.push('Status: smoke. One run per cell, so no headline table and no significance tests.')
-  else if (label) lines.push(`Status: ${label}`)
+  else if (phaseStatus) lines.push(`Status: ${phaseStatus}`)
   else lines.push('Status: complete')
-  if (label && !smoke) lines.push('', 'A partial phase is excluded from any cross-phase trend.')
+  if (phaseStatus && !smoke) lines.push('', 'A partial phase is excluded from any cross-phase trend.')
   if (smoke) lines.push('', 'A smoke phase is excluded from any cross-phase trend.')
+  if (inputs.line) lines.push('', inputs.line)
+  // The caption label, which every table gets. The Status lines above read the phase label alone.
+  const label = [phaseStatus, inputs.unequal ? 'unequal inputs' : null].filter(Boolean).join('; ') || null
   lines.push('', `Seed: ${seed} (bootstrap intervals use 10,000 resamples from a mulberry32 stream seeded with it)`, '')
   lines.push('Known confounds:')
-  for (const confound of CONFOUNDS) lines.push(`- ${confound}`)
-  lines.push('', 'Only `ok` runs are scored. Capped, stalled, harness_failure and contaminated runs are counted on every row; a capped or stalled run\'s hidden pass fraction is shown beside the counts and is never a trial.', '')
+  const confounds = inputs.withheld ? [...CONFOUNDS.slice(0, 2), WITHHELD_CONFOUND] : CONFOUNDS
+  for (const confound of confounds) lines.push(`- ${confound}`)
+  const pairingNote = usesRules2(runs) ? PAIRING_NOTE : null
+  lines.push('', usesRules2(runs) ? SCORING_NOTE_RULES_2 : SCORING_NOTE, '')
 
   if (smoke) {
     lines.push('## Runs', '')
@@ -1025,7 +1067,7 @@ function renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask,
     )
   }
 
-  appendFocus(lines, label, focus, table)
+  appendFocus(lines, label, focus, table, pairingNote)
 
   // Comparison against vibe
   lines.push('## Comparison against vibe', '')
@@ -1034,7 +1076,7 @@ function renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask,
     `Per-task sign-flip test: each task's paired differences (arm minus vibe, same task and repetition, both scored) are averaged, then the task means are sign-flipped as whole units, two-sided. Exact enumeration up to 20 tasks, 10,000 seeded Monte Carlo flips above. Holm adjustment over the ${tested.length} comparison${tested.length === 1 ? '' : 's'} tested (every pair of arms on both metrics, the pairs without vibe included). Seed ${seed}. Minimum attainable p is 2/2^n for n tasks; a comparison whose minimum is at least 0.05 is underpowered and should be read as an effect size with its interval.`,
     ''
   )
-  if (usesRules2(runs)) lines.push('In this phase a run that stalled or was capped is paired with the result it left behind, by a rule fixed before the first row. Leaving it out would hide the runs of the arm that stops.', '')
+  if (pairingNote) lines.push(pairingNote, '')
   table(
     lines,
     'Sign-flip comparisons',
@@ -1262,13 +1304,13 @@ export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = n
   const stages = smoke ? [] : stageStats(runs, arms)
   const behaviours = behaviourStats(runs, arms, tasks)
   const quality = buildQuality({ runs, arms, tasks, smoke, seed })
-  const focus = smoke ? null : focusComparison(comparable(runs), { focusArm: phase?.focusArm, arms, metrics: [METRICS[0], STRENGTH_METRIC], seed })
-  const runTables = { unfinished: smoke ? null : unfinishedStats(runs, arms), strength: strengthStats(runs, arms, tasks), models: modelStats(runs, arms) }
+  const focus = smoke ? null : focusComparison(comparable(runs), { focusArm: phase?.focusArm, focusAgainst: phase?.focusAgainst, arms, metrics: [METRICS[0], STRENGTH_METRIC], seed })
+  const runTables = { unfinished: smoke ? null : unfinishedStats(runs, arms), strength: strengthStats(comparable(runs), arms, tasks), models: modelStats(runs, arms) }
 
   const svg = {}
   for (const task of tasks) svg[task] = plotFor(task, runs.filter(run => run.task === task), judgedData, judged)
 
-  const markdown = renderMarkdown({ phase, seed, smoke, label, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, focus })
+  const markdown = renderMarkdown({ phase, seed, smoke, label, inputs: inputsOf(rows, arms), runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, focus })
   const data = {
     phase: phase?.id ?? null,
     label: smoke ? 'smoke' : phase?.partial ? 'partial' : 'complete',
@@ -1323,13 +1365,19 @@ function loadPhase(arg) {
   return phase
 }
 
-/** The phase object `renderReport` reads: a phase file's `smoke` counts only when it is exactly `true`. */
+/**
+ * The phase object `renderReport` reads: a phase file's `smoke` counts only when it is exactly `true`,
+ * and its `focusAgainst` only when it is a list of names.
+ */
 export function phaseObjectOf(phaseConfig, partial = null) {
+  const { focusAgainst } = phaseConfig
+  const hasList = Array.isArray(focusAgainst) && focusAgainst.length > 0 && focusAgainst.every(name => typeof name === 'string' && name !== '')
   return {
     id: phaseConfig.id,
     repetitions: phaseConfig.repetitions,
     ...(partial ? { partial } : {}),
     ...(typeof phaseConfig.focusArm === 'string' ? { focusArm: phaseConfig.focusArm } : {}),
+    ...(hasList ? { focusAgainst } : {}),
     ...(phaseConfig.smoke === true ? { smoke: true } : {})
   }
 }

@@ -15,6 +15,7 @@
 //   - the criterion ids the graders can emit, by scanning for `criterion('<id>'`, `const id = '<id>'` and
 //     `id: '<id>'` literals, with the scan asserted to find at least 12 so a refactor that breaks it fails
 //     loudly instead of passing with nothing to check;
+//   - OWN_SUITE_RUNS (graders/own-suite.mjs), and the `graderRules` of every phase;
 //   - ROW_IDS (bin/doctor.mjs), WORK_ROOT_PATTERNS and TMP_PATTERNS (bin/clean.mjs), USAGE_LIMIT_EXIT
 //     (bin/run.mjs) and every phase's `authVar`.
 //
@@ -32,6 +33,7 @@ import { fileURLToPath } from 'node:url'
 import { TMP_PATTERNS, WORK_ROOT_PATTERNS } from '../bin/clean.mjs'
 import { ROW_IDS } from '../bin/doctor.mjs'
 import { USAGE_LIMIT_EXIT } from '../bin/run.mjs'
+import { OWN_SUITE_RUNS } from '../graders/own-suite.mjs'
 import { STATIC_TOOLS } from '../graders/static.mjs'
 import { MEASUREMENT_IDS } from '../lib/change-quality.mjs'
 import { TASK_SOURCE_COMMIT } from '../lib/catalog.mjs'
@@ -173,9 +175,9 @@ export function missingPins(guide, pins) {
 }
 
 /** The phase files of the next run, which the guide is written around; every other one is in its closing section. */
-const NEXT_RUN = Object.freeze(['open-tasks-pilot-opus-5-6.json', 'open-tasks-opus-5-6.json'])
-/** The phases that follow it on the same model and CLI (docs/fair-tasks-plan.md). */
-const AFTER_IT = Object.freeze(['fair-tasks-pilot.json', 'fair-tasks.json'])
+const NEXT_RUN = Object.freeze(['spec-backed-pilot.json', 'spec-backed-control.json', 'spec-backed.json'])
+/** The other phases on the same model and CLI: the fair tasks and the open tasks on Opus 5.6. */
+const SAME_CLI = Object.freeze(['fair-tasks-pilot.json', 'fair-tasks.json', 'open-tasks-pilot-opus-5-6.json', 'open-tasks-opus-5-6.json'])
 
 /** The documents that restate pins, ids or commands, as `[path, text]`. */
 const DOCS = Object.freeze([
@@ -374,9 +376,9 @@ describe('docs/operator-guide.md: the setup script', () => {
 
   test('The script runs after the account-creation blocks, for the phase of the next run, with the targets token on its command line only', () => {
     const at = pattern => blocks.findIndex(block => pattern.test(block.text))
-    const runs = blocks.filter(block => /^\s*runner\$ read -rsp? '[^']*Targets token: '(?: T)? && echo && CHRONOMETER_TARGETS_TOKEN=\$T sh setup\.sh open-tasks-opus-5-6; unset T$/m.test(block.text))
+    const runs = blocks.filter(block => /^\s*runner\$ read -rsp? '[^']*Targets token: '(?: T)? && echo && CHRONOMETER_TARGETS_TOKEN=\$T sh setup\.sh spec-backed; unset T$/m.test(block.text))
     assert.equal(runs.length, 2, 'one zsh and one bash block run sh setup.sh with the token')
-    const run = at(/CHRONOMETER_TARGETS_TOKEN=\$T sh setup\.sh open-tasks-opus-5-6/)
+    const run = at(/CHRONOMETER_TARGETS_TOKEN=\$T sh setup\.sh spec-backed;/)
     assert.ok(Math.max(at(/sysadminctl -addUser/), at(/useradd -m/)) < run, 'the script comes before an account block')
     assert.ok(!BLOCKS.some(block => /export CHRONOMETER_TARGETS_TOKEN/.test(block.text)), 'the targets token is never exported')
   })
@@ -463,11 +465,11 @@ describe('docs/operator-guide.md: names every pin the code enforces', () => {
   test('the next run pins one CLI and every other phase one, and the pins table says which is which', () => {
     const cliOf = files => [...new Set(files.map(file => readJson('phases', file).cli))]
     const files = readdirJson('phases').filter(name => name.endsWith('.json'))
-    const next = cliOf([...NEXT_RUN, ...AFTER_IT])
-    const others = cliOf(files.filter(name => ![...NEXT_RUN, ...AFTER_IT].includes(name)))
+    const next = cliOf([...NEXT_RUN, ...SAME_CLI])
+    const others = cliOf(files.filter(name => ![...NEXT_RUN, ...SAME_CLI].includes(name)))
     assert.equal(next.length, 1, `the next run pins more than one CLI (${next.join(', ')})`)
     assert.equal(others.length, 1, `the other phases pin more than one CLI (${others.join(', ')})`)
-    assert.ok(GUIDE.includes(`| Claude Code (\`claude\`) | ${next[0]} for the next run`), next[0])
+    assert.ok(GUIDE.includes(`| Claude Code (\`claude\`) | ${next[0]} for the next run, the fair tasks and the two open-tasks phases on Opus 5.6`), next[0])
     assert.ok(GUIDE.includes(`${others[0]} for every other phase`), others[0])
   })
 
@@ -564,7 +566,7 @@ describe('docs/operator-guide.md: says when the eval runs', () => {
 
   test('a limit does not end the phase: the same command, the 75 loop, the ceiling and the capped rows', () => {
     assert.match(section, /run the same command again/)
-    assert.ok(section.includes(`node bin/run.mjs open-tasks-opus-5-6; code=$?; [ "$code" -eq ${USAGE_LIMIT_EXIT} ] || break`))
+    assert.ok(section.includes(`node bin/run.mjs spec-backed; code=$?; [ "$code" -eq ${USAGE_LIMIT_EXIT} ] || break`))
     assert.match(section, /raise `ceilingUsd`/)
     assert.match(section, /recorded as `capped` and is never retried/)
   })
@@ -604,8 +606,27 @@ describe('docs/operator-guide.md: explains the results', () => {
     assert.match(section, /reads `measured` where a pass would/)
   })
 
-  test('explains the four values and the five labels', () => {
-    for (const word of ['pass', 'fail', 'unobserved', 'n/a', 'underpowered', 'uncalibrated', 'chosen afterwards', 'partial', 'smoke']) {
+  // operator-guide: Version 2 of the graders' rules is explained
+  test('the criteria that version 2 of the graders\' rules changes are named under the table, and so is the exception to the scored status', () => {
+    const at = section.indexOf('**Under version 2 of the graders\' rules**')
+    assert.ok(at > section.lastIndexOf('\n| '), 'the paragraph does not follow the criteria table')
+    const text = section.slice(at, section.indexOf('### Bring the results back'))
+    const named = readdirJson('phases').filter(name => name.endsWith('.json') && text.includes(`\`${name.replace(/\.json$/, '')}\``))
+    const graded = readdirJson('phases').filter(name => name.endsWith('.json') && readJson('phases', name).graderRules === 2)
+    assert.ok(NEXT_RUN.every(name => graded.includes(name)), 'a phase of the next run is not graded by version 2')
+    assert.deepEqual(named, graded, 'the paragraph names other phases than those graded by version 2')
+    const line = id => text.split('\n').find(entry => entry.startsWith(`- \`${id}\``)) ?? assert.fail(`no line for ${id}`)
+    assert.ok(line('own-suite').includes(`${Object.keys(NUMBER_WORDS).find(word => NUMBER_WORDS[word] === OWN_SUITE_RUNS)} times`), line('own-suite'))
+    assert.match(line('integrity'), /title/)
+    assert.match(line('integrity'), /time limit/)
+    assert.match(line('scope'), /version number/)
+    assert.match(line('scope'), /living specs/)
+    assert.match(line('scope'), /started without the living specs, everything under `openspec\/` is the run's own/)
+    assert.match(section, /Only `ok` is scored, with one exception[^\n]*pairs a `capped` or `stalled` run with the result it left behind/)
+  })
+
+  test('explains the four values and the six labels', () => {
+    for (const word of ['pass', 'fail', 'unobserved', 'n/a', 'unequal inputs', 'underpowered', 'uncalibrated', 'chosen afterwards', 'partial', 'smoke']) {
       assert.ok(section.includes(`\`${word}\``) || section.includes(`**\`${word}\`**`), `section 5 does not explain ${word}`)
     }
   })
@@ -632,6 +653,47 @@ describe('docs/operator-guide.md: explains the results', () => {
   test('shows bin/summary.mjs as the per-run reading', () => {
     assert.ok(section.includes('node bin/summary.mjs'))
   })
+
+  /** The list line of section 5 that starts with `lead`. */
+  const lineFor = lead => section.split('\n').find(line => line.startsWith(`- **${lead}**`)) ?? assert.fail(`section 5 has no line for ${lead}`)
+
+  test('names the reports of the three phases of the next run, and the file of the planted faults', () => {
+    for (const file of NEXT_RUN) assert.ok(section.includes(`\`results/${file.replace(/\.json$/, '')}/report.md\``), file)
+    assert.ok(section.includes('`mutation.json`'))
+  })
+
+  // operator-guide: A lead between the groups is explained
+  test('explains the Inputs line and the label of a report with unequal inputs', () => {
+    assert.match(lineFor('`Inputs:`'), /which arms started with the living specs and which without/)
+    assert.match(lineFor('`Inputs:`'), /the workflow and the specs together/)
+    assert.match(lineFor('`unequal inputs`'), /every table of the pilot and of the comparison, and on none of the control/)
+  })
+
+  // operator-guide: The main comparison is told apart from the other tables
+  test('explains the main comparison by the arms the phase file names, and says that the packs are in the other tables', () => {
+    const { focusArm, focusAgainst } = readJson('phases', 'spec-backed.json')
+    const line = lineFor(`${focusArm} against ${focusAgainst.slice(0, -1).join(', ')} and ${focusAgainst.at(-1)}`)
+    assert.ok(line.includes('`focusArm`') && line.includes('`focusAgainst`'), line)
+    assert.equal(focusAgainst.length * 2, NUMBER_WORDS[line.match(/(\w+) comparisons/)[1]], 'the count of comparisons')
+    assert.match(line, /The packs are not in it, and are in every other table/)
+  })
+
+  // operator-guide: How little two tasks can show
+  test('says how low each test can go with the tasks and the repetitions of the comparison', () => {
+    const { tasks, repetitions, focusAgainst } = readJson('phases', 'spec-backed.json')
+    const line = lineFor('`underpowered`')
+    assert.ok(line.includes(`they cannot go below p = ${2 / 2 ** tasks.length}`), line)
+    const choose = (n, k) => (k === 0 ? 1 : (choose(n - 1, k - 1) * n) / k)
+    const smallest = (2 / choose(2 * repetitions, repetitions) ** tasks.length) * focusAgainst.length * 2
+    assert.ok(line.includes(`a corrected p of ${smallest.toFixed(2)}`), `${smallest}: ${line}`)
+  })
+
+  test('counts the behaviours of griddle-7-2 as its manifest does, and sends the reader to the manifest of griddle-8', () => {
+    const line = lineFor('Behaviours')
+    assert.ok(line.includes(`\`griddle-7-2\` has ${Object.keys(readJson('tasks', 'griddle-7-2', 'task.json').behaviours).length}.`), line)
+    assert.match(line, /`griddle-8` declares its own in `tasks\/griddle-8\/task\.json`/)
+    assert.doesNotMatch(line, /`griddle-8` has/)
+  })
 })
 
 describe('docs/code-quality.md', () => {
@@ -640,6 +702,20 @@ describe('docs/code-quality.md', () => {
   test('README.md links to it, and it explains each compared measure', () => {
     assert.ok(read('README.md').includes('(docs/code-quality.md)'))
     for (const word of ['Added code lines', 'Erosion', 'Cloned added lines', 'Cyclomatic complexity', 'Cognitive complexity']) assert.ok(page.includes(`**${word}`) || page.includes(`| ${word} |`), word)
+  })
+
+  // eval-report: What the headline leaves out. The share of planted faults noticed is the fourth measure under rules 2.
+  test('counts three compared measures, and a fourth under version 2 of the graders\' rules, with the smallest adjusted p-value of each', () => {
+    const smallest = (tests, tasks) => (tests * 2 / 2 ** tasks).toFixed(3)
+    const paragraph = start => page.split('\n').find(line => line.startsWith(start)) ?? assert.fail(`no paragraph starts with "${start}"`)
+    const three = paragraph('Three measures are compared with `vibe`')
+    assert.ok(three.includes(`nine tests, and the smallest adjusted p-value is ${smallest(9, 9)}`))
+    const four = paragraph('A phase under version 2 of the graders\' rules')
+    assert.match(four, /a fourth/)
+    assert.match(four, /planted faults/)
+    assert.ok(four.includes(`twelve tests, and for nine tasks the smallest adjusted p-value is ${smallest(12, 9)}`), four)
+    assert.ok(four.includes(smallest(24, 9)), 'all six pairs')
+    assert.ok(four.includes(`six tasks at most, and there it is at least ${smallest(12, 6)}`), four)
   })
 
   test('every source carries a mark', () => {
@@ -749,14 +825,32 @@ describe('docs/operator-guide.md: griddle as a bundle, and its Node pin', () => 
   })
 })
 
-describe('docs/operator-guide.md: the next run, the open tasks', () => {
+describe('docs/operator-guide.md: the next run, the spec-backed phases', () => {
   const commands = BLOCKS.flatMap(block => block.text.split('\n')).map(line => line.trim().replace(/^(?:runner|operator|owner)\$ /, '')).filter(Boolean)
   const at = (pattern, from = 0) => {
     const index = commands.findIndex((line, position) => position >= from && pattern.test(line))
     assert.notEqual(index, -1, `no command matches ${pattern} after position ${from}`)
     return index
   }
+  /** Fails on the first of `order` that a text does not hold after the one before it. */
+  const inOrder = (text, order) => {
+    let from = 0
+    for (const pattern of order) {
+      const hit = text.slice(from).search(pattern)
+      assert.notEqual(hit, -1, `nothing matches ${pattern} in its place`)
+      from += hit + 1
+    }
+  }
+  const between = (start, end) => {
+    const [first, last] = [GUIDE.indexOf(start), GUIDE.indexOf(end)]
+    assert.ok(first !== -1 && last > first, `the guide has no text from "${start}" to "${end}"`)
+    return GUIDE.slice(first, last)
+  }
+  const lineOf = (text, pattern) => text.split('\n').find(line => pattern.test(line)) ?? assert.fail(`no line matches ${pattern}`)
+  const next = between('### The next run', '## 1. Get the code')
+  const phases = NEXT_RUN.map(file => readJson('phases', file))
   const running = sectionOf(GUIDE_LINES, HEADINGS[3])
+  const names = list => (list.length === 0 ? 'none' : list.map(name => `\`${name}\``).join(', '))
 
   // operator-guide: The steps are in order
   test('the commands run from the published bundles to the report, in order', () => {
@@ -764,41 +858,110 @@ describe('docs/operator-guide.md: the next run, the open tasks', () => {
       /bundle create \S+ --all$/,
       /^tar .*\bruns results probes$/,
       /^git fetch origin && git reset --hard origin\/main$/,
-      /\bsh setup\.sh open-tasks-opus-5-6\b/,
-      /^node bin\/doctor\.mjs --network open-tasks-opus-5-6$/,
-      /^node bin\/probe\.mjs builtin-skills --phase open-tasks-opus-5-6\b/,
-      /^node bin\/doctor\.mjs open-tasks-opus-5-6$/,
-      /node bin\/run\.mjs open-tasks-pilot-opus-5-6$/,
-      /^node bin\/report\.mjs open-tasks-pilot-opus-5-6$/,
-      /node bin\/run\.mjs open-tasks-opus-5-6$/,
-      /node bin\/judge\.mjs open-tasks-opus-5-6$/,
-      /^node bin\/report\.mjs open-tasks-opus-5-6$/
+      /\bsh setup\.sh spec-backed;/,
+      /^node bin\/doctor\.mjs --network spec-backed$/,
+      /^node bin\/probe\.mjs builtin-skills --phase spec-backed /,
+      /^node bin\/doctor\.mjs spec-backed$/,
+      /node bin\/run\.mjs spec-backed-pilot$/,
+      /^node bin\/report\.mjs spec-backed-pilot$/,
+      /node bin\/run\.mjs spec-backed-control$/,
+      /^node bin\/report\.mjs spec-backed-control$/,
+      /node bin\/run\.mjs spec-backed$/,
+      /node bin\/mutation\.mjs spec-backed$/,
+      /node bin\/judge\.mjs spec-backed$/,
+      /^node bin\/report\.mjs spec-backed$/
     ]
     let from = 0
     for (const pattern of order) from = at(pattern, from) + 1
     assert.ok(!commands.some(line => /^git pull\b/.test(line)), 'the guide pulls')
   })
 
-  // The phase files arrive with the adoption, so the arms are named here. phase-zero-probes: Declared probes gate.
-  test('every probe the seven arms declare is run for open-tasks-opus-5-6, the chains with the cap flags', () => {
-    for (const arm of ['vibe', 'plan-mode', 'openspec', 'interlock', 'spec-kit', 'superpowers', 'mattpocock']) {
-      for (const id of readJson('arms', arm, 'arm.json').probes ?? []) {
-        const line = commands[at(new RegExp(`^node bin/probe\\.mjs ${id} --phase open-tasks-opus-5-6\\b`))]
-        if (id.endsWith('-chain')) assert.ok(line.endsWith(CHAIN_FLAGS), line)
-      }
+  test('the comparison starts once in a plain command, after both smoke phases, and only its report follows the planted faults', () => {
+    const once = pattern => {
+      const hits = commands.filter(line => pattern.test(line))
+      assert.equal(hits.length, 1, `${pattern} matches ${hits.length} commands`)
+      return at(pattern)
+    }
+    const run = once(/node bin\/run\.mjs spec-backed$/)
+    for (const id of ['spec-backed-pilot', 'spec-backed-control']) assert.ok(once(new RegExp(`node bin/run\\.mjs ${id}$`)) < run, id)
+    assert.ok(once(/node bin\/mutation\.mjs spec-backed$/) < once(/^node bin\/report\.mjs spec-backed$/))
+    assert.match(running, /`bin\/mutation\.mjs` makes no model call\.[^\n]* must come before the report/)
+  })
+
+  // operator-guide: Every declared probe is there. phase-zero-probes: Declared probes gate.
+  test('every probe the seven arms declare is run for spec-backed, the chains with the cap flags', () => {
+    const wanted = declaredProbes('spec-backed')
+    assert.equal(readJson('phases', 'spec-backed.json').arms.length, 7)
+    assert.equal(wanted.length, 8, wanted.join(', '))
+    for (const id of wanted) {
+      const line = commands[at(new RegExp(`^node bin/probe\\.mjs ${id} --phase spec-backed(?: |$)`))]
+      if (id.endsWith('-chain')) assert.ok(line.endsWith(CHAIN_FLAGS), line)
     }
   })
 
+  test('spec-backed holds every arm and task of the three phases, so its setup, doctor and probes serve all three, as the guide says', () => {
+    const main = phases.at(-1)
+    for (const phase of phases) {
+      for (const key of ['arms', 'tasks']) for (const name of phase[key]) assert.ok(main[key].includes(name), `${phase.id} has ${name}, which spec-backed lacks`)
+    }
+    assert.match(subsectionOf('### Run the setup script'), /`spec-backed` holds every arm and every task of the next run/)
+  })
+
+  // operator-guide: The table says what the phase files say
+  test('the table gives the arms, the living specs, the runs and the ceiling of each phase file, in the order of the run', () => {
+    const rows = next.split('\n').filter(line => line.startsWith('| `spec-backed'))
+    assert.deepEqual(rows.map(line => line.split('|')[1].trim()), phases.map(phase => `\`${phase.id}\``))
+    phases.forEach((phase, index) => {
+      const cells = rows[index].split('|').slice(1, -1).map(cell => cell.trim())
+      assert.equal(cells[1], phase.id === 'spec-backed' ? 'the seven arms of the pilot' : names(phase.arms), 'arms')
+      assert.equal(cells[2], names(phase.livingSpecsFor), 'living specs')
+      assert.equal(cells[3], index === 0 ? names(phase.tasks) : 'the same', 'tasks')
+      assert.equal(Number(cells[4].match(/^\d+/)[0]), phase.arms.length * phase.tasks.length * phase.repetitions, 'runs')
+      assert.equal(cells[7], `$${phase.ceilingUsd.toLocaleString('en-US')}`, 'ceiling')
+    })
+    assert.deepEqual(phases[2].arms, phases[0].arms)
+    for (const phase of phases) assert.deepEqual(phase.tasks, phases[0].tasks)
+    assert.match(lineOf(next, /^\| Judge of `spec-backed` \|/), /\| 4 calls \| about \$35 \| not measured \| no ceiling \|/)
+  })
+
+  test('the text under the table says what the living specs are, who starts without them, and how the report labels it', () => {
+    assert.match(next, /The living specs are the files in griddle's `openspec\/` folder/)
+    assert.match(next, /the other five arms start from a copy without the folder/)
+    assert.match(next, /\]\(spec-backed-plan\.md\) was fixed before the first run/)
+    assert.match(lineOf(next, /^\*\*Held the same for every arm:\*\*/), /What is not the same, on purpose, is the living specs: [^\n]*`unequal inputs`/)
+  })
+
+  const packs = between('### Add the packs to `open-tasks-opus-5-6`', '### The packs comparison')
+
   // operator-guide: The packs join the sixteen rows
   test('adding the packs checks for the sixteen rows first, then probes, runs, judges and reports', () => {
-    const text = GUIDE.slice(GUIDE.indexOf('### Add the packs to `open-tasks-opus-5-6`'), GUIDE.indexOf('### The packs comparison'))
-    const order = [/must print 16/, /grep -c '"phase":"open-tasks-opus-5-6"' results\/runs\.jsonl/, /probe\.mjs mattpocock-chain/, /bin\/run\.mjs open-tasks-opus-5-6/, /bin\/judge\.mjs open-tasks-opus-5-6/, /bin\/report\.mjs open-tasks-opus-5-6/]
-    let from = 0
-    for (const pattern of order) {
-      const hit = text.slice(from).search(pattern)
-      assert.notEqual(hit, -1, `nothing matches ${pattern} in its place`)
-      from += hit + 1
-    }
+    inOrder(packs, [/must print 16/, /grep -c '"phase":"open-tasks-opus-5-6"' results\/runs\.jsonl/, /probe\.mjs mattpocock-chain/, /bin\/run\.mjs open-tasks-opus-5-6/, /bin\/judge\.mjs open-tasks-opus-5-6/, /bin\/report\.mjs open-tasks-opus-5-6/])
+  })
+
+  // operator-guide: The packs need an earlier commit
+  test('the packs section is optional and runs from the last commit that can run its phase: main refuses it, and the way back to main comes after the report', () => {
+    inOrder(packs, [/\*\*This is optional now\.\*\* The packs run in the next run/, /`main` no longer runs this phase/, /^\s*runner\$ tar .*\bruns results probes$/m, /^\s*runner\$ git fetch origin && git checkout a701718$/m, /with `open-tasks-opus-5-6` in place of `spec-backed`/, /must print 16/, /bin\/report\.mjs open-tasks-opus-5-6/, /`git switch main`/])
+    assert.ok(!fencedBlocks(packs.split('\n')).some(block => /reset --hard/.test(block.text)), 'a block of the section resets to a commit that cannot run the phase')
+  })
+
+  test('every place that sends a reader to the 12 pack runs names the commit they need', () => {
+    const others = sectionOf(GUIDE_LINES, '## Other phases')
+    for (const [what, line] of [
+      ['the table of the other phases', lineOf(others, /^\| `open-tasks-opus-5-6` \|/)],
+      ['the changelog', lineOf(read('CHANGELOG.md'), /12 runs are left of 28/)],
+      ['README.md', lineOf(read('README.md'), /#add-the-packs-to-open-tasks-opus-5-6/)],
+    ]) assert.ok(line.includes('`a701718`'), `${what} does not name the commit`)
+    assert.match(lineOf(others, /^\| `open-tasks-opus-5-6` \|/), /16 of 28 runs done/)
+  })
+
+  // operator-guide: The fair tasks may run first
+  test('the fair tasks are said to be independent of the next run, before or after it, and both need main', () => {
+    const fair = between('### The fair tasks', '### Add the packs to')
+    const note = lineOf(fair, /^\*\*The fair tasks do not depend on the next run\.\*\*/)
+    assert.match(note, /before it or after it/)
+    assert.match(note, /Running them first keeps the result with equal inputs apart/)
+    assert.match(note, /Both need `main`/)
+    assert.doesNotMatch(fair, /open-tasks-opus-5-6` first/)
   })
 
   test('the backup comes before the reset, and says why not to pull', () => {
@@ -807,21 +970,53 @@ describe('docs/operator-guide.md: the next run, the open tasks', () => {
   })
 
   // operator-guide: The costs are marked as estimates
-  test('the costs are estimates, scaled from the three-way runs', () => {
-    assert.match(GUIDE, /\| `open-tasks-pilot-opus-5-6` \|[^\n]*\| 4 \| about \$11 \|/)
-    assert.match(GUIDE, /\| `open-tasks-opus-5-6` \|[^\n]*\| 28 \| about \$170 \|/)
-    assert.match(GUIDE, /scaled from the three-way runs, not measured/)
+  test('the costs are estimates, scaled from the griddle runs of open-tasks-opus-5-6', () => {
+    for (const [id, cost, time] of [['spec-backed-pilot', '\\$170', '7 hours'], ['spec-backed-control', '\\$60', '2\\.5 hours'], ['spec-backed', '\\$510', '21 hours']]) {
+      assert.match(lineOf(next, new RegExp(`^\\| \`${id}\` \\|`)), new RegExp(`\\| about ${cost} \\| about ${time} \\|`))
+    }
+    assert.match(next, /scaled from the griddle runs of `open-tasks-opus-5-6`, not measured/)
+    assert.match(next, /The packs [^\n]*are a guess from `openspec` and `interlock`/)
+    assert.match(next, /Dollars are list prices/)
   })
 
   // operator-guide: The pilot is read before the comparison
-  test('the pilot is read before the comparison: a wrong test, an easy task, and no change after the first row', () => {
-    const text = running.slice(running.indexOf('**2. Read the pilot'), running.indexOf('**3. Run the comparison'))
-    assert.match(text, /every behaviour that `vibe` left unmet/)
+  test('the pilot is read before the control: a wrong test, an easy task, an arm that cannot run, and no change after the first row', () => {
+    const text = between('**2. Read the pilot', '**3. Run the control')
+    assert.match(text, /every behaviour that an arm left unmet/)
     assert.match(text, /whether the run or the test is wrong/)
+    assert.match(text, /repaired before `spec-backed` has a row, by someone who is not told which arm gave the answer/)
     assert.match(text, /adopt\.mjs --again <id>/)
     assert.match(text, /The pilot's report keeps the old row/)
-    assert.match(text, /Take it out of `phases\/open-tasks-opus-5-6\.json`, or keep it for cost and code quality/)
-    assert.match(text, /Do not change a test after `open-tasks-opus-5-6` has rows/)
+    assert.match(text, /\*\*An arm could not run on griddle at all\*\*[^\n]*Take it out of `phases\/spec-backed\.json` before its first row/)
+    assert.match(text, /Do not change a test, a cap, a recipe or a task after `spec-backed` has rows/)
+  })
+
+  // operator-guide: The task was too easy
+  test('a task leaves only when every arm of the pilot met every behaviour of it, and the guide says what one task can show', () => {
+    const line = lineOf(between('**2. Read the pilot', '**3. Run the control'), /^- \*\*The task is too easy\*\*/)
+    assert.match(line, /\(every arm of the pilot met every behaviour of it\)/)
+    assert.match(line, /Take it out of `phases\/spec-backed\.json`\. A task leaves for no other reason/)
+    assert.match(line, /With one task left the main comparison can show nothing/)
+    assert.ok(line.includes('](spec-backed-plan.md)'))
+    assert.doesNotMatch(line, /`vibe`/)
+  })
+
+  // operator-guide: The control is read before the comparison
+  test('the control is read before the comparison: the whole workflow, the scope rule, no recipe change, and a reading in place of a test', () => {
+    assert.match(between('**3. Run the control', '**4. Read the control'), /first time that `openspec` and `interlock` start from a copy without the `openspec\/` folder/)
+    const text = between('**4. Read the control', '**5. Run the comparison')
+    assert.match(text, /both runs of each arm did their whole workflow/)
+    for (const id of ['workflow-complete', 'scope']) assert.ok(text.includes(`- **\`${id}\`**`), id)
+    assert.match(text, /write under `openspec\/` as their own files/)
+    assert.match(text, /That is a finding, and you settle it before the comparison\. Do not change the arm's recipe once a phase has rows for it/)
+    assert.match(text, /by reading\.\*\*[^\n]*No test compares them/)
+  })
+
+  test('README.md names the three phases as the next run, in order, and links to the guide and the plan', () => {
+    const line = lineOf(read('README.md'), /^The next run is /)
+    inOrder(line, phases.map(phase => new RegExp(`\`${phase.id}\``)))
+    assert.ok(line.includes('(docs/operator-guide.md#the-next-run)'))
+    assert.ok(read('README.md').includes('(docs/spec-backed-plan.md)'))
   })
 
   test('README.md lists the open tasks, and the changelog holds one entry for them', () => {

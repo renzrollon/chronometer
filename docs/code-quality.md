@@ -24,6 +24,8 @@ The measures cover production code only: `.js`, `.mjs`, `.cjs`, `.jsx`, `.ts`, `
 
 Three measures are compared with `vibe`: added code lines, erosion and the cloned share. They were fixed before `open-tasks` had a row. They are three so that a phase of nine tasks can still reach a result: three arms on three measures are nine tests, and the smallest adjusted p-value is 0.035. All six pairs of arms would be eighteen tests and could never go below 0.070, so a pair without `vibe` shows a difference and an interval and no p-value.
 
+A phase under version 2 of the graders' rules (`graderRules: 2` in its file, as in `fair-tasks`) compares a fourth measure: the share of small planted faults that the arm's own tests notice. It describes the tests a run wrote, not its code. Three arms on four measures are twelve tests, and for nine tasks the smallest adjusted p-value is 0.047. All six pairs would be twenty-four tests and could never go below 0.094. `fair-tasks` has six tasks at most, and there it is at least 0.375, so in that phase these comparisons show the size of a difference and can never be significant. Its main comparison is a separate one ([the plan](fair-tasks-plan.md)).
+
 For `three-way` the rows came first and the measures second. Its comparisons carry the label `chosen afterwards`, and the cloned share was picked with copied helpers already seen in that phase.
 
 The three older criteria, `duplication`, `unused-exports` and `complexity`, are whole-tree numbers. They stay as they were, so stored runs still read the same.
@@ -74,7 +76,7 @@ Three investigators searched on 2026-12-18. The marks say how well each source w
 | Chowdhury, Uddin, Holmes, [arXiv 2205.01842](https://arxiv.org/abs/2205.01842) | method size predicts later changes and bugs, over 785,000 Java methods | the same for JavaScript or for model-written code | read once |
 | Landman et al., ICSME 2014 | complexity and lines are only moderately related per method, and strongly once summed per file | which of the two matters more | read once |
 
-This is why size stands first in the table and is a result of its own. The other two compared measures are shares, so a small change does not win them by being small.
+This is why size stands first in the table and is a result of its own. The other compared measures are shares, so a small change does not win them by being small.
 
 ### Complexity
 

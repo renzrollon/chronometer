@@ -13,7 +13,7 @@ A run SHALL count as scored only when its status is `ok`, as defined by the run 
 - every judge pair;
 - every plot point.
 
-`capped`, `stalled`, `harness_failure` and `contaminated` runs SHALL be counted on every row. The hidden pass fraction of each capped or stalled run SHALL be shown beside those counts, never as a trial in a mean.
+`capped`, `stalled`, `harness_failure` and `contaminated` runs SHALL be counted on every row. The hidden pass fraction of each capped or stalled run SHALL be shown beside those counts, never as a trial in a mean. A phase graded by rules 2 differs in its comparisons of two arms and in its test-strength table, as "What the headline leaves out" says.
 
 #### Scenario: Every row carries N and exclusions
 - **WHEN** an arm on T1 has three runs, one of them `capped`
@@ -114,7 +114,7 @@ A phase marked `partial` SHALL be reported with that label. Phase `phase-0`, and
 
 #### Scenario: Partial label
 - **WHEN** the phase hit its ceiling
-- **THEN** every table header for that phase reads `partial: ceiling reached after <n> of <m> runs`
+- **THEN** the label of every table header for that phase begins with `partial: ceiling reached after <n> of <m> runs`, and a further label follows it only where another requirement asks for one
 
 #### Scenario: Phase 0 is a smoke run
 - **WHEN** the report renders `phase-0`
@@ -134,9 +134,15 @@ Every report header SHALL state three known confounds:
 - the `interlock` arm measures Interlock's secondary `claude -p` host (`interlock-run --host claude`), not `/interlock:ship`;
 - the griddle snapshots keep the repository's living `openspec/specs/` and its own instruction file, which was written for spec-first work and names commands of the `interlock` and `openspec` arms. A session note tells every arm that its workflow section does not apply.
 
+When a row of the phase records living specs `withheld`, the third statement SHALL instead say that the griddle snapshots keep the repository's own instruction file, which was written for spec-first work and names commands of the `interlock` and `openspec` arms; that a session note tells every arm that its workflow section does not apply; that a second note tells an arm that started without the living specs that they are not in its copy; and that one test of the repository compares its code with a file of the living specs and is skipped when that file is absent, so that it can fail only for an arm that has the file.
+
 #### Scenario: Confounds are printed
-- **WHEN** any report is rendered
+- **WHEN** a report is rendered for a phase in which no row records living specs `withheld`
 - **THEN** its header contains all three statements
+
+#### Scenario: The griddle statement follows the rows
+- **WHEN** a report is rendered for a phase in which a row records living specs `withheld`
+- **THEN** its header holds the first two statements and the replaced third, says that one test is skipped when the living specs are absent, and does not say that the griddle snapshots keep the living specs
 
 ### Requirement: The report says what workflow-complete covers
 Under the table that shows the workflow-complete rate per arm, the report SHALL say that the criterion depends on the arm's recipe: an arm that names a task list is judged on every task being checked, and any other arm on its evidence files existing. The text SHALL be the same for every phase that has the table, so that the same ledger and seed still give a byte-identical report. A smoke report has no such table and SHALL NOT hold the text.
@@ -509,13 +515,33 @@ Each SHALL show the count it rests on, with each reason and each claim counted o
 For a phase graded by rules 2 (`outcome-grading`, "Grader rules by version") the report SHALL add:
 - the runs that pass every hidden test, per arm, among the scored runs and again with the capped and stalled ones counted by the result they left;
 - per task and arm, the planted faults that the arm's own tests noticed and how often its suite was red on its own code;
-- per arm, the share of its cost that each model took, when an arm used more than one.
+- per arm, the share of its cost that each model took over all of its runs, when an arm used more than one.
 
 In such a phase a stalled or capped run SHALL be paired with the result it left behind in every comparison of two arms, and the share of planted faults noticed SHALL be the fourth measure of the quality family. The report of a phase graded by rules 1 SHALL stay as it was, but for the planted faults of a run that has a `mutation.json`.
+
+The table of planted faults SHALL count the runs that a comparison of two arms may pair: `ok` runs and, under rules 2, `capped` and `stalled` runs too. A `harness_failure` or `contaminated` run SHALL never count in it. The text above the table SHALL say which runs it counts. When the scores it counts were taken with different limits on the faults planted per run, that text SHALL say so and name the limits.
+
+For a phase graded by rules 2 the header SHALL say that pass rates and per-arm figures score `ok` runs only, and that a comparison of two arms also pairs a capped or stalled run with the result it left behind, by a rule fixed before the first row. It SHALL say that the judge scores `ok` runs only. The pairing SHALL be said again above the first comparison table and above the sign-flip table, and no text of such a report SHALL say that a capped or stalled run is never a trial.
 
 #### Scenario: An arm that stops after its work is done
 - **WHEN** an arm stalls on a task of a rules-2 phase and its tree passes every hidden test
 - **THEN** its pair on that task is compared, not dropped, and the table of unfinished runs shows both counts
+
+#### Scenario: A run that leaked adds nothing to test strength
+- **WHEN** an arm has one `ok` run and one `contaminated` run on a task, and both have a `mutation.json`
+- **THEN** the arm's cell counts one run and the planted faults of the `ok` run alone
+
+#### Scenario: A stalled run in the test-strength table
+- **WHEN** an arm has one `ok` run and one `stalled` run on a task, and both have a `mutation.json`
+- **THEN** its cell counts two runs under rules 2 and one run under rules 1
+
+#### Scenario: Scores taken with two limits
+- **WHEN** one counted run was measured with at most 40 faults and another with at most 10
+- **THEN** the text above the table names 10 and 40 and says not to compare scores taken with different limits
+
+#### Scenario: The header of a rules-2 phase
+- **WHEN** a phase graded by rules 2 names a `focusArm` and one of its runs stalled
+- **THEN** the header says that comparisons pair the stalled run, and the same is said above the focus table and above the sign-flip table
 
 #### Scenario: An older phase
 - **WHEN** the report of a phase without `graderRules` is rendered again from the same rows
@@ -531,3 +557,76 @@ A phase MAY name one of its arms as `focusArm`. The report SHALL then compare th
 #### Scenario: One repetition
 - **WHEN** every cell of the phase has one run
 - **THEN** the table shows the differences and says why there is no p
+
+### Requirement: Unequal inputs are named
+When rows of a phase record living specs `kept` for some arms and `withheld` for others, the report header SHALL name the tasks, both groups of arms and the directories in one statement. It SHALL say that a difference between the groups is the workflow and the specs together, and that two arms of the same group had the same inputs. The statement SHALL come from the rows, not from the phase file.
+
+#### Scenario: Two groups
+- **WHEN** a report is rendered for a phase whose rows on `griddle-7-2` record `kept` for `openspec` and `interlock` and `withheld` for `vibe` and `plan-mode`
+- **THEN** its header names `griddle-7-2`, the two arms that started with `openspec` and the two that started without it, and says that a difference between the groups is the workflow and the specs together
+
+#### Scenario: A phase that mixes targets
+- **WHEN** a phase has rows on a kettle task, which record null, and on a griddle task, which record both states
+- **THEN** the statement names the griddle task alone
+
+#### Scenario: The phase file is not asked
+- **WHEN** the same rows are rendered with a phase file that holds no `livingSpecsFor`
+- **THEN** the statement and the label of the captions are the same
+
+### Requirement: Unequal inputs label every caption
+In a phase whose rows record both states, every table caption SHALL hold the label `unequal inputs`, after a `smoke` or `partial` label and before a label that the table adds itself, such as `chosen afterwards`. The label SHALL be on captions only: the `Status:` line and the sentence that a partial phase is left out of trends SHALL read as they would without it.
+
+#### Scenario: A complete phase
+- **WHEN** a report is rendered for a complete phase whose rows record both states
+- **THEN** every table caption holds `unequal inputs`
+- **AND** the `Status:` line reads `Status: complete`, and the header does not say that a partial phase is excluded from any cross-phase trend
+
+#### Scenario: Beside a partial label
+- **WHEN** such a phase hit its ceiling after 6 of 8 runs
+- **THEN** every table caption holds `partial: ceiling reached after 6 of 8 runs; unequal inputs`, and the `Status:` line reads as it does for any partial phase
+
+#### Scenario: Beside a label of the table's own
+- **WHEN** a scored row of such a phase was written before the quality measures existed, so that its quality comparisons are `chosen afterwards`
+- **THEN** the captions of those comparisons end with `(unequal inputs; chosen afterwards)` in a complete phase, and with `; unequal inputs; chosen afterwards)` after the partial label in a partial one
+- **AND** every other caption ends with `unequal inputs)`
+
+### Requirement: Rows of one group change no caption
+When every row of a phase that records a state records `withheld`, the report header SHALL say that no arm that has a row started with the living specs on those tasks, SHALL NOT call the inputs equal, and no caption SHALL gain a label. When every such row records `kept`, or no row records a state, the report SHALL print nothing about living specs beyond its known confounds, and SHALL be byte-identical to the report before this change.
+
+#### Scenario: Withheld from every arm
+- **WHEN** a report is rendered for a phase whose rows all record `withheld`
+- **THEN** its header says that no arm that has a row started with the living specs and names the tasks and the directories, and no table caption holds `unequal inputs`
+
+#### Scenario: A phase from before the field
+- **WHEN** a report is rendered from rows that hold no `livingSpecs`, with the same seed as before this change
+- **THEN** the output is byte-identical to the report before this change
+
+#### Scenario: Kept by every arm
+- **WHEN** a report is rendered for a phase whose rows all record `kept`
+- **THEN** its header holds no statement about unequal inputs, and its three known confounds read as before
+
+### Requirement: The arms a phase's main comparison is made against
+A phase that names a `focusArm` MAY also name, under `focusAgainst`, the arms that comparison is made against. The family SHALL then hold those arms in place of every other arm. The section's heading SHALL name them, and its text SHALL name the arms of the phase that the family leaves out. Those arms stay in every other table of the report.
+
+#### Scenario: A family that leaves some arms out
+- **WHEN** `spec-backed` has seven arms, names `interlock` as its `focusArm` and names `vibe`, `plan-mode` and `openspec` under `focusAgainst`
+- **THEN** the report's first comparison table holds six rows, Holm's correction runs over those six, the heading names the three arms, and the text says that `spec-kit`, `superpowers` and `mattpocock` are not in this family
+
+#### Scenario: The arms left out are still compared elsewhere
+- **WHEN** the same phase is reported
+- **THEN** the sign-flip comparisons and the per-arm tables hold all seven arms
+
+### Requirement: A phase's list of compared arms is checked
+Phase validation SHALL refuse a `focusAgainst` that comes without `focusArm`, is not a list, is empty, repeats a name, names the `focusArm`, or names an arm that is not in the phase. The report of a phase without the key SHALL be byte-identical to what it was.
+
+#### Scenario: A list that names the arm itself
+- **WHEN** a phase names `interlock` as `focusArm` and lists `interlock` under `focusAgainst`
+- **THEN** phase validation refuses the phase and names `focusAgainst`
+
+#### Scenario: A list without the arm it belongs to
+- **WHEN** a phase sets `focusAgainst` and no `focusArm`
+- **THEN** phase validation refuses the phase and names `focusAgainst`
+
+#### Scenario: A phase without the key
+- **WHEN** `fair-tasks`, which names a `focusArm` and no `focusAgainst`, is reported
+- **THEN** its family holds every other arm and the report is as before

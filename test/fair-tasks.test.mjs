@@ -57,7 +57,11 @@ describe('the tasks of the fair-tasks phases', { skip: adopted }, () => {
     for (const id of ['T11', 'T12', 'griddle-7']) {
       const [old, next] = [id, `${id}-2`].map(name => JSON.parse(read('tasks', name, 'task.json')))
       assert.equal(read('tasks', `${id}-2`, 'brief.md'), read('tasks', id, 'brief.md'), `${id}: the same request`)
-      assert.deepEqual([next.snapshot, next.base], [old.snapshot, old.base], `${id}: the same start`)
+      assert.deepEqual([next.snapshot, next.strip], [old.snapshot, old.strip], `${id}: the same start`)
+      // griddle-7-2 starts from a commit of its own: griddle-7's start with one test repaired that passed only
+      // before 2027-01-01 (task-catalog, "A start that does not turn red with the calendar")
+      if (id === 'griddle-7') assert.match(next.base, /^[0-9a-f]{40}$/, `${id}: a starting commit`)
+      else assert.equal(next.base, old.base, `${id}: the same start`)
       assert.notDeepEqual(next.hidden.map(path => next.sha256[path]), old.hidden.map(path => old.sha256[path]), `${id}: other tests`)
     }
   })

@@ -529,6 +529,7 @@ function cleanFixture() {
   put(join(dirs.tmp, 'chrono-jscpd-1', 'report', 'jscpd-report.json'), '{}\n')
   put(join(dirs.tmp, 'chronometer-grade', 'g', 'x'), 'g\n')
   put(join(dirs.tmp, 'chronometer-probes', 'p'), 'p\n')
+  put(join(dirs.tmp, 'chronometer-mutation', 'work-1', 'tree-1', 'src', 'a.mjs'), 'a planted fault\n')
   put(join(dirs.tmp, 'my-notes', 'todo.txt'), 'keep me too\n')
   return dirs
 }
@@ -572,7 +573,7 @@ describe('bin/clean.mjs', () => {
     const before = JSON.stringify(readdirSync(dirs.workA).sort())
     const result = clean(dirs, [], { listProcesses: () => assert.fail('a dry run must not read the process list') })
     assert.equal(result.code, 0, result.err)
-    for (const path of [join(dirs.workA, 'work-1'), join(dirs.workA, 'work-1.arm'), join(dirs.workA, 'work-abc'), join(dirs.workA, 'chrono-materialized-1'), join(dirs.workA, 'chrono-oracle-1'), join(dirs.workA, 'doctor-1'), join(dirs.workB, 'work-2'), join(dirs.tmp, 'chrono-cfg-1'), join(dirs.tmp, 'chrono-jscpd-1'), join(dirs.tmp, 'chronometer-grade'), join(dirs.tmp, 'chronometer-probes')]) {
+    for (const path of [join(dirs.workA, 'work-1'), join(dirs.workA, 'work-1.arm'), join(dirs.workA, 'work-abc'), join(dirs.workA, 'chrono-materialized-1'), join(dirs.workA, 'chrono-oracle-1'), join(dirs.workA, 'doctor-1'), join(dirs.workB, 'work-2'), join(dirs.tmp, 'chrono-cfg-1'), join(dirs.tmp, 'chrono-jscpd-1'), join(dirs.tmp, 'chronometer-grade'), join(dirs.tmp, 'chronometer-probes'), join(dirs.tmp, 'chronometer-mutation')]) {
       assert.match(result.out, new RegExp(path.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), `${path} is not listed`)
       assert.ok(exists(path), `${path} was deleted by a dry run`)
     }
@@ -603,7 +604,7 @@ describe('bin/clean.mjs', () => {
     assert.match(result.out, /size not measured \(--yes\)/)
     assert.ok(!/\d (B|KiB|MiB)\s/.test(result.out), `--yes measured a size:\n${result.out}`)
     for (const gone of ['work-1', 'work-1.arm', 'work-abc', 'chrono-materialized-1', 'chrono-oracle-1', 'doctor-1']) assert.ok(!exists(join(dirs.workA, gone)), `${gone} survived`)
-    for (const gone of ['chrono-cfg-1', 'chrono-judge-1', 'chrono-oracle-2', 'chrono-report-1', 'chrono-jscpd-1', 'chronometer-grade', 'chronometer-probes']) assert.ok(!exists(join(dirs.tmp, gone)), `${gone} survived`)
+    for (const gone of ['chrono-cfg-1', 'chrono-judge-1', 'chrono-oracle-2', 'chrono-report-1', 'chrono-jscpd-1', 'chronometer-grade', 'chronometer-probes', 'chronometer-mutation']) assert.ok(!exists(join(dirs.tmp, gone)), `${gone} survived`)
     assert.ok(exists(join(dirs.workA, 'my-notes', 'todo.txt')), 'my-notes in the work root was removed')
     assert.ok(exists(join(dirs.tmp, 'my-notes', 'todo.txt')), 'my-notes in TMPDIR was removed')
     for (const kept of ['results/runs.jsonl', 'runs/s1/T1/arm/1/judge.json', '.cache/kettle/T1/hidden/x.test.mjs', 'probes/phase-0/out.json', 'probes/builtin-skills.json', 'probes/README.md', 'phases/a.json']) {
@@ -665,8 +666,36 @@ describe('bin/clean.mjs', () => {
     assert.ok(exists(join(dirs.workA, 'work-1')) && exists(join(dirs.tmp, 'chrono-cfg-1')), 'something was deleted while a run was live')
   })
 
+  // runner-lifecycle: A live mutation measurement blocks deletion
+  test('a running bin/mutation.mjs of this user blocks deletion: its trees and the runs it reads and writes stay', () => {
+    const dirs = cleanFixture()
+    const result = clean(dirs, ['--state', '--yes'], { listProcesses: () => [{ uid: ME, args: 'node bin/mutation.mjs fair-tasks' }] })
+    assert.equal(result.code, 1, `${result.out}\n${result.err}`)
+    assert.match(result.err, /nothing was deleted: bin\/mutation\.mjs is running/)
+    for (const kept of [join(dirs.tmp, 'chronometer-mutation', 'work-1', 'tree-1', 'src', 'a.mjs'), join(dirs.workA, 'work-1', 'file.txt'), join(dirs.root, 'runs', 's1', 'T1', 'arm', '1', 'judge.json')]) {
+      assert.ok(exists(kept), `${kept} was deleted while bin/mutation.mjs ran`)
+    }
+  })
+
+  // runner-lifecycle: Scratch of an interrupted mutation measurement is removed
+  test('the scratch that an interrupted bin/mutation.mjs left under the temporary directory is listed with a size, then removed whole', () => {
+    const dirs = cleanFixture()
+    const left = join(realpathSync(dirs.tmp), 'chronometer-mutation')
+    const listed = clean(dirs, [])
+    assert.equal(listed.code, 0, listed.err)
+    const line = listed.out.split('\n').find(text => text.endsWith(left))
+    assert.ok(line, `${left} is not listed:\n${listed.out}`)
+    assert.match(line, /^\s*\d+(\.\d)? (B|KiB)\s/)
+    assert.ok(exists(left), 'a dry run deleted it')
+    const removed = clean(dirs, ['--yes'])
+    assert.equal(removed.code, 0, `${removed.out}\n${removed.err}`)
+    assert.ok(removed.out.split('\n').includes(`removed ${left}`), removed.out)
+    assert.ok(!exists(left), 'chronometer-mutation survived')
+    assert.ok(exists(join(dirs.tmp, 'my-notes', 'todo.txt')), 'a stranger was removed with it')
+  })
+
   test('every guarded command blocks, and another user\'s process or an unrelated command does not', () => {
-    for (const command of ['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs', 'bin/doctor.mjs', 'bin/targets.mjs', 'targets/kettle/snapshot.mjs']) {
+    for (const command of ['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs', 'bin/doctor.mjs', 'bin/targets.mjs', 'bin/mutation.mjs', 'targets/kettle/snapshot.mjs']) {
       const dirs = cleanFixture()
       const blocked = clean(dirs, ['--yes'], { listProcesses: () => [{ uid: ME, args: `node /opt/chronometer/${command} x` }] })
       assert.equal(blocked.code, 1, command)

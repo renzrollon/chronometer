@@ -1,0 +1,12 @@
+hub/src/**
+hub/db/**
+hub/scripts/**
+hub/src/**/*.test.ts
+hub/test/**
+demo/README.md
+demo/demo.test.mjs
+demo/index.html
+design/handoff/README.md
+design/*.css
+hub/README.md
+hub/e2e/**

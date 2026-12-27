@@ -136,9 +136,9 @@ flowchart LR
 | T17 | kettle, finished app | giving money back after an order was collected | open, up to 250 words | not run yet |
 | T18 | kettle, finished app | changing an order before it is made | open, up to 250 words | not run yet |
 
-T11, T12, T13 and griddle-7 are open tasks: a short request in the owner's words, a note of names only, and hidden tests that count behaviours, not tests. T5, T8 and griddle-6 stay in the catalog, because the published rows carry those ids and a regrade loads the current task, so editing them in place would grade old runs with new tests. No open task has a result yet. Their two phases are `open-tasks-pilot-opus-5-6` and `open-tasks-opus-5-6`; [the operator guide](docs/operator-guide.md#the-next-run) runs them. `open-tasks-pilot` and `open-tasks` are the same pair on Opus 5.5.
+T11, T12, T13 and griddle-7 are open tasks: a short request in the owner's words, a note of names only, and hidden tests that count behaviours, not tests. T5, T8 and griddle-6 stay in the catalog, because the published rows carry those ids and a regrade loads the current task, so editing them in place would grade old runs with new tests. No open task has a result yet. Their two phases are `open-tasks-pilot-opus-5-6` and `open-tasks-opus-5-6`; [the operator guide](docs/operator-guide.md#other-phases) gives their state. `open-tasks-pilot` and `open-tasks` are the same pair on Opus 5.5.
 
-The tasks from T11-2 down belong to `fair-tasks-pilot` and `fair-tasks`, which ask whether Interlock does better after its repairs. [The plan](docs/fair-tasks-plan.md) was written before their first run.
+The tasks from T11-2 down belong to `fair-tasks-pilot` and `fair-tasks`, which ask whether Interlock does better after its repairs. [The plan](docs/fair-tasks-plan.md) was written before their first run. `griddle-7-2` is also in the three spec-backed phases, with `griddle-8`, a larger open task of griddle; they have [a plan of their own](docs/spec-backed-plan.md).
 
 ## What was held constant
 
@@ -283,7 +283,7 @@ Setup, the next run, reading the results and cleanup are in [`docs/operator-guid
 7. `node bin/judge.mjs <phase id>`, then `node bin/report.mjs <phase id>`.
 8. Copy `runs/`, `results/` and `probes/` out, then `node bin/clean.mjs --state --yes`.
 
-The next run is the open tasks on Opus 5.6 (`open-tasks-pilot-opus-5-6`, then `open-tasks-opus-5-6`): the guide is written around it. Its first four arms are done, and [the guide adds `spec-kit`, `superpowers` and `mattpocock`](docs/operator-guide.md#add-the-packs-to-open-tasks-opus-5-6) to the same phase. The three-way comparison (`three-way-smoke`, then `three-way`) is finished; see `docs/three-way-results.md`. The packs comparison of `vibe`, `spec-kit`, `superpowers` and `mattpocock` (`packs-smoke`, then `packs`) is in [the guide's last section](docs/operator-guide.md#the-packs-comparison). Its probes come first.
+The next run is the spec-backed phases (`spec-backed-pilot`, then `spec-backed-control`, then `spec-backed`): [the guide](docs/operator-guide.md#the-next-run) is written around them. Seven arms do two griddle tasks, and only `openspec` and `interlock` keep griddle's living specs. The fair tasks (`fair-tasks-pilot`, then `fair-tasks`) do not depend on them; [their steps](docs/operator-guide.md#the-fair-tasks) are in the guide too. In `open-tasks-opus-5-6` the first four arms are done. The packs run in the next run, so it is optional to [add `spec-kit`, `superpowers` and `mattpocock` to that phase](docs/operator-guide.md#add-the-packs-to-open-tasks-opus-5-6), from commit `a701718`, because `main` pins a newer `interlock` and can no longer run it, and only until 31 December 2026, because a test of griddle that `griddle-5` and `griddle-7` run expires that day. The three-way comparison (`three-way-smoke`, then `three-way`) is finished; see `docs/three-way-results.md`. The packs comparison of `vibe`, `spec-kit`, `superpowers` and `mattpocock` (`packs-smoke`, then `packs`) is in [the guide's last section](docs/operator-guide.md#the-packs-comparison). Its probes come first.
 
 The plan-mode pair (`phases/plan-mode-smoke.json`, then `phases/plan-mode-vs-vibe.json`) is finished too; its checks are in `docs/workflow-test-plan.md`.
 
@@ -352,7 +352,7 @@ A stored run lives in `runs/<stamp>/<task>/<arm>/<rep>/`:
 
 ### Outcomes
 
-Every run that finishes ends with exactly one status and gets exactly one row in `results/runs.jsonl`. A run stopped by a usage limit or an interrupt gets none (see "Resume and interruption"). When several statuses apply, the run takes the first that applies, in this order: `contaminated`, `harness_failure`, `capped`, `stalled`, `ok`. Only `ok` runs are scored. The others are counted, and a capped or stalled run's hidden pass fraction is shown, but it is never a trial.
+Every run that finishes ends with exactly one status and gets exactly one row in `results/runs.jsonl`. A run stopped by a usage limit or an interrupt gets none (see "Resume and interruption"). When several statuses apply, the run takes the first that applies, in this order: `contaminated`, `harness_failure`, `capped`, `stalled`, `ok`. Only `ok` runs are scored. The others are counted, and a capped or stalled run's hidden pass fraction is shown, but it is never a trial. Version 2 of the graders' rules makes one exception: a comparison of two arms also pairs a capped or stalled run with the result it left behind.
 
 | Status | Reason prefixes |
 |---|---|
@@ -385,11 +385,13 @@ Every shipped phase sets these caps to `null` (D8). The driver lists every cap t
 
 `gateRepeatLimit` (default 3) is the number of shared-answer resumes allowed per step. `workRoot` is where work directories and grading checkouts are built. It must resolve outside this repository and the kettle checkout.
 
-Three optional keys, each absent from the phases that already have rows:
+Five optional keys, each absent from the phases that already have rows:
 
 - `conditions`: a list of `git-identity`, `test-workers` and `shell-model` (`lib/conditions.mjs`). Each gives every arm something the driver or the graders have: a git identity in the work repository, the target's `armWorkers` cap, and the phase's model for a `shell` step.
 - `graderRules`: `2` for the second version of the graders' rules (`openspec/specs/outcome-grading`, "Grader rules by version").
 - `focusArm`: the arm the phase asks about. The report opens with it against each other arm.
+- `focusAgainst`: the arms that comparison is made against, in place of every other arm. It needs `focusArm`. The arms it leaves out stay in every other table.
+- `livingSpecsFor`: the arms that start with the target's living specs, the directories its `target.json` names under `livingSpecDirs`. Every other arm starts without them, and an empty list withholds them from every arm. It needs `graderRules` 2. When a phase has both groups, the report labels it `unequal inputs`.
 
 The ceiling only decides how many runs start, so you may raise it to finish a partial phase. The step caps shape every run. Change them only under a new phase id.
 
