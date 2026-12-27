@@ -30,6 +30,8 @@ Two limits. The kinds of mistake came from T12 and `griddle-7`, so `griddle-7-2`
 
 The estimates are scaled from `open-tasks-opus-5-6`, not measured. T14 to T16 are of the size of T11 and T12, which every arm solved, so they may well fall to the rule below. T17 and T18 start from the finished app, where one request meets many rules that already exist, and `griddle-7-2` is a real application. Both phases switch on the three run conditions and version 2 of the graders' rules (`openspec/specs/run-driver`, `openspec/specs/outcome-grading`), the same for every arm.
 
+**A new start for `griddle-7-2`, on 2026-12-27, before the first run.** An existing test of the application, unrelated to the task, passed only until 31 December 2026. The task now starts from a commit that repairs one line of it, the same for every arm. The request, the hidden test and the answer did not change.
+
 **Dropping a task.** After the pilot a task leaves `fair-tasks` only when all four arms met every behaviour of it. The earlier rule looked at `vibe` alone, which favours the others. Pilot rows count in nothing else. A hidden test that refuses a sensible answer in the pilot is repaired before `fair-tasks` starts, by someone who is not told which arm gave the answer.
 
 ## What is measured

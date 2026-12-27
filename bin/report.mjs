@@ -7,8 +7,10 @@
 //   renderReport({ rows, phase, seed, judged, measures }) -> { markdown, svg: { [task]: string }, data }
 //
 // `rows` are ledger rows of one phase (results/runs.jsonl). `phase` is `{ id, repetitions?,
-// partial?: { completed, planned }, smoke? }`: `phase-0` is a smoke run, and `partial` is set when
-// the phase hit its ceiling. `judged` is optional:
+// partial?: { completed, planned }, focusArm?, focusAgainst?, smoke? }`: `phase-0` is a smoke run, and
+// `partial` is set when the phase hit its ceiling. `focusArm` is the arm the phase asks about: the first
+// comparison is that arm against every other one, or against the arms that `focusAgainst` lists.
+// `judged` is optional:
 //
 //   { absolute: { [runId]: { scores, verdict } },           bin/judge.mjs judge.json, status ok
 //     pairs: [ { dimension, task, rep, runs: [x, y], winner } ],   winner A is the run listed first
@@ -1302,7 +1304,7 @@ export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = n
   const stages = smoke ? [] : stageStats(runs, arms)
   const behaviours = behaviourStats(runs, arms, tasks)
   const quality = buildQuality({ runs, arms, tasks, smoke, seed })
-  const focus = smoke ? null : focusComparison(comparable(runs), { focusArm: phase?.focusArm, arms, metrics: [METRICS[0], STRENGTH_METRIC], seed })
+  const focus = smoke ? null : focusComparison(comparable(runs), { focusArm: phase?.focusArm, focusAgainst: phase?.focusAgainst, arms, metrics: [METRICS[0], STRENGTH_METRIC], seed })
   const runTables = { unfinished: smoke ? null : unfinishedStats(runs, arms), strength: strengthStats(comparable(runs), arms, tasks), models: modelStats(runs, arms) }
 
   const svg = {}
@@ -1363,13 +1365,19 @@ function loadPhase(arg) {
   return phase
 }
 
-/** The phase object `renderReport` reads: a phase file's `smoke` counts only when it is exactly `true`. */
+/**
+ * The phase object `renderReport` reads: a phase file's `smoke` counts only when it is exactly `true`,
+ * and its `focusAgainst` only when it is a list of names.
+ */
 export function phaseObjectOf(phaseConfig, partial = null) {
+  const { focusAgainst } = phaseConfig
+  const hasList = Array.isArray(focusAgainst) && focusAgainst.length > 0 && focusAgainst.every(name => typeof name === 'string' && name !== '')
   return {
     id: phaseConfig.id,
     repetitions: phaseConfig.repetitions,
     ...(partial ? { partial } : {}),
     ...(typeof phaseConfig.focusArm === 'string' ? { focusArm: phaseConfig.focusArm } : {}),
+    ...(hasList ? { focusAgainst } : {}),
     ...(phaseConfig.smoke === true ? { smoke: true } : {})
   }
 }

@@ -194,12 +194,14 @@ describe('The phase key', () => {
     await refusal({ livingSpecsFor: [], graderRules: 1 }, /\b2\b/)
   })
 
-  it('no shipped phase file holds the key (guard)', () => {
+  // Until the spec-backed phases this pinned that no shipped phase held the key. It now pins which do
+  // (run-driver "Living specs for named arms"; change add-spec-backed-griddle-task, D19): every other
+  // phase still runs with the whole snapshot for every arm.
+  it('only the three spec-backed phases hold the key', () => {
     const files = readdirSync(join(REPO, 'phases')).filter(name => name.endsWith('.json'))
     assert.ok(files.length > 0)
-    for (const file of files) {
-      assert.ok(!Object.hasOwn(JSON.parse(readFileSync(join(REPO, 'phases', file), 'utf8')), 'livingSpecsFor'), file)
-    }
+    const holding = files.filter(file => Object.hasOwn(JSON.parse(readFileSync(join(REPO, 'phases', file), 'utf8')), 'livingSpecsFor'))
+    assert.deepEqual(holding.sort(), ['spec-backed-control.json', 'spec-backed-pilot.json', 'spec-backed.json'])
   })
 })
 

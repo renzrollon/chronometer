@@ -1,6 +1,6 @@
 # Workflow test plan
 
-Setup, run order, reading the results and cleanup are in [`docs/operator-guide.md`](operator-guide.md). The guide is written around the open tasks; to run the plan-mode pair, use the same steps with `plan-mode-smoke` and `plan-mode-vs-vibe` as the phases. This file holds what is specific to plan-mode (§1) and the reference behind the guide.
+Setup, run order, reading the results and cleanup are in [`docs/operator-guide.md`](operator-guide.md). The guide is written around the next run, the spec-backed phases; to run the plan-mode pair, use the same steps with `plan-mode-smoke` and `plan-mode-vs-vibe` as the phases. This file holds what is specific to plan-mode (§1) and the reference behind the guide.
 
 §2 to §6 are reference: what the runner must satisfy, what each other arm does, and what to check after a run. You don't need them to finish the guide.
 
