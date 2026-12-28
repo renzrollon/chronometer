@@ -289,7 +289,7 @@ After the run:
 
 ### 5.7 spec-kit
 
-Recipe: `setup.sh` requires `uv` 0.12.24 and runs `uv tool run --from git+https://github.com/github/spec-kit@74be0a6 specify init --here --force --non-interactive --integration claude --script sh`. It then puts the mark of the task template's legend line in backticks, so the task counter does not read it as a task, and overwrites the constitution with one line. The arm declares `commits: false` and the stages `specify`, `plan`, `tasks`, `implement` and `converge`.
+Recipe: `setup.sh` requires `uv` 0.12.24 and runs `uv tool run --with cryptography==48.0.1 --no-build-package cryptography --from git+https://github.com/github/spec-kit@74be0a6 specify init --here --force --non-interactive --integration claude --script sh`. It then puts the mark of the task template's legend line in backticks, so the task counter does not read it as a task, and overwrites the constitution with one line. The arm declares `commits: false` and the stages `specify`, `plan`, `tasks`, `implement` and `converge`.
 
 Five fresh `-p` sessions follow:
 1. `/speckit-specify`

@@ -48,7 +48,9 @@ command -v uv >/dev/null 2>&1 || fail "uv is not on PATH; arm.json pins uv $WANT
 UV_VERSION=$(uv --version | awk '{print $2}')
 [ "$UV_VERSION" = "$WANT_UV" ] || fail "uv is $UV_VERSION, but arm.json pins $WANT_UV"
 
-uv tool run --from "git+$URL@$SHA" specify init --here --force --non-interactive --integration claude --script sh \
+# spec-kit pulls in cryptography through mcp and pyjwt. From 49.0.0 on it has no wheel for macOS on Intel, so uv
+# would build it with Rust, which the runner does not have. 48.0.1 is the last release with one. Never build it.
+uv tool run --with "cryptography==48.0.1" --no-build-package cryptography --from "git+$URL@$SHA" specify init --here --force --non-interactive --integration claude --script sh \
   || fail "specify init failed for $URL at $SHA"
 
 [ -d .specify ] || fail "specify init left no .specify/ directory"
