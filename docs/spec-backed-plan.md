@@ -4,6 +4,12 @@ Written 2026-12-24, before any arm has run a task of `spec-backed-pilot`, `spec-
 
 Changed on 2026-12-28, before any row of the three phases: `mattpocock` was taken out of the pilot and of the comparison, on the owner's decision, and `interlock` moved from commit `2bfb930` to its release v1.28.0, because that commit is on no branch or tag any more and a clone no longer holds it. The main comparison is as it was.
 
+Changed again on 2026-12-28, before any row: **the pilot is not run**, on the owner's decision. The control runs first and then the comparison. Where the text below relies on the pilot, this holds instead:
+
+- Both tasks and all six arms stay in `spec-backed`. A task on which every arm met every behaviour is reported as one that could not separate the arms, and an arm that could not run is reported as that.
+- No arm has tried the hidden tests of either task before the comparison. If one turns out to refuse a sensible answer, the results name it, and a repaired test needs a new phase id.
+- The four runs of the control are set beside the runs of the same arms and tasks in `spec-backed`, three a cell, and described.
+
 **The question.** When the arms that are built on OpenSpec start with the application's living specs and the other arms do not, do they give better code and better tests on a request that meets many rules the application already has, and at what price? Nothing below assumes that they do.
 
 **The hypothesis, as one the run can refute.** On these two tasks `interlock`, which keeps the living specs, meets more behaviours and writes tests that notice more planted faults than `vibe` and `plan-mode`, which start without them. It is refuted when the difference is zero or negative. It is "not shown" when the difference is positive and its corrected p is 0.05 or more.

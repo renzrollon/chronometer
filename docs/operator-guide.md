@@ -15,6 +15,8 @@ This guide runs the next comparison, the spec-backed phases, from an empty accou
 
 Three phases, in this order, and then the judge.
 
+**The pilot is skipped this time**, on the owner's decision of 2026-12-28. After the probes, go from section 3 to step 3 of section 4, the control. Where a step compares with the pilot, use the runs of `spec-backed` once they exist. [The plan](spec-backed-plan.md) says what that changes.
+
 | Phase | Arms | Keep the living specs | Tasks | Runs | Estimated cost | Estimated time | Stops at |
 |---|---|---|---|---:|---:|---:|---:|
 | `spec-backed-pilot` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers` | `openspec`, `interlock` | `griddle-7-2`, `griddle-8` | 12 | about $140 | about 6 hours | $400 |
