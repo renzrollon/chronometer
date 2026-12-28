@@ -240,6 +240,9 @@ export function scanCriterionIds() {
 
 // --- the scenarios ----------------------------------------------------------------------------
 
+/** The rounds of a task in `spec-backed`: griddle-7-2 ran three before the phase file went to one (docs/spec-backed-plan.md). */
+const roundsOf = task => (task === 'griddle-7-2' ? 3 : readJson('phases', 'spec-backed.json').repetitions)
+
 describe('docs/operator-guide.md: one path, in order', () => {
   test('holds the six section headings, in order', () => {
     const found = headingsOf(GUIDE_LINES)
@@ -680,11 +683,12 @@ describe('docs/operator-guide.md: explains the results', () => {
 
   // operator-guide: How little two tasks can show
   test('says how low each test can go with the tasks and the repetitions of the comparison', () => {
-    const { tasks, repetitions, focusAgainst } = readJson('phases', 'spec-backed.json')
+    const { tasks, focusAgainst } = readJson('phases', 'spec-backed.json')
+    const rounds = tasks.map(roundsOf)
     const line = lineFor('`underpowered`')
     assert.ok(line.includes(`they cannot go below p = ${2 / 2 ** tasks.length}`), line)
     const choose = (n, k) => (k === 0 ? 1 : (choose(n - 1, k - 1) * n) / k)
-    const smallest = (2 / choose(2 * repetitions, repetitions) ** tasks.length) * focusAgainst.length * 2
+    const smallest = (2 / rounds.reduce((ways, n) => ways * choose(2 * n, n), 1)) * focusAgainst.length * 2
     assert.ok(line.includes(`a corrected p of ${smallest.toFixed(2)}`), `${smallest}: ${line}`)
   })
 
@@ -916,7 +920,7 @@ describe('docs/operator-guide.md: the next run, the spec-backed phases', () => {
       assert.equal(cells[1], phase.id === 'spec-backed' ? 'the six arms of the pilot' : names(phase.arms), 'arms')
       assert.equal(cells[2], names(phase.livingSpecsFor), 'living specs')
       assert.equal(cells[3], index === 0 ? names(phase.tasks) : 'the same', 'tasks')
-      assert.equal(Number(cells[4].match(/^\d+/)[0]), phase.arms.length * phase.tasks.length * phase.repetitions, 'runs')
+      assert.equal(Number(cells[4].match(/^\d+/)[0]), phase.arms.length * phase.tasks.reduce((sum, task) => sum + (phase.id === 'spec-backed' ? roundsOf(task) : phase.repetitions), 0), 'runs')
       assert.equal(cells[7], `$${phase.ceilingUsd.toLocaleString('en-US')}`, 'ceiling')
     })
     assert.deepEqual(phases[2].arms, phases[0].arms)
@@ -971,7 +975,7 @@ describe('docs/operator-guide.md: the next run, the spec-backed phases', () => {
 
   // operator-guide: The costs are marked as estimates
   test('the costs are estimates, scaled from the griddle runs of open-tasks-opus-5-6', () => {
-    for (const [id, cost, time] of [['spec-backed-pilot', '\\$140', '6 hours'], ['spec-backed-control', '\\$60', '2\\.5 hours'], ['spec-backed', '\\$420', '17 hours']]) {
+    for (const [id, cost, time] of [['spec-backed-pilot', '\\$140', '6 hours'], ['spec-backed-control', '\\$60', '2\\.5 hours'], ['spec-backed', '\\$280', '11 hours']]) {
       assert.match(lineOf(next, new RegExp(`^\\| \`${id}\` \\|`)), new RegExp(`\\| about ${cost} \\| about ${time} \\|`))
     }
     assert.match(next, /scaled from the griddle runs of `open-tasks-opus-5-6`, not measured/)

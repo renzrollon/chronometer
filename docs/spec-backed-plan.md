@@ -10,6 +10,13 @@ Changed again on 2026-12-28, before any row: **the pilot is not run**, on the ow
 - No arm has tried the hidden tests of either task before the comparison. If one turns out to refuse a sensible answer, the results name it, and a repaired test needs a new phase id.
 - The four runs of the control are set beside the runs of the same arms and tasks in `spec-backed`, three a cell, and described.
 
+**Changed after the first rows of `spec-backed`, on 2026-12-28, on the owner's decision: `griddle-8` runs once per arm, not three times.** The rows of `griddle-7-2` existed by then, from a phase planned with three repetitions, and all of them count. The phase file now says `repetitions: 1`, so the driver skips every cell that has a row and runs one round of `griddle-8`: six runs. The arms, recipes, caps, tests and tasks do not change. Where the text below says three repetitions, 36 runs or six runs an arm, this holds instead:
+
+- With three rounds of `griddle-7-2`, each arm has four runs and the phase 24.
+- **The main comparison can no longer reach significance.** Its arm labels can be dealt in 40 ways, so the smallest p is 0.05 and the smallest corrected p is 0.3. Every one of the six comparisons will read "not shown", however large the difference. The results are described as sizes.
+- Both tasks still weigh the same in the mean over tasks, so the one `griddle-8` run of an arm weighs as much as its `griddle-7-2` runs together. Each task is reported alone beside it.
+- More rounds of `griddle-8` can be added later by raising `repetitions` again. Whoever does that after reading the results says so, because a sample extended after a look is no longer the test planned here.
+
 **The question.** When the arms that are built on OpenSpec start with the application's living specs and the other arms do not, do they give better code and better tests on a request that meets many rules the application already has, and at what price? Nothing below assumes that they do.
 
 **The hypothesis, as one the run can refute.** On these two tasks `interlock`, which keeps the living specs, meets more behaviours and writes tests that notice more planted faults than `vibe` and `plan-mode`, which start without them. It is refuted when the difference is zero or negative. It is "not shown" when the difference is positive and its corrected p is 0.05 or more.

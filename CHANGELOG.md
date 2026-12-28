@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Run `griddle-8` once per arm in `spec-backed`, not three times, on the owner's decision and after the phase had rows on `griddle-7-2`, which all count. `repetitions` is now 1. The main comparison can then reach a corrected p of 0.3 at best, so it can show no significant difference. `docs/spec-backed-plan.md` records the change.
 - Pin `cryptography` at 48.0.1 in the setup of the `spec-kit` arm, and never build it from source. Later releases have no wheel for macOS on Intel, so the setup tried to compile it with Rust and failed there, and the `spec-kit-chain` probe read `unobserved`. The package belongs to the `specify` command, which only writes the scaffold. No run of this arm exists.
 - Skip `spec-backed-pilot`, on the owner's decision and before any of the three phases has a row. The control runs first, then the comparison. `docs/spec-backed-plan.md` says what holds in place of the pilot's checks. The phase file stays.
 - Take `mattpocock` out of `spec-backed-pilot` and `spec-backed`, on the owner's decision, before either has a row. Six arms are left: 12 runs in the pilot and 36 in the comparison. The main comparison does not change, because no pack is in it.

@@ -17,11 +17,13 @@ Three phases, in this order, and then the judge.
 
 **The pilot is skipped this time**, on the owner's decision of 2026-12-28. After the probes, go from section 3 to step 3 of section 4, the control. Where a step compares with the pilot, use the runs of `spec-backed` once they exist. [The plan](spec-backed-plan.md) says what that changes.
 
+**`griddle-8` runs once per arm**, on the owner's decision of 2026-12-28, made when `spec-backed` already had rows. The phase file says `repetitions: 1`, and the driver skips the finished `griddle-7-2` runs. It counts 12 planned cells, so `bin/report.mjs` prints more rows than planned: the extra rows are rounds 2 and 3 of `griddle-7-2`, and they are in the report.
+
 | Phase | Arms | Keep the living specs | Tasks | Runs | Estimated cost | Estimated time | Stops at |
 |---|---|---|---|---:|---:|---:|---:|
 | `spec-backed-pilot` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers` | `openspec`, `interlock` | `griddle-7-2`, `griddle-8` | 12 | about $140 | about 6 hours | $400 |
 | `spec-backed-control` | `openspec`, `interlock` | none | the same | 4 | about $60 | about 2.5 hours | $150 |
-| `spec-backed` | the six arms of the pilot | `openspec`, `interlock` | the same | 36, three of each | about $420 | about 17 hours | $1,200 |
+| `spec-backed` | the six arms of the pilot | `openspec`, `interlock` | the same | 24: three of each on `griddle-7-2`, one on `griddle-8` | about $280 | about 11 hours | $1,200 |
 | Judge of `spec-backed` | | | | 4 calls | about $30 | not measured | no ceiling |
 
 The living specs are the files in griddle's `openspec/` folder. They state the rules that the application already has. `openspec` and `interlock` are built on such files, so they keep them, and the other four arms start from a copy without the folder. The control runs `openspec` and `interlock` without it too. [The plan](spec-backed-plan.md) was fixed before the first run: read it before you change anything here.
@@ -256,7 +258,7 @@ runner$ node bin/report.mjs spec-backed
 Labels:
 
 - **`unequal inputs`**: some arms started with the living specs and some without them. It is on every table of the pilot and of the comparison, and on none of the control, where every arm started without them.
-- **`underpowered`**: too few tasks for a significant result. The sign-flip tests compare one number per task. With two tasks they cannot go below p = 0.5, so in `spec-backed` they will carry this label. Read the differences as sizes, not proof. The main comparison has another test, which deals the runs again inside each task. At best it can reach a corrected p of 0.03.
+- **`underpowered`**: too few tasks for a significant result. The sign-flip tests compare one number per task. With two tasks they cannot go below p = 0.5, so in `spec-backed` they will carry this label. Read the differences as sizes, not proof. The main comparison has another test, which deals the runs again inside each task. With one run per arm on `griddle-8`, at best it can reach a corrected p of 0.30, so it cannot show a significant difference either.
 - **`uncalibrated`**: judge scores that too few human labels back up. They stay out of the headline. A column needs at least 8 labelled runs, or 8 labelled pairs for a winner column, that all agree with the judge; with one miss it needs 12.
 - **`chosen afterwards`**: the quality measures were picked after the phase had rows, as for `three-way`. A low p-value there is weaker evidence.
 - **`partial`**: the ceiling stopped the phase.

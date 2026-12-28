@@ -43,7 +43,8 @@ describe('the spec-backed phases', () => {
       assert.deepEqual(phase.livingSpecsFor, SPEC_ARMS, phase.id)
     }
     assert.deepEqual([pilot.repetitions, pilot.smoke], [1, true])
-    assert.deepEqual([main.repetitions, main.smoke], [3, undefined])
+    // Three rounds of griddle-7-2 ran before this went from 3 to 1 for griddle-8 (docs/spec-backed-plan.md).
+    assert.deepEqual([main.repetitions, main.smoke], [1, undefined])
   })
 
   test('the control runs those two arms alone, and no arm keeps the specs', () => {
@@ -79,7 +80,7 @@ describe('the plan of the spec-backed phases', () => {
   test('it gives the runs of each phase as the driver counts them', () => {
     assert.match(PLAN, new RegExp(`\\| \`spec-backed-pilot\` \\|[^\\n]*\\| 1 \\| ${cells(pilot)} \\|`))
     assert.match(PLAN, new RegExp(`\\| \`spec-backed-control\` \\|[^\\n]*\\| 1 \\| ${cells(control)} \\|`))
-    assert.match(PLAN, new RegExp(`\\| \`spec-backed\` \\|[^\\n]*\\| 3 \\| ${cells({ ...main, tasks: pilot.tasks })} \\|`))
+    assert.match(PLAN, new RegExp(`\\| \`spec-backed\` \\|[^\\n]*\\| 3 \\| ${cells({ ...main, tasks: pilot.tasks, repetitions: 3 })} \\|`))
   })
 
   test('it names the family of the main comparison, the rule for dropping a task and what the phases cannot show', () => {
@@ -87,6 +88,8 @@ describe('the plan of the spec-backed phases', () => {
     assert.match(PLAN, /six comparisons in one Holm family/)
     assert.match(PLAN, /only when every arm of the pilot met every behaviour/)
     assert.match(PLAN, /smallest corrected p is 0\.03/)
+    assert.match(PLAN, /`griddle-8` runs once per arm, not three times/)
+    assert.match(PLAN, /smallest corrected p is 0\.3\. Every one of the six comparisons will read "not shown"/)
     assert.match(PLAN, /No claim about tasks in general/)
     assert.match(PLAN, /It counts for no group/)
   })
