@@ -2,6 +2,8 @@
 
 Written 2026-12-24, before any arm has run a task of `spec-backed-pilot`, `spec-backed-control` or `spec-backed`. It says what is compared, how it is counted and what would count as a result. A change after the first row of `spec-backed` is named in the results, with its reason.
 
+Changed on 2026-12-28, before any row of the three phases: `mattpocock` was taken out of the pilot and of the comparison, on the owner's decision, and `interlock` moved from commit `2bfb930` to its release v1.28.0, because that commit is on no branch or tag any more and a clone no longer holds it. The main comparison is as it was.
+
 **The question.** When the arms that are built on OpenSpec start with the application's living specs and the other arms do not, do they give better code and better tests on a request that meets many rules the application already has, and at what price? Nothing below assumes that they do.
 
 **The hypothesis, as one the run can refute.** On these two tasks `interlock`, which keeps the living specs, meets more behaviours and writes tests that notice more planted faults than `vibe` and `plan-mode`, which start without them. It is refuted when the difference is zero or negative. It is "not shown" when the difference is positive and its corrected p is 0.05 or more.
@@ -31,17 +33,17 @@ Three limits. The author, the checker, the writer of this plan and the arms are 
 
 | Phase | Arms | Keep the specs | Tasks | Repetitions | Runs | Estimate |
 |---|---|---|---|---:|---:|---:|
-| `spec-backed-pilot` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers`, `mattpocock` | `openspec`, `interlock` | `griddle-7-2`, `griddle-8` | 1 | 14 | about $170 |
+| `spec-backed-pilot` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers` | `openspec`, `interlock` | `griddle-7-2`, `griddle-8` | 1 | 12 | about $140 |
 | `spec-backed-control` | `openspec`, `interlock` | none | the same | 1 | 4 | about $60 |
-| `spec-backed` | the seven of the pilot | `openspec`, `interlock` | the same, less what the pilot drops | 3 | 42 | about $510 |
+| `spec-backed` | the six of the pilot | `openspec`, `interlock` | the same, less what the pilot drops | 3 | 36 | about $420 |
 
-The estimates are scaled from the griddle runs of `open-tasks-opus-5-6`, not measured, and the three packs are a guess from `openspec` and `interlock`. All three phases switch on the three run conditions and version 2 of the graders' rules (`openspec/specs/run-driver`, `openspec/specs/outcome-grading`), the same for every arm.
+The estimates are scaled from the griddle runs of `open-tasks-opus-5-6`, not measured, and the two packs are a guess from `openspec` and `interlock`. All three phases switch on the three run conditions and version 2 of the graders' rules (`openspec/specs/run-driver`, `openspec/specs/outcome-grading`), the same for every arm.
 
 **`griddle-8`.** It is taken from the application's own history. Its answer lists 61 source files; the largest griddle task before it, `griddle-5`, lists 21. Its behaviours fall under 6 capabilities of the living specs. The request is short and in the owner's words. What makes it large is how many rules that already exist it meets.
 
 **One test of the starting tree was repaired, on 2026-12-27.** An existing test of the application passed only until 31 December 2026, and it has nothing to do with either task. From 1 January 2027 every arm would have started with a red suite, and the driver would have refused the phases. So both tasks start from a new commit, which is the old one with one line of that test changed: the test now sets its date, as the tests beside it do. Every arm gets the same line. The requests, the hidden tests and the answer of `griddle-7-2` did not change, and no arm had run either task.
 
-**The packs.** `spec-kit`, `superpowers` and `mattpocock` have run on no task yet: their runs of `open-tasks-opus-5-6` were not made. They start without the living specs, because none of them is built on OpenSpec. They are in every table of the report and outside the main comparison.
+**The packs.** `spec-kit` and `superpowers` have run on no task yet: their runs of `open-tasks-opus-5-6` were not made. They start without the living specs, because neither of them is built on OpenSpec. They are in every table of the report and outside the main comparison.
 
 **The control is read before the comparison starts.** It is the first time `openspec` and `interlock` start from a tree without the folder. If one of them cannot do its workflow there, that is settled before `spec-backed` has a row.
 

@@ -17,14 +17,14 @@ Three phases, in this order, and then the judge.
 
 | Phase | Arms | Keep the living specs | Tasks | Runs | Estimated cost | Estimated time | Stops at |
 |---|---|---|---|---:|---:|---:|---:|
-| `spec-backed-pilot` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers`, `mattpocock` | `openspec`, `interlock` | `griddle-7-2`, `griddle-8` | 14 | about $170 | about 7 hours | $400 |
+| `spec-backed-pilot` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers` | `openspec`, `interlock` | `griddle-7-2`, `griddle-8` | 12 | about $140 | about 6 hours | $400 |
 | `spec-backed-control` | `openspec`, `interlock` | none | the same | 4 | about $60 | about 2.5 hours | $150 |
-| `spec-backed` | the seven arms of the pilot | `openspec`, `interlock` | the same | 42, three of each | about $510 | about 21 hours | $1,200 |
-| Judge of `spec-backed` | | | | 4 calls | about $35 | not measured | no ceiling |
+| `spec-backed` | the six arms of the pilot | `openspec`, `interlock` | the same | 36, three of each | about $420 | about 17 hours | $1,200 |
+| Judge of `spec-backed` | | | | 4 calls | about $30 | not measured | no ceiling |
 
-The living specs are the files in griddle's `openspec/` folder. They state the rules that the application already has. `openspec` and `interlock` are built on such files, so they keep them, and the other five arms start from a copy without the folder. The control runs `openspec` and `interlock` without it too. [The plan](spec-backed-plan.md) was fixed before the first run: read it before you change anything here.
+The living specs are the files in griddle's `openspec/` folder. They state the rules that the application already has. `openspec` and `interlock` are built on such files, so they keep them, and the other four arms start from a copy without the folder. The control runs `openspec` and `interlock` without it too. [The plan](spec-backed-plan.md) was fixed before the first run: read it before you change anything here.
 
-The estimates are scaled from the griddle runs of `open-tasks-opus-5-6`, not measured. That phase took $76 and 4.2 hours for 16 runs, and its four arms cost about $31 on `griddle-7`. The packs (`spec-kit`, `superpowers` and `mattpocock`) are a guess from `openspec` and `interlock`. Dollars are list prices. With a subscription token you pay in usage limits, not a bill.
+The estimates are scaled from the griddle runs of `open-tasks-opus-5-6`, not measured. That phase took $76 and 4.2 hours for 16 runs, and its four arms cost about $31 on `griddle-7`. The packs (`spec-kit` and `superpowers`) are a guess from `openspec` and `interlock`. Dollars are list prices. With a subscription token you pay in usage limits, not a bill.
 
 **Held the same for every arm:** Opus 5.6 at high effort, Claude Code 2.1.354, the same brief, a clean snapshot, an empty Claude config, no human input, the same caps and the same graders. One exception: interlock's `ship` step starts Claude itself and keeps its own effort. What is not the same, on purpose, is the living specs: the reports of the pilot and of the comparison label every table `unequal inputs`.
 
@@ -154,7 +154,7 @@ runner$ cd ~/IdeaProjects/chronometer
 runner$ node bin/doctor.mjs --network spec-backed
 ```
 
-Only `phase.probes` and `phase.builtin-skills` may fail at this point. If they do, run the probes below. They make model calls, and the five chains each do one small task. No phase ceiling covers a probe; [the packs comparison](#the-packs-comparison) gives the worst case of the three pack chains.
+Only `phase.probes` and `phase.builtin-skills` may fail at this point. If they do, run the probes below. They make model calls, and the four chains each do one small task. No phase ceiling covers a probe; [the packs comparison](#the-packs-comparison) gives the worst case of the pack chains.
 
 ```sh
 runner$ node bin/probe.mjs builtin-skills --phase spec-backed --max-budget-usd 1 --max-turns 2
@@ -162,10 +162,8 @@ runner$ node bin/probe.mjs project-skill --phase spec-backed
 runner$ node bin/probe.mjs plugin-slash --phase spec-backed
 runner$ node bin/probe.mjs openspec-chain --phase spec-backed --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
 runner$ node bin/probe.mjs interlock-chain --phase spec-backed --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
-runner$ node bin/probe.mjs plugin-slash-user-only --phase spec-backed
 runner$ node bin/probe.mjs spec-kit-chain --phase spec-backed --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
 runner$ node bin/probe.mjs superpowers-chain --phase spec-backed --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
-runner$ node bin/probe.mjs mattpocock-chain --phase spec-backed --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
 runner$ node bin/doctor.mjs spec-backed
 ```
 
@@ -423,13 +421,13 @@ runner$ node bin/report.mjs fair-tasks
 | `open-tasks-pilot`, `open-tasks` | the same open tasks on Opus 5.5 and Claude Code 2.1.337 | replaced by the Opus 5.6 pair; rows they have stay under their own ids |
 | `three-way-smoke`, `three-way` | the four arms on T5, T8, `griddle-5` and `griddle-6` | finished; see `docs/three-way-results.md` |
 | `plan-mode-smoke`, `plan-mode-vs-vibe` | `plan-mode` against `vibe` on five kettle tasks | finished |
-| `packs-smoke`, `packs` | `spec-kit`, `superpowers` and `mattpocock` against `vibe` on T5, T8, `griddle-5` and `griddle-6`, on Opus 5.5 | not run; the packs are part of the next run instead |
+| `packs-smoke`, `packs` | `spec-kit`, `superpowers` and `mattpocock` against `vibe` on T5, T8, `griddle-5` and `griddle-6`, on Opus 5.5 | not run; `spec-kit` and `superpowers` are part of the next run instead |
 | `openspec-smoke` | `openspec` alone on T1 | a check of one arm |
 | `phase-0`, `phase-1`, `phase-2` | seven arms | refused until you set their caps |
 
 ### Add the packs to `open-tasks-opus-5-6`
 
-**This is optional now.** The packs run in the next run, beside the same four arms. Follow this section only if you also want their runs on the open tasks.
+**This is optional now.** The packs run in the next run, beside the same four arms, except `mattpocock`. Follow this section only if you also want their runs on the open tasks.
 
 **Only until 31 December 2026.** From 1 January 2027 the driver refuses this phase, on any commit, because of `griddle-7` and `griddle-5` ([above](#other-phases)).
 

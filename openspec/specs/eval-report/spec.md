@@ -609,7 +609,7 @@ When every row of a phase that records a state records `withheld`, the report he
 A phase that names a `focusArm` MAY also name, under `focusAgainst`, the arms that comparison is made against. The family SHALL then hold those arms in place of every other arm. The section's heading SHALL name them, and its text SHALL name the arms of the phase that the family leaves out. Those arms stay in every other table of the report.
 
 #### Scenario: A family that leaves some arms out
-- **WHEN** `spec-backed` has seven arms, names `interlock` as its `focusArm` and names `vibe`, `plan-mode` and `openspec` under `focusAgainst`
+- **WHEN** a phase has the four arms and the three packs, names `interlock` as its `focusArm` and names `vibe`, `plan-mode` and `openspec` under `focusAgainst`
 - **THEN** the report's first comparison table holds six rows, Holm's correction runs over those six, the heading names the three arms, and the text says that `spec-kit`, `superpowers` and `mattpocock` are not in this family
 
 #### Scenario: The arms left out are still compared elsewhere

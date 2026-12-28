@@ -7,8 +7,7 @@
     "openspec",
     "interlock",
     "spec-kit",
-    "superpowers",
-    "mattpocock"
+    "superpowers"
   ],
   "tasks": [
     "griddle-7-2",

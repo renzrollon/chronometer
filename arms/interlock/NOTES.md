@@ -1,6 +1,6 @@
 # interlock
 
-Interlock v1.27.0+2bfb930 (commit `2bfb9304a43b40357caad199ec434fd1bb9e2562`), lean, run on its secondary host.
+Interlock v1.28.0 (commit `65381688fe34130fd996839c5d6f2116e91b9cb9`), lean, run on its secondary host.
 
 - **This arm measures Interlock's secondary host.** `/interlock:ship` runs on Claude Code's Workflow runtime, which needs an interactive session. The headless path is `interlock-run <change> --host claude`, a second driver of the same loop over `claude -p`. `interlock-run --help` at this release says that this headless path bills differently from the interactive Workflow runtime. Say so wherever results are reported.
 - **Lean, not `--strict`.** `interlock-run` has no strict review or handoff path, and the plan adds strict as an eighth arm in phase 2 if budget allows (D7).

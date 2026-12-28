@@ -153,7 +153,7 @@ The guide SHALL take the phases of the next run from the code to the report. The
 
 #### Scenario: The costs are marked as estimates
 - **WHEN** a reader looks for what the phases cost
-- **THEN** the guide gives about 170 USD for the pilot, 60 USD for the control, 510 USD for the comparison and 35 USD for its judge, and says that they are scaled from the griddle runs of `open-tasks-opus-5-6`, not measured, and that the packs are a guess
+- **THEN** the guide gives about 140 USD for the pilot, 60 USD for the control, 420 USD for the comparison and 30 USD for its judge, and says that they are scaled from the griddle runs of `open-tasks-opus-5-6`, not measured, and that the packs are a guess
 
 #### Scenario: A limit does not end the phase
 - **WHEN** a reader looks for what to do when the phase stops at a limit
@@ -179,7 +179,7 @@ The guide SHALL tell the operator to read every behaviour that an arm left unmet
 - **THEN** the guide says not to, because it would be fitted to the arms' answers
 
 ### Requirement: The guide adds the packs to the phase that has rows
-The guide SHALL have a section that adds the three pack arms to `open-tasks-opus-5-6`. It SHALL say first that this is optional, because the packs run in the next run, and then that `main` no longer runs that phase and why. It SHALL have the runner check out commit `a701718` and check that the sixteen rows are there before anything is paid for. It SHALL give the probes of the packs, the run, the judge and the report.
+The guide SHALL have a section that adds the three pack arms to `open-tasks-opus-5-6`. It SHALL say first that this is optional, because the packs other than `mattpocock` run in the next run, and then that `main` no longer runs that phase and why. It SHALL have the runner check out commit `a701718` and check that the sixteen rows are there before anything is paid for. It SHALL give the probes of the packs, the run, the judge and the report.
 
 #### Scenario: The packs join the sixteen rows
 - **WHEN** the guide test reads that section

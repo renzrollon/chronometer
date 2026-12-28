@@ -6,8 +6,7 @@
     "openspec",
     "interlock",
     "spec-kit",
-    "superpowers",
-    "mattpocock"
+    "superpowers"
   ],
   "focusArm": "interlock",
   "focusAgainst": [

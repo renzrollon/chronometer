@@ -889,10 +889,10 @@ describe('docs/operator-guide.md: the next run, the spec-backed phases', () => {
   })
 
   // operator-guide: Every declared probe is there. phase-zero-probes: Declared probes gate.
-  test('every probe the seven arms declare is run for spec-backed, the chains with the cap flags', () => {
+  test('every probe the six arms declare is run for spec-backed, the chains with the cap flags', () => {
     const wanted = declaredProbes('spec-backed')
-    assert.equal(readJson('phases', 'spec-backed.json').arms.length, 7)
-    assert.equal(wanted.length, 8, wanted.join(', '))
+    assert.equal(readJson('phases', 'spec-backed.json').arms.length, 6)
+    assert.equal(wanted.length, 6, wanted.join(', '))
     for (const id of wanted) {
       const line = commands[at(new RegExp(`^node bin/probe\\.mjs ${id} --phase spec-backed(?: |$)`))]
       if (id.endsWith('-chain')) assert.ok(line.endsWith(CHAIN_FLAGS), line)
@@ -913,7 +913,7 @@ describe('docs/operator-guide.md: the next run, the spec-backed phases', () => {
     assert.deepEqual(rows.map(line => line.split('|')[1].trim()), phases.map(phase => `\`${phase.id}\``))
     phases.forEach((phase, index) => {
       const cells = rows[index].split('|').slice(1, -1).map(cell => cell.trim())
-      assert.equal(cells[1], phase.id === 'spec-backed' ? 'the seven arms of the pilot' : names(phase.arms), 'arms')
+      assert.equal(cells[1], phase.id === 'spec-backed' ? 'the six arms of the pilot' : names(phase.arms), 'arms')
       assert.equal(cells[2], names(phase.livingSpecsFor), 'living specs')
       assert.equal(cells[3], index === 0 ? names(phase.tasks) : 'the same', 'tasks')
       assert.equal(Number(cells[4].match(/^\d+/)[0]), phase.arms.length * phase.tasks.length * phase.repetitions, 'runs')
@@ -921,12 +921,12 @@ describe('docs/operator-guide.md: the next run, the spec-backed phases', () => {
     })
     assert.deepEqual(phases[2].arms, phases[0].arms)
     for (const phase of phases) assert.deepEqual(phase.tasks, phases[0].tasks)
-    assert.match(lineOf(next, /^\| Judge of `spec-backed` \|/), /\| 4 calls \| about \$35 \| not measured \| no ceiling \|/)
+    assert.match(lineOf(next, /^\| Judge of `spec-backed` \|/), /\| 4 calls \| about \$30 \| not measured \| no ceiling \|/)
   })
 
   test('the text under the table says what the living specs are, who starts without them, and how the report labels it', () => {
     assert.match(next, /The living specs are the files in griddle's `openspec\/` folder/)
-    assert.match(next, /the other five arms start from a copy without the folder/)
+    assert.match(next, /the other four arms start from a copy without the folder/)
     assert.match(next, /\]\(spec-backed-plan\.md\) was fixed before the first run/)
     assert.match(lineOf(next, /^\*\*Held the same for every arm:\*\*/), /What is not the same, on purpose, is the living specs: [^\n]*`unequal inputs`/)
   })
@@ -971,7 +971,7 @@ describe('docs/operator-guide.md: the next run, the spec-backed phases', () => {
 
   // operator-guide: The costs are marked as estimates
   test('the costs are estimates, scaled from the griddle runs of open-tasks-opus-5-6', () => {
-    for (const [id, cost, time] of [['spec-backed-pilot', '\\$170', '7 hours'], ['spec-backed-control', '\\$60', '2\\.5 hours'], ['spec-backed', '\\$510', '21 hours']]) {
+    for (const [id, cost, time] of [['spec-backed-pilot', '\\$140', '6 hours'], ['spec-backed-control', '\\$60', '2\\.5 hours'], ['spec-backed', '\\$420', '17 hours']]) {
       assert.match(lineOf(next, new RegExp(`^\\| \`${id}\` \\|`)), new RegExp(`\\| about ${cost} \\| about ${time} \\|`))
     }
     assert.match(next, /scaled from the griddle runs of `open-tasks-opus-5-6`, not measured/)

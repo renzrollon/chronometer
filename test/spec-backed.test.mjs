@@ -16,7 +16,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const read = (...parts) => readFileSync(join(ROOT, ...parts), 'utf8')
 const phaseOf = id => JSON.parse(read('phases', `${id}.json`))
 const FOUR = ['vibe', 'plan-mode', 'openspec', 'interlock']
-const PACKS = ['spec-kit', 'superpowers', 'mattpocock']
+const PACKS = ['spec-kit', 'superpowers']
 const SPEC_ARMS = ['openspec', 'interlock']
 const TASKS = ['griddle-7-2', 'griddle-8']
 const adopted = existsSync(join(ROOT, 'tasks', 'griddle-8', 'task.json')) ? false : 'the owner has not adopted griddle-8 yet'
@@ -37,7 +37,7 @@ describe('the spec-backed phases', () => {
     }
   })
 
-  test('the pilot and the comparison run the four arms and the packs, and keep the specs for the two arms built on them', () => {
+  test('the pilot and the comparison run the four arms and two packs, and keep the specs for the two arms built on them', () => {
     for (const phase of [pilot, main]) {
       assert.deepEqual(phase.arms, [...FOUR, ...PACKS], phase.id)
       assert.deepEqual(phase.livingSpecsFor, SPEC_ARMS, phase.id)
