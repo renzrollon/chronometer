@@ -21,7 +21,7 @@ The catalog SHALL hold `griddle-10` and `griddle-11`, two spec-backed open tasks
 At least four `established` behaviours of each of the two tasks SHALL be marked `own` in the basis record. A behaviour is `own` when the file its rule rests on is none the reference answer adds or changes, a living spec of the start states the rule, and the reference answer with the lines that keep it taken out, and nothing added, leaves that behaviour unmet. The record SHALL give, for every `established` behaviour, that file, whether it is among the answer's files, and the audit's mark.
 
 #### Scenario: A rule that reuse keeps for free is not own
-- **WHEN** an answer that calls the application's existing function for its feature meets a behaviour without a line of its own for that rule
+- **WHEN** the reference answer calls the application's existing function for its feature and meets a behaviour without a line of its own for that rule
 - **THEN** the behaviour is not marked `own`
 
 #### Scenario: The answer with the lines taken out
