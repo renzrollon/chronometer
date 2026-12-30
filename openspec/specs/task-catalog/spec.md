@@ -551,6 +551,20 @@ The snapshot of `griddle-8` SHALL NOT hold the OpenSpec change that its answer w
 - **WHEN** the snapshot of `griddle-8` is built
 - **THEN** it holds no file of the OpenSpec change of its answer
 
+### Requirement: The task of the second spec-backed comparison
+The catalog SHALL hold `griddle-7-3`, the request of `griddle-7-2`, word for word, with the same behaviours. Its interface note SHALL keep every line of the old one and name the interfaces that the hidden test's preparation uses, the command that loads the made-up data among them. No assertion of the hidden test differs from that of `griddle-7-2`. `griddle-7-2` and `griddle-8` SHALL stay as they are, because `spec-backed` has rows on them.
+
+#### Scenario: The command the hidden test relies on is named
+- **WHEN** the interface notes of `griddle-7-2` and `griddle-7-3` are compared
+- **THEN** every line of the first is in the second, and an added line names `npm run seed`
+
+### Requirement: A new task is tried before a comparison pays for it
+Before a new task joins a comparison, at least three fresh agents on the arms' model SHALL answer it from the request and the starting tree alone, each told to work another way. They are no arms, and their answers count in nothing. A task on which all of them meet every behaviour SHALL be left out, and a task SHALL NOT be left out because one way of working did well or badly. The plan of the comparison SHALL list every task tried, with its scores.
+
+#### Scenario: Every trial answer is complete
+- **WHEN** three trial answers to a candidate task each meet every behaviour
+- **THEN** the task joins no phase of the comparison, however much work went into it, and the plan names it with its scores
+
 ### Requirement: A start that does not turn red with the calendar
 When a test of a task's starting tree is found to pass only before some date, and no phase holds a row on the task, the task SHALL start from a new commit whose parent is the old start and which changes only that test, so that it passes on any date. The request, the hidden tests and the answer SHALL stay as they are. A task that has rows SHALL keep its start.
 

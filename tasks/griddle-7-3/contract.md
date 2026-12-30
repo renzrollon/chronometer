@@ -1,0 +1,7 @@
+- `HUB_UAT_MODE` set to `1` is the switch
+- `HUB_UAT_PASSPHRASE` holds the passphrase
+- `/uat-access` is the passphrase page
+- `POST /api/uat-access` takes the form fields `passphrase` and `next`
+- `HUB_UAT_MODE` and `HUB_UAT_PASSPHRASE` are the only new environment variables
+- `npm run seed` reads `DATABASE_URL`, takes its present arguments, and needs nothing more
+- the tools at `/dev` keep their addresses and what they take

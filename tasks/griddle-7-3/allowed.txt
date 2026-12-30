@@ -1,0 +1,16 @@
+hub/src/**
+hub/db/**
+hub/scripts/**
+hub/src/**/*.test.ts
+hub/test/**
+.gitignore
+docs/uat-setup-guide.md
+hub/.env.example
+hub/.env.uat.example
+hub/README.md
+hub/docker-compose.yml
+hub/e2e/**
+hub/next.config.ts
+hub/package.json
+hub/playwright.config.ts
+hub/vercel.json
