@@ -616,6 +616,10 @@ if (labels.length) {
 let body = JSON.stringify(block);
 if (config.slip === 'brace') body = body.replace('}},"unmet":', '},"unmet":');
 if (config.slip === 'cut') body = body.slice(0, -40);
+// A reply that carries the nonce and the verdicts and no score, for the first config.scoreless calls.
+const callNumber = fs.readFileSync(path.join(here, 'calls.jsonl'), 'utf8').trim().split('\\n').length;
+if (callNumber <= (config.scoreless ?? 0)) body = JSON.stringify({ ...JSON.parse(body), scores: {} });
+if (callNumber <= (config.verdictless ?? 0)) body = JSON.stringify({ ...JSON.parse(body), verdicts: null });
 console.log(JSON.stringify(envelope('done\\n\`\`\`json\\n' + body + '\\n\`\`\`')));
 `;
 
@@ -1104,6 +1108,41 @@ describe('judge: the judge file of schema 2', () => {
     assert.equal(r.calls().length, 2, 'no further call');
     assert.deepEqual(r.tree(), wanted);
     assert.match(r.go(['--force']).stdout, /2 calls, 0 reused/);
+  });
+
+  it('asks once more for a reply that holds no score, keeps the first reply and counts what it cost', () => {
+    const r = scenario({ config: { scoreless: 1 } });
+    const done = r.go();
+    assert.equal(done.status, 0, done.stderr);
+    assert.match(done.stdout, /3 calls, 0 reused, judge cost \$1\.5000/);
+    assert.doesNotMatch(done.stdout, /still without every score/);
+    const { groups, pairs } = r.judgeOf('T5', 'vibe');
+    assert.deepEqual(groups.map((g) => [g.status, g.attempts?.length ?? 0]), [['ok', 1], ['ok', 0]]);
+    assert.equal(groups[0].attempts[0].reason, 'no scores for any dimension');
+    assert.match(groups[0].attempts[0].raw, /"scores":\{\}/);
+    assert.equal('raw' in groups[0], false, 'a complete answer keeps no raw reply');
+    assert.ok(pairs.every((p) => p.status === 'ok'));
+  });
+
+  it('stops after the second reply without a score, says so, and a later run asks again for that call alone', () => {
+    const r = scenario({ config: { scoreless: 2 } });
+    const first = r.go();
+    assert.equal(first.status, 0, first.stderr);
+    assert.match(first.stdout, /3 calls, 0 reused/);
+    assert.match(first.stdout, /1 group call still without every score or verdict after 2 attempts/);
+    const { groups, pairs } = r.judgeOf('T5', 'vibe');
+    assert.match(groups[0].raw, /"scores":\{\}/, 'the reply is kept, so that its shape can be read');
+    assert.ok(pairs.every((p) => p.status === 'unobserved' && /no scores for/.test(p.reason)));
+    const again = r.go();
+    assert.match(again.stdout, /1 calls, 1 reused/);
+    assert.ok(r.judgeOf('T5', 'vibe').pairs.every((p) => p.status === 'ok'));
+  });
+
+  it('does not reuse a stored reply that has every score and no verdict', () => {
+    const r = scenario({ config: { verdictless: 2 } });
+    assert.match(r.go().stdout, /1 group call still without every score/);
+    assert.match(r.go().stdout, /1 calls, 1 reused/);
+    assert.ok(r.judgeOf('T5', 'vibe').groups.every((g) => g.verdicts));
   });
 
   it('shows the judge nothing of the folder a workflow keeps its own notes in', () => {

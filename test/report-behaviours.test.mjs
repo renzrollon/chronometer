@@ -173,7 +173,7 @@ describe('a task is counted on one basis', () => {
 })
 
 describe('a ledger without behaviours reports as it did', () => {
-  const rows = JSON.parse(readFileSync(join(FIXTURES, 'report-no-behaviours.rows.json'), 'utf8'))
+  const rows = JSON.parse(readFileSync(join(FIXTURES, 'report-no-behaviours.rows.json'), 'utf8')).map(row => ({ ...row, subagentsBasis: 'messages' }))
 
   test('the full report is byte-identical to the recorded one', () => {
     const { markdown } = renderReport({ rows, phase: { id: 'fixture', repetitions: 2 } })

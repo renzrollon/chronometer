@@ -209,6 +209,13 @@ test('tallies count tools by name, subagents by parent_tool_use_id, denials and 
   assert.equal(tally.apiRetry, 2)
 })
 
+test('the heartbeat of a slow tool call is no subagent', () => {
+  const beat = id => ({ type: 'tool_progress', tool_use_id: `${id}-heartbeat-0`, tool_name: 'Bash', parent_tool_use_id: id, heartbeat: true })
+  assert.equal(tallyStream([beat('toolu_a'), beat('toolu_b')]).subagents, 0)
+  const message = { type: 'user', parent_tool_use_id: 'toolu_agent', message: { role: 'user', content: [] } }
+  assert.equal(tallyStream([beat('toolu_a'), message, beat('toolu_agent')]).subagents, 1)
+})
+
 test('a stream with no subagent traffic reports zero subagents', () => {
   const tally = tallyStream(loadStream('result-full.jsonl'))
   assert.equal(tally.subagents, 0)

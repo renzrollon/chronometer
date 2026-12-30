@@ -1,6 +1,6 @@
 # Workflow eval report: fixture
 
-Status: smoke. One run per cell, so no headline table and no significance tests.
+Status: smoke. 2 runs per cell, with no headline table and no significance tests.
 
 A smoke phase is excluded from any cross-phase trend.
 
