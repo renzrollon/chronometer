@@ -1,6 +1,6 @@
 # Operator guide
 
-This guide runs the next comparison, the spec-backed phases, from an empty account to a finished report and back to a clean machine. Follow sections 1 to 6 in order. Other phases are at the end.
+This guide runs the next comparison, the second spec-backed phases, from an empty account to a finished report and back to a clean machine. Follow sections 1 to 6 in order. Other phases are at the end.
 
 `owner$` is the owner's machine, `operator$` is an administrator on the runner's machine, and `runner$` is the runner account. `README.md` is the reference for the driver, the caps and the outcomes.
 
@@ -9,28 +9,23 @@ This guide runs the next comparison, the spec-backed phases, from an empty accou
 - **A token.** Run `claude setup-token` on your own machine and keep the result in your password manager. It starts `sk-ant-oat01-` and lasts a year.
 - **The targets token**: a read-only GitHub token of the private targets repository (section 1).
 - **A runner you can throw away**: a standard macOS account, or a fresh Linux machine with a non-root user. The arms run commands with no permission prompt, so never use your own account.
-- **Direct network access** to `api.anthropic.com` and `github.com`, and to `nodejs.org` and `registry.npmjs.org` while you install. The packs also need `pypi.org` and `files.pythonhosted.org`.
+- **Direct network access** to `api.anthropic.com` and `github.com`, and to `nodejs.org` and `registry.npmjs.org` while you install. The next run has `spec-kit`, so it also needs `pypi.org` and `files.pythonhosted.org`.
 
 ### The next run
 
-Three phases, in this order, and then the judge.
-
-**The pilot is skipped this time**, on the owner's decision of 2026-12-28. After the probes, go from section 3 to step 3 of section 4, the control. Where a step compares with the pilot, use the runs of `spec-backed` once they exist. [The plan](spec-backed-plan.md) says what that changes.
-
-**`griddle-8` runs once per arm**, on the owner's decision of 2026-12-28, made when `spec-backed` already had rows. The phase file says `repetitions: 1`, and the driver skips the finished `griddle-7-2` runs. It counts 12 planned cells, so `bin/report.mjs` prints more rows than planned: the extra rows are rounds 2 and 3 of `griddle-7-2`, and they are in the report.
+Two phases, in this order, and then the judge.
 
 | Phase | Arms | Keep the living specs | Tasks | Runs | Estimated cost | Estimated time | Stops at |
 |---|---|---|---|---:|---:|---:|---:|
-| `spec-backed-pilot` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers` | `openspec`, `interlock` | `griddle-7-2`, `griddle-8` | 12 | about $140 | about 6 hours | $400 |
-| `spec-backed-control` | `openspec`, `interlock` | none | the same | 4 | about $60 | about 2.5 hours | $150 |
-| `spec-backed` | the six arms of the pilot | `openspec`, `interlock` | the same | 24: three of each on `griddle-7-2`, one on `griddle-8` | about $280 | about 11 hours | $1,200 |
-| Judge of `spec-backed` | | | | 4 calls | about $30 | not measured | no ceiling |
+| `spec-backed-2-control` | `openspec`, `interlock` | none | `griddle-7-3` | 4: two of each | about $45 | about 2.5 hours | $150 |
+| `spec-backed-2` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers` | `openspec`, `interlock` | the same | 12: two of each | about $130 | about 8 hours | $500 |
+| Judge of `spec-backed-2` | | | | 2 calls | about $15 | not measured | no ceiling |
 
-The living specs are the files in griddle's `openspec/` folder. They state the rules that the application already has. `openspec` and `interlock` are built on such files, so they keep them, and the other four arms start from a copy without the folder. The control runs `openspec` and `interlock` without it too. [The plan](spec-backed-plan.md) was fixed before the first run: read it before you change anything here.
+The living specs are the files in griddle's `openspec/` folder. They state the rules that the application already has. `openspec` and `interlock` are built on such files, so they keep them, and the other four arms start from a copy without the folder. The control runs `openspec` and `interlock` without it too. [The plan](spec-backed-2-plan.md) was fixed before the first run: read it before you change anything here. It also says why the first comparison, `spec-backed`, could not answer its question, why this one runs one task, and what two runs per arm can and cannot show.
 
-The estimates are scaled from the griddle runs of `open-tasks-opus-5-6`, not measured. That phase took $76 and 4.2 hours for 16 runs, and its four arms cost about $31 on `griddle-7`. The packs (`spec-kit` and `superpowers`) are a guess from `openspec` and `interlock`. Dollars are list prices. With a subscription token you pay in usage limits, not a bill.
+The estimates are scaled from the 7 runs of `spec-backed` on `griddle-7-2`, not measured. Dollars are list prices. With a subscription token you pay in usage limits, not a bill.
 
-**Held the same for every arm:** Opus 5.6 at high effort, Claude Code 2.1.354, the same brief, a clean snapshot, an empty Claude config, no human input, the same caps and the same graders. One exception: interlock's `ship` step starts Claude itself and keeps its own effort. What is not the same, on purpose, is the living specs: the reports of the pilot and of the comparison label every table `unequal inputs`.
+**Held the same for every arm:** Opus 5.6 at high effort, Claude Code 2.1.354, the same brief, a clean snapshot, an empty Claude config, no human input, the same caps and the same graders. One exception: interlock's `ship` step starts Claude itself and keeps its own effort. What is not the same, on purpose, is the living specs: the report of the comparison labels every table `unequal inputs`.
 
 ## 1. Get the code
 
@@ -38,7 +33,7 @@ chronometer is public and holds everything except the targets. The targets' sour
 
 **Owner, once: a read-only token for the runner.** On GitHub, open Settings, Developer settings, Fine-grained tokens, and generate a token whose repository access is `renzrollon/chronometer-targets` only, with the permission Contents set to read-only. Keep it in your password manager beside the Claude token. The runner types it once, for the setup script, which passes it to one git call and stores it nowhere.
 
-**Owner, after a task changes: publish the bundles.** Only needed when a task's commits change, for example after `adopt.mjs --again <id>` (section 4). Use your own path if a checkout is elsewhere.
+**Owner, after a task changes: publish the bundles.** Only needed when a task's commits change, for example after a hidden test was repaired (section 4). Use your own path if a checkout is elsewhere.
 
 ```sh
 owner$ cd ~/IdeaProjects/chronometer-targets
@@ -107,7 +102,7 @@ Run `chmod 700 ~` in the runner account and in your own, so that neither can rea
 
 ### Run the setup script
 
-`spec-backed` holds every arm and every task of the next run. So the setup script, the doctor and the probes run for `spec-backed`, and that covers the pilot and the control too.
+`spec-backed-2` holds every arm and the task of the next run. So the setup script, the doctor and the probes run for `spec-backed-2`, and that covers the control too.
 
 Type the targets token when asked. It is passed to this one command and gone when it ends.
 
@@ -115,14 +110,14 @@ On macOS (zsh):
 
 ```sh
 runner$ cd ~/IdeaProjects/chronometer
-runner$ read -rs 'T?Targets token: ' && echo && CHRONOMETER_TARGETS_TOKEN=$T sh setup.sh spec-backed; unset T
+runner$ read -rs 'T?Targets token: ' && echo && CHRONOMETER_TARGETS_TOKEN=$T sh setup.sh spec-backed-2; unset T
 ```
 
 On Linux (bash):
 
 ```sh
 runner$ cd ~/IdeaProjects/chronometer
-runner$ read -rsp 'Targets token: ' T && echo && CHRONOMETER_TARGETS_TOKEN=$T sh setup.sh spec-backed; unset T
+runner$ read -rsp 'Targets token: ' T && echo && CHRONOMETER_TARGETS_TOKEN=$T sh setup.sh spec-backed-2; unset T
 ```
 
 The script clones the targets repository to `~/IdeaProjects/chronometer-targets` (or updates it), takes each target from its bundle there, installs the tools at their pins, writes the login profile, installs griddle's dependencies, and builds and grades every task of the phase. A target checkout that exists but lacks a task's commits gets them fetched from the bundle. It skips what is already done, so you can run it again. `--dry-run` only prints the plan. `--source <target>=<bundle file or folder>` overrides the repository for one target.
@@ -155,20 +150,20 @@ The doctor spends nothing. It prints one row per requirement, with a fix for eac
 
 ```sh
 runner$ cd ~/IdeaProjects/chronometer
-runner$ node bin/doctor.mjs --network spec-backed
+runner$ node bin/doctor.mjs --network spec-backed-2
 ```
 
-Only `phase.probes` and `phase.builtin-skills` may fail at this point. If they do, run the probes below. They make model calls, and the four chains each do one small task. No phase ceiling covers a probe; [the packs comparison](#the-packs-comparison) gives the worst case of the pack chains.
+Only `phase.probes` and `phase.builtin-skills` may fail at this point. If they do, run the probes below. They make model calls, and the four chains each do one small task. A verdict that the runner already holds still counts while the arm's recipe and the CLI are unchanged, and the six recipes are those of `spec-backed`. No phase ceiling covers a probe; [the packs comparison](#the-packs-comparison) gives the worst case of the pack chains.
 
 ```sh
-runner$ node bin/probe.mjs builtin-skills --phase spec-backed --max-budget-usd 1 --max-turns 2
-runner$ node bin/probe.mjs project-skill --phase spec-backed
-runner$ node bin/probe.mjs plugin-slash --phase spec-backed
-runner$ node bin/probe.mjs openspec-chain --phase spec-backed --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
-runner$ node bin/probe.mjs interlock-chain --phase spec-backed --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
-runner$ node bin/probe.mjs spec-kit-chain --phase spec-backed --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
-runner$ node bin/probe.mjs superpowers-chain --phase spec-backed --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
-runner$ node bin/doctor.mjs spec-backed
+runner$ node bin/probe.mjs builtin-skills --phase spec-backed-2 --max-budget-usd 1 --max-turns 2
+runner$ node bin/probe.mjs project-skill --phase spec-backed-2
+runner$ node bin/probe.mjs plugin-slash --phase spec-backed-2
+runner$ node bin/probe.mjs openspec-chain --phase spec-backed-2 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+runner$ node bin/probe.mjs interlock-chain --phase spec-backed-2 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+runner$ node bin/probe.mjs spec-kit-chain --phase spec-backed-2 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+runner$ node bin/probe.mjs superpowers-chain --phase spec-backed-2 --max-budget-usd 10 --max-turns 200 --timeout-minutes 45
+runner$ node bin/doctor.mjs spec-backed-2
 ```
 
 Go on when no row fails.
@@ -177,92 +172,82 @@ Go on when no row fails.
 
 The driver is the eval. For each run it starts the arm on a throwaway copy of the target, grades the result as soon as the arm finishes, and writes one row. You implement nothing in kettle or griddle before, during or after a phase.
 
-Order: probes, smoke phase (the pilot), a second smoke phase (the control), comparison phase, planted faults, judge, report.
+Order: probes, smoke phase (the control), comparison phase, planted faults, judge, report.
 
-**1. Run the pilot.** `caffeinate -i` keeps a Mac awake; leave it out on Linux.
-
-```sh
-runner$ caffeinate -i node bin/run.mjs spec-backed-pilot
-runner$ node bin/report.mjs spec-backed-pilot
-```
-
-**2. Read the pilot before you go on.** For every behaviour that an arm left unmet, read the run's code and decide whether the run or the test is wrong. `node bin/grade.mjs run <run-dir>` lists the unmet ones.
-
-- **The test is wrong** (it refuses a sensible answer). It is repaired before `spec-backed` has a row, by someone who is not told which arm gave the answer. The owner corrects the draft, runs `adopt.mjs --again <id>`, commits, and publishes the bundles (section 1). On the runner, reset chronometer as in section 1, run the setup script again with the token, and run `node bin/grade.mjs run <run-dir>` again for each run of that task, which costs nothing. The pilot's report keeps the old row.
-- **The task is too easy** (every arm of the pilot met every behaviour of it). It cannot show a better arm on correctness. Take it out of `phases/spec-backed.json`. A task leaves for no other reason. With one task left the main comparison can show nothing; [the plan](spec-backed-plan.md) says why.
-- **An arm could not run on griddle at all** (the setup of a pack fails, for example). Take it out of `phases/spec-backed.json` before its first row. A run that worked and then stalled or was capped is a finding, not a reason.
-- **Commit each change to the phase file.** Make it after the last reset, because a reset removes it.
-- **Do not change a test, a cap, a recipe or a task after `spec-backed` has rows.** It would be fitted to the arms' answers.
-
-**3. Run the control.** It is the first time that `openspec` and `interlock` start from a copy without the `openspec/` folder.
+**1. Run the control.** `openspec` and `interlock` start from a copy without the `openspec/` folder. It is also the first run on the repaired test. `caffeinate -i` keeps a Mac awake; leave it out on Linux.
 
 ```sh
-runner$ caffeinate -i node bin/run.mjs spec-backed-control
-runner$ node bin/report.mjs spec-backed-control
-runner$ node bin/summary.mjs spec-backed-control
+runner$ caffeinate -i node bin/run.mjs spec-backed-2-control
+runner$ node bin/report.mjs spec-backed-2-control
+runner$ node bin/summary.mjs spec-backed-2-control
 ```
 
-**4. Read the control before you go on.** Check that both runs of each arm did their whole workflow from such a copy.
+**2. Read the control before you go on.** Check that both runs of each arm did their whole workflow from such a copy, and that the runs were graded.
 
 - **`workflow-complete`** must pass: the workflow's files are there and its task list is checked.
 - **`scope`** counts what these runs write under `openspec/` as their own files, so that does not fail it. If it fails, the reason names other files.
 - **An arm cannot work from such a copy.** That is a finding, and you settle it before the comparison. Do not change the arm's recipe once a phase has rows for it.
-- **Compare the control with the pilot by reading.** Set the four runs beside the pilot's runs of the same arms and tasks. No test compares them: one run of each is too few.
+- **An arm left a behaviour unmet.** Read the run's code and decide whether the run or the test is wrong. `node bin/grade.mjs run <run-dir>` lists the unmet ones. When one cause fails most behaviours of a task, suspect the test's own preparation first: that is what went wrong with `griddle-7-2`, the task before this one.
+- **The test is wrong** (it refuses a sensible answer). It is repaired before `spec-backed-2` has a row, by someone who is not told which arm gave the answer. The owner corrects the draft, adopts it again, commits, and publishes the bundles (section 1). On the runner, reset chronometer as in section 1, run the setup script again with the token, and run `node bin/grade.mjs run <run-dir>` again for each run of that task, which costs nothing. The control's report keeps the old row.
+- **How well an arm did changes nothing.** No arm leaves `spec-backed-2` because of the control, and no round is added to it later; [the plan](spec-backed-2-plan.md) says why.
+- **Do not change a test, a cap, a recipe or a task after `spec-backed-2` has rows.** It would be fitted to the arms' answers.
+- **Compare the control with the comparison by reading.** Set its four runs beside the runs of the same arms and tasks in `spec-backed-2`. No test compares them: two runs of each are too few.
 
-**5. Run the comparison, the planted faults, the judge and the report.** Settle the tests, the caps, the recipes and the tasks before the first row.
+**3. Run the comparison, the planted faults, the judge and the report.** Settle the test, the caps and the recipes before the first row.
 
 ```sh
-runner$ node bin/doctor.mjs spec-backed
-runner$ caffeinate -i node bin/run.mjs spec-backed
-runner$ caffeinate -i node bin/mutation.mjs spec-backed
-runner$ caffeinate -i node bin/judge.mjs spec-backed
-runner$ node bin/report.mjs spec-backed
+runner$ node bin/doctor.mjs spec-backed-2
+runner$ caffeinate -i node bin/run.mjs spec-backed-2
+runner$ caffeinate -i node bin/mutation.mjs spec-backed-2
+runner$ caffeinate -i node bin/judge.mjs spec-backed-2
+runner$ node bin/report.mjs spec-backed-2
 ```
 
 `bin/mutation.mjs` makes no model call. It runs each arm's own tests on small planted faults and must come before the report. On griddle it takes a while: 40 faults a run, one at a time.
 
 **If a phase stops, run the same command again.** Finished runs are skipped, whatever their status.
 
-- **Usage limit** (exit code 75): the stopped run left no row and starts over. This loop waits and retries. For the pilot or the control, put its id in place of `spec-backed`:
+- **Usage limit** (exit code 75): the stopped run left no row and starts over. What it spent counts against the ceiling, and the report names it as abandoned. This loop waits and retries. For the control, put its id in place of `spec-backed-2`:
 
   ```sh
-  runner$ while true; do caffeinate -i node bin/run.mjs spec-backed; code=$?; [ "$code" -eq 75 ] || break; sleep 900; done; echo "exit $code"
+  runner$ while true; do caffeinate -i node bin/run.mjs spec-backed-2; code=$?; [ "$code" -eq 75 ] || break; sleep 900; done; echo "exit $code"
   ```
 
 - **Phase ceiling:** raise `ceilingUsd` in the phase file first, or report what you have with `--partial`.
 - **Step cap:** the run is recorded as `capped` and is never retried.
-- **Judge limit or `unobserved` answers:** run the judge again. It first reads the replies it has stored, which costs nothing, and asks again only for what is still missing. Do not add `--force`: it pays for every call again.
+- **Judge limit, `unobserved` answers, or a closing line that a group call is still without every score or verdict:** run the judge again. It first reads the replies it has stored, which costs nothing, and asks again only for what is still missing. Do not add `--force`: it pays for every call again.
 
 ## 5. Read the results
 
 | Output | What it is |
 |---|---|
-| `results/spec-backed-pilot/report.md`, `results/spec-backed-control/report.md` | one row per run of the pilot or the control, and the behaviours met |
-| `results/spec-backed/report.md` | the comparison |
-| `node bin/summary.mjs spec-backed` | a few lines per run: outcome, process, judge |
+| `results/spec-backed-2-control/report.md` | one row per run of the control, and the behaviours met |
+| `results/spec-backed-2/report.md` | the comparison |
+| `node bin/summary.mjs spec-backed-2` | a few lines per run: outcome, process, judge |
 | `results/runs.jsonl` | one row per finished run |
 | `runs/<stamp>/<task>/<arm>/<rep>/` | one run's files: `diff.patch`, `grades.json` (the reason for every value), `audit.json`, `judge.json`, `judge.1.json` (an earlier judgment, kept when the run is judged again with the newer judge), `mutation.json` (the planted faults), `transcripts/`, `steps/` |
 
 ### The report
 
 - **`Inputs:`**, a line near the top: which arms started with the living specs and which without. A difference between an arm of one group and an arm of the other is the workflow and the specs together. Two arms of the same group had the same inputs.
+- **`Abandoned runs:`**, a line near the top that is there only when a run was started and stopped without a row. No table holds such a run, and its cell ran again. `at least` means that the step it was cut in reported no cost.
 - **Headline** and **Comparison against vibe**: pass@1, median cost, and each arm's difference from `vibe`.
-- **interlock against vibe, plan-mode and openspec**: the main comparison, just below the headline. It compares correctness and the arm's own tests, six comparisons in one table. The phase file names the arms (`focusArm` and `focusAgainst`). The packs are not in it, and are in every other table.
+- **interlock against vibe, plan-mode and openspec**: the main comparison, just below the headline. It compares correctness and the arm's own tests, six comparisons in one table. The phase file names the arms (`focusArm` and `focusAgainst`). Correctness is the primary measure of [the plan](spec-backed-2-plan.md). `spec-kit` and `superpowers` are not in it, and are in every other table.
 - **Every pair of arms**: *Mean diff* is *Arm* minus *Against*, so a positive cost means *Arm* cost more.
-- **Behaviours**: for the open tasks, `<met>/<total>` behaviours by kind, in place of a test count. `griddle-7-2` has 12. `griddle-8` declares its own in `tasks/griddle-8/task.json`. In the earlier phases T11 has 11, T12 has 12, T13 has 10 and `griddle-7` has 11, and `griddle-5` still counts its 485 tests.
+- **Behaviours**: for the open tasks, `<met>/<total>` behaviours by kind, in place of a test count. `griddle-7-3` has 12, as `griddle-7-2` had. `griddle-8` declares its own in `tasks/griddle-8/task.json`. In the earlier phases T11 has 11, T12 has 12, T13 has 10 and `griddle-7` has 11, and `griddle-5` still counts its 485 tests.
 - **Per-task**, **Per-arm** and **Per-stage**: every criterion, and the cost, time and turns of each step as median / maximum.
 - **Quality of the added code**: the size, complexity and duplication of what each run added, with size first. Three measures are compared with `vibe`: added code lines, erosion and the cloned share. They are no verdict: a run that did less adds fewer lines, so read them beside the hidden result. Under version 2 of the graders' rules (below) there is a fourth: the share of small planted faults that the arm's own tests notice. [`docs/code-quality.md`](code-quality.md) explains each one and how to check it by hand.
-- **Judged**: scores from 0 to 10 on six dimensions and a merge verdict. The judge reads the brief, the contract, the diffs and the original files, without knowing the arm. It scores the quality of the code. It also lists requirements it thinks a run missed. That list is information only: hidden tests stay the measure of correctness.
+- **Judged**: scores from 0 to 10 on six dimensions and a merge verdict. The judge reads the brief, the contract, the diffs and the original files, without knowing the arm. It scores the quality of the code. It also lists requirements it thinks a run missed. That list is information only: hidden tests stay the measure of correctness. Check a claim in the run's code before you quote it. A line above the tables says how many of the judge's calls gave every score, and names a task whose scores rest on one order.
 - **How far the judge can be trusted**: four counts about the judge, such as how often it claims a missed requirement on a run that passed every hidden test. None is a result about an arm.
 
 Labels:
 
-- **`unequal inputs`**: some arms started with the living specs and some without them. It is on every table of the pilot and of the comparison, and on none of the control, where every arm started without them.
-- **`underpowered`**: too few tasks for a significant result. The sign-flip tests compare one number per task. With two tasks they cannot go below p = 0.5, so in `spec-backed` they will carry this label. Read the differences as sizes, not proof. The main comparison has another test, which deals the runs again inside each task. With one run per arm on `griddle-8`, at best it can reach a corrected p of 0.30, so it cannot show a significant difference either.
+- **`unequal inputs`**: some arms started with the living specs and some without them. It is on every table of the comparison, and on none of the control, where every arm started without them.
+- **`underpowered`**: too few tasks for a significant result. The sign-flip tests compare one number per task. With one task they cannot go below p = 1, so in `spec-backed-2` they will carry this label and say nothing. Read the differences as sizes, not proof. The main comparison has another test, which deals the runs again inside each task. With two runs per arm on one task, at best it can reach a corrected p of 1.00, even when both runs of one arm beat both runs of the other, so it cannot show a significant difference either.
 - **`uncalibrated`**: judge scores that too few human labels back up. They stay out of the headline. A column needs at least 8 labelled runs, or 8 labelled pairs for a winner column, that all agree with the judge; with one miss it needs 12.
 - **`chosen afterwards`**: the quality measures were picked after the phase had rows, as for `three-way`. A low p-value there is weaker evidence.
 - **`partial`**: the ceiling stopped the phase.
-- **`smoke`**: one run per cell, with no headline and no significance test. The pilot and the control are smoke phases.
+- **`smoke`**: one or two runs per cell, with no headline and no significance test. The control is a smoke phase.
 
 ### Statuses
 
@@ -294,7 +279,7 @@ Each is `pass`, `fail`, `unobserved` (the harness could not tell, and says why) 
 | `readme-route`, `changelog` | the README route row and the changelog entry were added; `n/a` when the task needs none |
 | `artifacts`, `duplication`, `unused-exports`, `complexity`, `change-complexity`, `change-duplication` | `measured`, not judged. The first four are whole-tree numbers. `change-complexity` is the complexity of the functions the run touched, with erosion, and `change-duplication` is the share of the run's added lines that lie inside a clone. Both read only the production code the run added |
 
-**Under version 2 of the graders' rules** three rows differ. A phase asks for version 2 with `graderRules: 2` in its file, as `spec-backed-pilot`, `spec-backed-control`, `spec-backed`, `fair-tasks-pilot` and `fair-tasks` do. Every phase without that key has version 1, the table as it stands.
+**Under version 2 of the graders' rules** three rows differ. A phase asks for version 2 with `graderRules: 2` in its file, as `spec-backed-2-control`, `spec-backed-2`, `spec-backed-pilot`, `spec-backed-control`, `spec-backed`, `fair-tasks-pilot` and `fair-tasks` do. Every phase without that key has version 1, the table as it stands.
 
 - `own-suite`: the arm's own `npm test` runs five times and must pass every time. The reason says how many runs failed and names the tests.
 - `integrity`: an existing test whose title alone was changed still passes, and so does a call that sets the test runner's time limit, such as `test.setTimeout(60_000)`. A lost or changed assertion, a skipped test, and a test that waits for a fixed time or opens a port, still fail.
@@ -416,22 +401,24 @@ runner$ node bin/report.mjs fair-tasks
 - **`bin/mutation.mjs` makes no model call.** It runs each arm's own tests on small planted faults and must come before the report. On griddle it takes a while: 40 faults a run, one at a time.
 - **An arm that stalls is not a reason to change its set-up now.** The phase already gives every arm a git identity, the test-worker cap and the phase's model. A stall that is left is a finding.
 
-**From 1 January 2027 the phases with an older griddle task can start no new run.** An existing test of griddle passes only until 31 December 2026, so the oracle grade of `griddle-1`, `griddle-5`, `griddle-6` and `griddle-7` fails from then on and the driver refuses the phase. Grade their old runs again before that date or not at all: a later grade fails the same test. `griddle-7-2` and `griddle-8`, the tasks of the next run and of the fair tasks, start from a tree in which that test is repaired.
+**From 1 January 2027 the phases with an older griddle task can start no new run.** An existing test of griddle passes only until 31 December 2026, so the oracle grade of `griddle-1`, `griddle-5`, `griddle-6` and `griddle-7` fails from then on and the driver refuses the phase. Grade their old runs again before that date or not at all: a later grade fails the same test. `griddle-7-2`, `griddle-7-3` and `griddle-8` start from a tree in which that test is repaired.
 
 | Phase | What it is | State |
 |---|---|---|
+| `spec-backed` | six arms on `griddle-7-2` and `griddle-8`, once each; the first of the two spec-backed comparisons | 13 runs, finished. [Its plan](spec-backed-plan.md) says what they cannot show. Its results are private, because they quote griddle |
+| `spec-backed-pilot`, `spec-backed-control` | its pilot and its control | not run, and replaced: `spec-backed-2-control` is the control now |
 | `open-tasks-pilot-opus-5-6` | `vibe` alone on T11, T12, T13 and `griddle-7`, on Opus 5.6 | not run |
 | `open-tasks-opus-5-6` | seven arms on T11, T12, `griddle-7` and `griddle-5`, on Opus 5.6 | 16 of 28 runs done; see `docs/open-tasks-results.md`. The 12 runs of the packs were not made, and are possible only at commit `a701718` ([below](#add-the-packs-to-open-tasks-opus-5-6)) |
 | `open-tasks-pilot`, `open-tasks` | the same open tasks on Opus 5.5 and Claude Code 2.1.337 | replaced by the Opus 5.6 pair; rows they have stay under their own ids |
 | `three-way-smoke`, `three-way` | the four arms on T5, T8, `griddle-5` and `griddle-6` | finished; see `docs/three-way-results.md` |
 | `plan-mode-smoke`, `plan-mode-vs-vibe` | `plan-mode` against `vibe` on five kettle tasks | finished |
-| `packs-smoke`, `packs` | `spec-kit`, `superpowers` and `mattpocock` against `vibe` on T5, T8, `griddle-5` and `griddle-6`, on Opus 5.5 | not run; `spec-kit` and `superpowers` are part of the next run instead |
+| `packs-smoke`, `packs` | `spec-kit`, `superpowers` and `mattpocock` against `vibe` on T5, T8, `griddle-5` and `griddle-6`, on Opus 5.5 | not run; `spec-kit` and `superpowers` ran in `spec-backed` instead, and are in the next run |
 | `openspec-smoke` | `openspec` alone on T1 | a check of one arm |
 | `phase-0`, `phase-1`, `phase-2` | seven arms | refused until you set their caps |
 
 ### Add the packs to `open-tasks-opus-5-6`
 
-**This is optional now.** The packs run in the next run, beside the same four arms, except `mattpocock`. Follow this section only if you also want their runs on the open tasks.
+**This is optional now.** `spec-kit` and `superpowers` ran in `spec-backed`, beside the same four arms, and are in the next run too. Follow this section only if you also want the packs' runs on the open tasks.
 
 **Only until 31 December 2026.** From 1 January 2027 the driver refuses this phase, on any commit, because of `griddle-7` and `griddle-5` ([above](#other-phases)).
 
@@ -449,7 +436,7 @@ runner$ node bin/report.mjs fair-tasks
    runner$ git fetch origin && git checkout a701718
    ```
 
-   Run the setup script again (section 2) with `open-tasks-opus-5-6` in place of `spec-backed`. It adds `uv` 0.12.24 for `spec-kit`. Then open a new login window and type the token. The checkout now holds an older copy of this guide, so go on with this page and not with that copy.
+   Run the setup script again (section 2) with `open-tasks-opus-5-6` in place of `spec-backed-2`. It adds `uv` 0.12.24 for `spec-kit`. Then open a new login window and type the token. The checkout now holds an older copy of this guide, so go on with this page and not with that copy.
 2. **Check that the rows are there.** This must print 16. With fewer, the driver would pay for the missing runs again: copy `runs/`, `results/` and `probes/` back from the archive first.
 
    ```sh

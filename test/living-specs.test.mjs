@@ -197,11 +197,11 @@ describe('The phase key', () => {
   // Until the spec-backed phases this pinned that no shipped phase held the key. It now pins which do
   // (run-driver "Living specs for named arms"; change add-spec-backed-griddle-task, D19): every other
   // phase still runs with the whole snapshot for every arm.
-  it('only the three spec-backed phases hold the key', () => {
+  it('only the spec-backed phases of both comparisons hold the key', () => {
     const files = readdirSync(join(REPO, 'phases')).filter(name => name.endsWith('.json'))
     assert.ok(files.length > 0)
     const holding = files.filter(file => Object.hasOwn(JSON.parse(readFileSync(join(REPO, 'phases', file), 'utf8')), 'livingSpecsFor'))
-    assert.deepEqual(holding.sort(), ['spec-backed-control.json', 'spec-backed-pilot.json', 'spec-backed.json'])
+    assert.deepEqual(holding.sort(), ['spec-backed-2-control.json', 'spec-backed-2.json', 'spec-backed-control.json', 'spec-backed-pilot.json', 'spec-backed.json'])
   })
 })
 
