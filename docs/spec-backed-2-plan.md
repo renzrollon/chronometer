@@ -1,5 +1,7 @@
 # The second spec-backed comparison: the plan, fixed before the first run
 
+**Superseded on 2026-12-30, before any run, by [the third comparison](spec-backed-3-plan.md).** Its two phase files are removed; this page stays for its trial record and its ruling on `griddle-7-2`.
+
 Written 2026-12-30, before any arm has run a task of `spec-backed-2-control` or `spec-backed-2`. It says what is compared, how it is counted and what would count as a result. A change after the first row of `spec-backed-2` is named in the results, with its reason. What is not said here is as in [the first plan](spec-backed-plan.md).
 
 **Changed on 2026-12-30, before the first row of either phase, on the owner's decision.** An earlier draft had six rounds of four arms, 24 runs. Now no arm runs a task more than twice, and `spec-kit` and `superpowers` stay in: 12 runs. The price is that no difference can be proven here. The section on results says what is left.

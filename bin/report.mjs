@@ -4,10 +4,10 @@
 //   node bin/report.mjs <phase-id | phases/<id>.json> [--seed N] [--partial] [--ledger FILE]
 //                       [--runs-dir DIR] [--labels FILE] [--out DIR] [--stdout]
 //
-//   renderReport({ rows, phase, seed, judged, measures }) -> { markdown, svg: { [task]: string }, data }
+//   renderReport({ rows, phase, seed, judged, measures, control, grids }) -> { markdown, svg: { [task]: string }, data }
 //
 // `rows` are ledger rows of one phase (results/runs.jsonl). `phase` is `{ id, repetitions?,
-// partial?: { completed, planned }, focusArm?, focusAgainst?, smoke? }`: `phase-0` is a smoke run, and
+// partial?: { completed, planned }, focusArm?, focusAgainst?, control?, reviewedProblems?, smoke? }`: `phase-0` is a smoke run, and
 // `partial` is set when the phase hit its ceiling. `focusArm` is the arm the phase asks about: the first
 // comparison is that arm against every other one, or against the arms that `focusAgainst` lists.
 // `judged` is optional:
@@ -20,6 +20,10 @@
 //     answers?: { [runId]: [ { reasons: [stored reason], unmet: [claim] | null } ] } }   one entry per
 //                                                           answered call, the run's own share of it
 //   A pair may hold `ordersAgree`, true when its two orders named the same winner.
+//
+// `control` is `{ id, arms, rows, mutation }`, read only when `phase.control` is set, and `grids` are the
+// phase's stored grids of runs, one a task. Each adds a section, and a key of `data`, only when it is
+// given; a smoke report has neither.
 //
 // `measures` is `{ [runId]: qualityMeasuresOf() result }`, the quality measures of each run from its row
 // or, where the row holds none, from a regrade (loadMeasures). Without it they come from the rows alone.
@@ -49,10 +53,14 @@ import { ARM_NAMES } from '../lib/catalog.mjs'
 import { MEASUREMENT_IDS, qualityMeasuresOf, rowLacksQuality } from '../lib/change-quality.mjs'
 import { calibrate, CALIBRATED, readLabels } from '../lib/judge-prep.mjs'
 import { JUDGE_SCHEMA, JUDGE_SCHEMA_1, readJudgeFile } from '../lib/judge-file.mjs'
+import { gridFileProblem, readGridFile } from '../lib/grid-file.mjs'
 import { isScored, readRows } from '../lib/ledger.mjs'
 import { abandonedRuns } from '../lib/abandoned.mjs'
 import { SUBAGENTS_BASIS } from '../lib/stream.mjs'
+import { controlProblems, interleave, normalizePhase } from '../lib/phase.mjs'
+import { appendReviewed, reviewedForSpecs, reviewedSection } from '../lib/report-review.mjs'
 import { appendFocus, appendRunTables, focusComparison, modelStats, PAIRING_NOTE, strengthStats, unfinishedStats } from '../lib/report-runs.mjs'
+import { appendSpecs, specsComparison } from '../lib/report-specs.mjs'
 import { DEFAULT_SEED, bootstrapCI, holmAdjust, median, passAt1, passPowK, pairedTaskMeans, signFlipTest } from '../lib/stats.mjs'
 import { scatterSvg } from '../lib/svg.mjs'
 import { DIMENSIONS } from '../judge/rubric.mjs'
@@ -1027,7 +1035,7 @@ const SCORING_NOTE =
 const SCORING_NOTE_RULES_2 =
   'Pass rates and per-arm figures score `ok` runs only, unless a table says that it counts more. Capped, stalled, harness_failure and contaminated runs are counted on every row, and a capped or stalled run\'s hidden pass fraction is shown beside the counts. A comparison of two arms also pairs a capped or stalled run with the result it left behind, by a rule fixed before the first row. The judge scores `ok` runs only, so its records of one arm against another leave them out.'
 
-function renderMarkdown({ phase, seed, smoke, label: phaseStatus, inputs, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, focus, abandoned }) {
+function renderMarkdown({ phase, seed, smoke, label: phaseStatus, inputs, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, focus, specs, reviewed, abandoned }) {
   const lines = []
   const phaseId = phase?.id ?? 'unknown'
   lines.push(`# Workflow eval report: ${phaseId}`, '')
@@ -1097,6 +1105,7 @@ function renderMarkdown({ phase, seed, smoke, label: phaseStatus, inputs, runs, 
   }
 
   appendFocus(lines, label, focus, table, pairingNote)
+  appendSpecs(lines, label, specs, table)
 
   // Comparison against vibe
   lines.push('## Comparison against vibe', '')
@@ -1170,6 +1179,7 @@ function renderMarkdown({ phase, seed, smoke, label: phaseStatus, inputs, runs, 
   )
 
   appendBehaviours(lines, label, runs, tasks, behaviours)
+  appendReviewed(lines, label, reviewed, table)
   appendQuality(lines, label, quality, { arms, smoke, seed })
   appendRunTables(lines, label, runTables, table)
 
@@ -1322,10 +1332,10 @@ function appendReliability(lines, label, { recorded, orders, reasons, unmet, siz
 // --- the report -----------------------------------------------------------------
 
 /**
- * @param {{ rows: object[], phase?: object, seed?: number, judged?: object, measures?: object }} o
+ * @param {{ rows: object[], phase?: object, seed?: number, judged?: object, measures?: object, control?: object, grids?: object[] }} o
  * @returns {{ markdown: string, svg: Record<string, string>, data: object }}
  */
-export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = null, measures = null, mutation = null, abandoned = [] }) {
+export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = null, measures = null, mutation = null, abandoned = [], control = null, grids = [] }) {
   const smoke = phase?.id === 'phase-0' || phase?.smoke === true
   const label = phaseLabel(phase, smoke)
   const runs = oneBasisPerTask(rows.map(row => toRun(row, measures, mutation)))
@@ -1352,11 +1362,16 @@ export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = n
   const quality = buildQuality({ runs, arms, tasks, smoke, seed })
   const focus = smoke ? null : focusComparison(comparable(runs), { focusArm: phase?.focusArm, focusAgainst: phase?.focusAgainst, arms, metrics: [METRICS[0], STRENGTH_METRIC], seed })
   const runTables = { unfinished: smoke ? null : unfinishedStats(runs, arms), strength: strengthStats(comparable(runs), arms, tasks), models: modelStats(runs, arms) }
+  const controlled = !smoke && phase?.control && control ? control : null
+  const specs = controlled
+    ? specsComparison({ rows, mutation: mutation ?? {}, control: controlled, reviewedProblems: phase.reviewedProblems, reviewed: reviewedForSpecs(grids, { phaseId: phase.id, controlId: controlled.id }), seed })
+    : null
+  const reviewed = smoke ? null : reviewedSection({ phase, rows, arms, controlArms: controlled?.arms, grids, pairsOf })
 
   const svg = {}
   for (const task of tasks) svg[task] = plotFor(task, runs.filter(run => run.task === task), judgedData, judged)
 
-  const markdown = renderMarkdown({ phase, seed, smoke, label, inputs: inputsOf(rows, arms), runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, focus, abandoned })
+  const markdown = renderMarkdown({ phase, seed, smoke, label, inputs: inputsOf(rows, arms), runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, focus, specs, reviewed, abandoned })
   const data = {
     phase: phase?.id ?? null,
     label: smoke ? 'smoke' : phase?.partial ? 'partial' : 'complete',
@@ -1373,6 +1388,8 @@ export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = n
     quality,
     runTables,
     focus,
+    ...(specs ? { specs } : {}),
+    ...(reviewed ? { reviewed } : {}),
     abandoned,
     judged: judgedData
   }
@@ -1404,12 +1421,45 @@ function parseArgs(argv) {
   return { options, positional }
 }
 
+const phaseFileOf = arg => (arg.endsWith('.json') ? resolve(arg) : join(ROOT, 'phases', `${arg}.json`))
+
 function loadPhase(arg) {
-  const file = arg.endsWith('.json') ? resolve(arg) : join(ROOT, 'phases', `${arg}.json`)
+  const file = phaseFileOf(arg)
   if (!existsSync(file)) throw new Error(`no phase file at ${file}`)
   const phase = JSON.parse(readFileSync(file, 'utf8'))
   if (typeof phase.id !== 'string') throw new Error(`${file} has no phase id`)
   return phase
+}
+
+/**
+ * The control of a phase that names one, from the file beside the phase file, else from `phases/`, as
+ * the driver reads it. One that is missing or does not fit refuses the phase.
+ */
+function loadControl(phaseConfig, phaseFile) {
+  if (phaseConfig.control === undefined) return null
+  const name = `control ${JSON.stringify(phaseConfig.control)}`
+  const beside = join(dirname(phaseFile), `${phaseConfig.control}.json`)
+  const file = existsSync(beside) ? beside : join(ROOT, 'phases', `${phaseConfig.control}.json`)
+  let control
+  try {
+    control = normalizePhase(JSON.parse(readFileSync(file, 'utf8')))
+  } catch (error) {
+    throw new Error(`phase ${phaseConfig.id} is refused: ${name}: cannot read ${file}: ${error.message}`)
+  }
+  const problems = controlProblems(normalizePhase(phaseConfig), control)
+  if (problems.length) throw new Error(`phase ${phaseConfig.id} is refused:\n  - ${problems.join('\n  - ')}`)
+  return control
+}
+
+/** The stored grids of runs of the phase, one a task that has one. A file that cannot be used is refused. */
+function loadGrids(phaseConfig, resultsDir) {
+  return phaseConfig.tasks.flatMap(task => {
+    const file = join(resultsDir, phaseConfig.id, 'grid', `${task}.json`)
+    const problem = gridFileProblem(file)
+    if (problem) throw new Error(`${file}: ${problem}`)
+    const grid = readGridFile(file)
+    return grid ? [{ ...grid, task }] : []
+  })
 }
 
 /**
@@ -1425,6 +1475,8 @@ export function phaseObjectOf(phaseConfig, partial = null) {
     ...(partial ? { partial } : {}),
     ...(typeof phaseConfig.focusArm === 'string' ? { focusArm: phaseConfig.focusArm } : {}),
     ...(hasList ? { focusAgainst } : {}),
+    ...(typeof phaseConfig.control === 'string' ? { control: phaseConfig.control } : {}),
+    ...(typeof phaseConfig.reviewedProblems === 'string' ? { reviewedProblems: phaseConfig.reviewedProblems } : {}),
     ...(phaseConfig.smoke === true ? { smoke: true } : {})
   }
 }
@@ -1537,6 +1589,7 @@ export async function main(argv) {
   const runsDir = resolve(options.runsDir ?? join(ROOT, 'runs'))
   const out = resolve(options.out ?? join(ROOT, 'results', phaseConfig.id))
   const labelsFile = resolve(options.labels ?? join(ROOT, 'judge', 'calibration', 'labels.jsonl'))
+  const controlConfig = loadControl(phaseConfig, phaseFileOf(positional[0]))
 
   const allRows = readRows(ledger)
   const rows = allRows.filter(row => row.phase === phaseConfig.id)
@@ -1544,7 +1597,7 @@ export async function main(argv) {
     console.error(`${ledger} holds no rows for ${phaseConfig.id}`)
     return 1
   }
-  const planned = phaseConfig.tasks.length * phaseConfig.arms.length * phaseConfig.repetitions
+  const planned = interleave(phaseConfig).length
   const markerFile = join(dirname(ledger), `${phaseConfig.id}.partial.json`)
   let partial = null
   if (options.partial) partial = { completed: rows.length, planned }
@@ -1555,7 +1608,10 @@ export async function main(argv) {
   const phase = phaseObjectOf(phaseConfig, partial)
 
   const abandoned = abandonedRuns({ runsDir, rows: allRows, phaseId: phaseConfig.id })
-  const { markdown, svg } = renderReport({ rows, phase, seed, abandoned, judged: loadJudged(rows, { runsDir, labelsFile }), measures: loadMeasures(rows, { runsDir }), mutation: loadMutation(rows, { runsDir }) })
+  const controlRows = controlConfig ? allRows.filter(row => row.phase === controlConfig.id) : []
+  const control = controlConfig ? { id: controlConfig.id, arms: controlConfig.arms, rows: controlRows, mutation: loadMutation(controlRows, { runsDir }) } : null
+  const grids = loadGrids(phaseConfig, dirname(ledger))
+  const { markdown, svg } = renderReport({ rows, phase, seed, abandoned, control, grids, judged: loadJudged(rows, { runsDir, labelsFile }), measures: loadMeasures(rows, { runsDir }), mutation: loadMutation(rows, { runsDir }) })
   writeAtomic(join(out, 'report.md'), markdown)
   for (const [task, text] of Object.entries(svg)) writeAtomic(join(out, 'svg', `${task}.svg`), text)
   if (options.stdout) process.stdout.write(markdown)

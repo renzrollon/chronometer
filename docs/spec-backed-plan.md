@@ -15,7 +15,7 @@ Changed again on 2026-12-28, before any row: **the pilot is not run**, on the ow
 - **Corrected on 2026-12-30.** This note first said that three rounds of `griddle-7-2` had run. One had, and a second run of `plan-mode`. So each arm has two runs, `plan-mode` three, and the phase 13. A second run of `openspec` was cut in its third step and has no row; it spent at least $3.50.
 - **The main comparison cannot be tested at all.** Its test needs two runs of both arms on a task, and no task has them. The report prints no p for any of the six comparisons. The results are described as sizes.
 - Both tasks still weigh the same in the mean over tasks, so the one `griddle-8` run of an arm weighs as much as its `griddle-7-2` runs together. Each task is reported alone beside it.
-- No round is added to this phase. [The second comparison](spec-backed-2-plan.md) has its own id, tasks and plan, written after these results were read, and it says so.
+- No round is added to this phase. [The second comparison](spec-backed-2-plan.md) has its own id, tasks and plan, written after these results were read, and it says so. It was superseded before any run by [the third comparison](spec-backed-3-plan.md).
 
 **The question.** When the arms that are built on OpenSpec start with the application's living specs and the other arms do not, do they give better code and better tests on a request that meets many rules the application already has, and at what price? Nothing below assumes that they do.
 

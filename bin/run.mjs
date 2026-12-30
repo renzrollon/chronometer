@@ -6,8 +6,8 @@
 //
 // Before the first spawn the driver checks every precondition, in the order design "Run driver"
 // fixes, and refuses (exit 1, no ledger row) at the first one that fails:
-//   1. the phase: schema and caps (D8), every named arm and task, and a work root outside the
-//      protected roots;
+//   1. the phase: schema and caps (D8), every named arm and task, the control it names, and a work
+//      root outside the protected roots;
 //   2. `claude` on the child PATH, with `--version` equal to the phase's CLI pin;
 //   3. the authentication variable;
 //   4. the bypass guard (D4);
@@ -57,7 +57,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { appendFileSync, closeSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, dirname, join, relative } from 'node:path'
+import { delimiter, dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { abandonedRuns, abandonedSpend, writeAbandoned, writeStarted } from '../lib/abandoned.mjs'
@@ -72,7 +72,7 @@ import { gradeOracle, gradeStoredRun, harnessRoot, loadTask } from '../lib/grade
 import { appendRow, assertLivingSpecsFrozen, assertRecipeFrozen, pendingCells, phaseSpend, readRows, resolveStatus } from '../lib/ledger.mjs'
 import { auditAutonomy, auditLeakage } from '../lib/leakage.mjs'
 import { livingSpecsOf, withheldDirs } from '../lib/living-specs.mjs'
-import { assertAuth, assertBypassGuard, assertClaudeCli, assertValidPhase, executeMatrix, interleave, normalizePhase, PHASE_KEY_ALIASES, phasePathOf, phaseRefOf } from '../lib/phase.mjs'
+import { assertAuth, assertBypassGuard, assertClaudeCli, assertValidPhase, controlProblems, executeMatrix, interleave, normalizePhase, PHASE_KEY_ALIASES, phasePathOf, phaseRefOf } from '../lib/phase.mjs'
 import { MODEL_PRICES } from '../lib/prices.mjs'
 import { assertScratchRootOutside, realish, runProtectedRoots } from '../lib/scratch.mjs'
 import { writeScaffold } from '../lib/scaffold.mjs'
@@ -147,7 +147,7 @@ function checkPhase({ root, phasePath, env }) {
   } catch (error) {
     throw new Refusal(1, error.message)
   }
-  const problems = []
+  const problems = phase.control === undefined ? [] : checkControl({ root, phase, phasePath })
   const arms = {}
   for (const name of phase.arms) {
     const loaded = loadArm(root, name)
@@ -167,6 +167,19 @@ function checkPhase({ root, phasePath, env }) {
   }
   if (problems.length) throw new Refusal(1, `phase ${phase.id}:\n  - ${problems.join('\n  - ')}`)
   return { phase, arms }
+}
+
+/** The control's file stands beside the phase file, or in `phases/` of the root (run-driver; design 2). */
+function checkControl({ root, phase, phasePath }) {
+  const beside = join(dirname(resolve(phasePath)), `${phase.control}.json`)
+  const file = existsSync(beside) ? beside : join(root, 'phases', `${phase.control}.json`)
+  let control
+  try {
+    control = normalizePhase(readPhaseFile(file))
+  } catch (error) {
+    return [`control ${JSON.stringify(phase.control)}: ${error.message}`]
+  }
+  return controlProblems(phase, control)
 }
 
 // --- 5. probes ----------------------------------------------------------------------------------
@@ -411,7 +424,7 @@ export function checkLivingSpecs({ phase, tasks, rows }) {
  * that failed. Nothing here spawns `claude -p` or writes a ledger row.
  */
 export async function preflight({ root = harnessRoot(), phasePath, env = process.env, log = console.log }) {
-  // 1. Phase schema, caps, arms, tasks and the work root.
+  // 1. Phase schema, caps, arms, tasks, the control and the work root.
   const { phase, arms } = checkPhase({ root, phasePath, env })
 
   // 2. claude on the child PATH (the clean child env carries the parent's PATH) at the pinned version.
@@ -455,7 +468,7 @@ export async function preflight({ root = harnessRoot(), phasePath, env = process
   const livingSpecs = checkLivingSpecs({ phase, tasks, rows })
 
   // 8. Resume: the cells with no row in this phase, in interleaved order.
-  const cells = interleave({ tasks: phase.tasks, arms: phase.arms, repetitions: phase.repetitions })
+  const cells = interleave({ tasks: phase.tasks, arms: phase.arms, repetitions: phase.repetitions, onceFor: phase.onceFor })
   const pending = pendingCells(cells, rows, phase.id)
   // A run that got no row spent its money all the same, so the ceiling counts it.
   const abandoned = abandonedRuns({ runsDir: join(root, 'runs'), rows, phaseId: phase.id })

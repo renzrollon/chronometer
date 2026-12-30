@@ -3,7 +3,8 @@
 //
 //   node bin/review.mjs <phase id | phase.json> --ceiling-usd N [options], or --dry-run; --help lists them
 //
-// For each arm's latest scored run of a task it makes two model calls, each as a judge call with files:
+// For each arm's latest scored run of a task, or with --every-run each scored run, and for each answer
+// that a list names with --answers, it makes two model calls, each as a judge call with files:
 // one that checks the answer against the task's checklist and lists problems, and one that tries to
 // disprove each problem, by a line of the code or by a test. Where CHRONOMETER_DISPOSABLE_RUNNER=1 the
 // harness then runs those tests; elsewhere they are stored and wait. No model gives a score, and nothing
@@ -28,6 +29,7 @@ import { setImmediate as tick } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 
 import { executionGate } from '../graders/common.mjs'
+import { readAnswersList } from '../lib/answers-list.mjs'
 import { readChecklist } from '../lib/checklist.mjs'
 import { USAGE_LIMIT_TEXT, isUsageLimit } from '../lib/claude-p.mjs'
 import { depsEntryDir, depsKey, inputsFromSnapshot, nodeMajorOf } from '../lib/deps.mjs'
@@ -67,13 +69,17 @@ const DEFAULT_CHECKLISTS = join('.cache', 'review', 'checklists')
 const USAGE = `usage: node bin/review.mjs <phase id | phase.json> --ceiling-usd N [options]
        node bin/review.mjs <phase id | phase.json> --dry-run [options]
 
-Reviews each arm's latest scored run of each task, one answer per call, against the task's checklist.
+Reviews each arm's latest scored run of each task, or what --every-run and --answers widen that to, one
+answer per call, against the task's checklist.
 
   --ceiling-usd N              stop before the next call once the calls of this command cost N dollars; a paid
                                review needs it, and one call can pass it
   --dry-run                    count the answers, the calls and the size of each review call; send nothing
+  --every-run                  every scored run of each arm and task, not only the latest
+  --answers FILE               also the answers this list names, but a reference answer; with it a phase
+                               without rows has these left to review
   --tasks a,b                  only the answers of these tasks
-  --arms x,y                   only the answers of these arms
+  --arms x,y                   only the answers of these arms; a listed answer has none
   --pass N                     the pass the replies are stored under (1)
   --checklists DIR             where <task>.json is read (${DEFAULT_CHECKLISTS} under the harness root)
   --review-model M             the model of both calls (${DEFAULT_JUDGE_MODEL})
@@ -86,13 +92,16 @@ Reviews each arm's latest scored run of each task, one answer per call, against 
 
 A checklist is written by hand before the review. The harness checks that each item quotes the brief, the
 contract or a file of the snapshot; that the quote says what the item says is for its author to answer for.
+A phase that holds reviewChecklists pins the SHA-256 of each reviewed task's checklist: another file, or a
+task it leaves out, refuses the command before any call.
 Probes run only where CHRONOMETER_DISPOSABLE_RUNNER=1. Elsewhere they are stored, and the same command run
 there later runs them without a model call.`
 
 // --- arguments -------------------------------------------------------------------------------
 
-const SWITCHES = { '--dry-run': 'dryRun', '--force': 'force', '--rerun-probes': 'rerunProbes', '--help': 'help' }
+const SWITCHES = { '--dry-run': 'dryRun', '--every-run': 'everyRun', '--force': 'force', '--rerun-probes': 'rerunProbes', '--help': 'help' }
 const VALUES = {
+  '--answers': 'answers',
   '--tasks': 'tasks',
   '--arms': 'arms',
   '--pass': 'pass',
@@ -144,7 +153,10 @@ function parseArgs(argv) {
 
 // --- which answers ---------------------------------------------------------------------------
 
-/** The phase, every arm of its ledger rows, and those rows less the ones that `--tasks` and `--arms` leave out. */
+/**
+ * The phase, every arm of its ledger rows, those rows and the answers of the `--answers` list, each less
+ * the ones that `--tasks` and `--arms` leave out.
+ */
 function readPhase({ root, name, options }) {
   const path = phasePathOf(root, name)
   if (!existsSync(path)) throw new Error(`no phase file at ${path}`)
@@ -152,7 +164,7 @@ function readPhase({ root, name, options }) {
   if (typeof phase.id !== 'string') throw new Error(`${path} has no phase id`)
   const ledger = join(root, 'results', 'runs.jsonl')
   const all = readRows(ledger).filter(row => row.phase === phase.id)
-  if (all.length === 0) throw new Error(`${ledger} holds no rows of phase ${phase.id}: no answer is left to review`)
+  if (all.length === 0 && !options.answers) throw new Error(`${ledger} holds no rows of phase ${phase.id}: no answer is left to review`)
   let rows = all
   for (const [key, field] of [['tasks', 'task'], ['arms', 'arm']]) {
     if (!options[key]) continue
@@ -161,7 +173,14 @@ function readPhase({ root, name, options }) {
     if (unknown.length) throw new Error(`phase ${phase.id} holds no ${field} ${unknown.join(', ')}`)
     rows = rows.filter(row => options[key].includes(row[field]))
   }
-  return { phase, arms: all.map(row => row.arm), rows }
+  let listed = []
+  if (options.answers) {
+    const tasks = Array.isArray(phase.tasks) ? phase.tasks : []
+    listed = readAnswersList(resolve(options.answers), { tasks })
+      // A listed answer is of no arm, so `--arms` leaves every one out.
+      .filter(answer => !options.arms && (!options.tasks || options.tasks.includes(answer.task)))
+  }
+  return { phase, arms: all.map(row => row.arm), rows, listed }
 }
 
 /** The problems an error of the judge's own refusals lists, without its first line, which names the judge. */
@@ -170,30 +189,45 @@ const problemsOf = error => error.message.replace(/^the judge refuses to start, 
 const refusal = problems => new Error(`the review refuses to start, before any call:\n  ${problems.join('\n  ')}`)
 
 /**
- * The answers of these rows, in ledger order, and the runs set aside, each with its reason. This is the
- * judge's own selection (`buildGroups`, `resolveJudgeFacts`), and the one place that picks a run.
+ * The answers of these rows, in ledger order, then those of the list, and the ones set aside, each with
+ * its reason. This is the judge's own selection (`buildGroups`, `resolveJudgeFacts`), and the one place
+ * that picks an answer. With `everyRun` an earlier run is not superseded. A listed answer is read like a
+ * run; its models are those the list gives, and a reference answer is not reviewed.
  *
  * @returns {Promise<{ answers: object[], setAside: { id: string, reason: string, unusable?: true }[] }>}
  */
-export async function answersOf({ rows, root, reviewModel }) {
+export async function answersOf({ rows, listed = [], everyRun = false, root, reviewModel }) {
   const setAside = []
-  const withDiff = []
-  for (const row of rows) {
-    let run
+  const load = row => {
     try {
-      run = loadRun(row, { runsDir: join(root, 'runs'), root })
+      return loadRun(row, { runsDir: join(root, 'runs'), root })
     } catch (error) {
       throw refusal([`${runIdOf(row)}: ${error.message}`])
     }
-    if (isScored(run.status) && typeof run.diff !== 'string') setAside.push({ id: run.id, reason: 'diff-unobserved' })
-    else withDiff.push(run)
   }
-  const { groups, excluded } = buildGroups(withDiff, { judgeModel: reviewModel })
-  for (const { id, reason, status, by } of excluded) {
-    setAside.push({ id, reason: reason === 'unscored' ? `not ok: ${status ?? 'no status'}` : by ? `${reason} by ${by}` : reason })
+  const select = (runs, { every = false } = {}) => {
+    const withDiff = []
+    for (const run of runs) {
+      if (isScored(run.status) && typeof run.diff !== 'string') setAside.push({ id: run.id, reason: 'diff-unobserved' })
+      else withDiff.push(run)
+    }
+    // A run of no arm is a group of its own, so none replaces another.
+    const { groups, excluded } = buildGroups(every ? withDiff.map(run => ({ ...run, arm: undefined })) : withDiff, { judgeModel: reviewModel })
+    for (const { id, reason, status, by } of excluded) {
+      setAside.push({ id, reason: reason === 'unscored' ? `not ok: ${status ?? 'no status'}` : by ? `${reason} by ${by}` : reason })
+    }
+    const picked = new Set(groups.flatMap(group => group.runs))
+    return withDiff.filter(run => isScored(run.status) && picked.has(run.id))
   }
-  const picked = new Set(groups.flatMap(group => group.runs))
-  const latest = withDiff.filter(run => isScored(run.status) && picked.has(run.id))
+  const latest = select(rows.map(load), { every: everyRun })
+  for (const { id, role } of listed) {
+    if (role === 'reference') setAside.push({ id, reason: 'reference' })
+  }
+  // The list alone says who wrote a listed answer: `loadRun` would look for it in the directory too.
+  latest.push(...select(listed.filter(answer => answer.role !== 'reference').map(({ id, task, dir, models }) => ({
+    ...load({ runId: id, task, runDir: dir, status: 'ok' }),
+    modelUsage: models.length ? Object.fromEntries(models.map(model => [model, {}])) : null
+  }))))
 
   let facts
   try {
@@ -222,8 +256,17 @@ function depsProblem({ root, task, target, snapshotDir, env }) {
   return `task ${task}: the dependencies of its snapshot are not installed; run: node bin/targets.mjs install ${target.name} --task ${task}`
 }
 
+/** Why the checklist that was read is not the one the phase pins in `reviewChecklists`, or null. */
+function pinProblem(pins, task, sha256) {
+  if (pins === undefined) return null
+  const pinned = pins && Object.hasOwn(pins, task) ? pins[task] : undefined
+  if (typeof pinned !== 'string') return `task ${task}: the phase holds reviewChecklists and no hash for this task`
+  if (pinned.toLowerCase() === sha256) return null
+  return `task ${task}: its checklist is not the one the phase pins in reviewChecklists: pinned ${pinned}, the file has ${sha256}`
+}
+
 /** What both calls and the probes need of each task. Throws, naming every task that lacks something. */
-function readTasks({ root, tasks, checklists, env }) {
+function readTasks({ root, tasks, checklists, pins, env }) {
   const problems = []
   let texts
   try {
@@ -241,6 +284,8 @@ function readTasks({ root, tasks, checklists, env }) {
     const { brief, contract } = texts.get(task)
     try {
       const checklist = readChecklist({ dir: checklists, task, brief, contract, snapshotDir, livingSpecDirs: target.livingSpecDirs ?? [], behaviours: Object.keys(manifest.behaviours ?? {}) })
+      const changed = pinProblem(pins, task, checklist.sha256)
+      if (changed) problems.push(changed)
       const missing = canRun ? depsProblem({ root, task, target, snapshotDir, env }) : null
       if (missing) problems.push(missing)
       byTask.set(task, { target, snapshotDir, brief, contract, checklist, entry: manifest.entry ?? [], open: manifest.style === 'open' })
@@ -561,16 +606,16 @@ function storedText(answers, pass) {
 
 async function reviewPhase({ name, options, env, log, interrupt, base }) {
   const root = harnessRoot(env)
-  const { phase, arms, rows } = readPhase({ root, name, options })
+  const { phase, arms, rows, listed } = readPhase({ root, name, options })
   const model = options.reviewModel ?? DEFAULT_JUDGE_MODEL
-  const { answers, setAside } = await answersOf({ rows, root, reviewModel: model })
+  const { answers, setAside } = await answersOf({ rows, listed, everyRun: options.everyRun, root, reviewModel: model })
   for (const { id, reason } of setAside) log(`not reviewed: ${id} (${reason})`)
   if (answers.length === 0) throw new Error(`no answer is left to review in phase ${phase.id}`)
   // A file that cannot be used is for the operator to look at, so the command does not end as a success.
   const done = setAside.some(entry => entry.unusable) ? 1 : 0
 
   const checklists = options.checklists ? resolve(options.checklists) : join(root, DEFAULT_CHECKLISTS)
-  const tasks = readTasks({ root, tasks: answers.map(answer => answer.task), checklists, env })
+  const tasks = readTasks({ root, tasks: answers.map(answer => answer.task), checklists, pins: phase.reviewChecklists, env })
   // Of the whole phase, so that narrowing a review does not change what a call is asked.
   const armTerms = [...new Set([...arms, ...catalogScrubTerms(root)])]
   const work = createWorkDir({ base, protectedRoots: runProtectedRoots({ root, env }) })

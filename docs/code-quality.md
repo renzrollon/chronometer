@@ -144,7 +144,27 @@ Each problem has one of six statuses:
 
 A checklist is `<task>.json`, written by hand before the review. It is read from `.cache/review/checklists/`, or from the directory that `--checklists` names. `node bin/clean.mjs --state --yes` removes the default folder, so keep the original elsewhere.
 
-A review counts nothing yet. `bin/summary.mjs` prints its lines, and no grade, ledger row, `judge.json` or report changes.
+A review by itself counts nothing. `bin/summary.mjs` prints its lines, and no grade, ledger row or `judge.json` changes. The count is made from the stored reviews by the grid, below. `--every-run` reviews every scored run of a task, and `--answers <file>` also reviews answers that are no ledger runs.
+
+## The count, the deciding answers, the floors and the cards
+
+`node bin/grid.mjs <phase id | phase.json>` runs every accepted probe of a task's reviews on every answer of that task, the runs of the phase's `control` included. It calls no model. Probes run only where `CHRONOMETER_DISPOSABLE_RUNNER=1`; `--dry-run` counts the cells and says what the grid still waits for. It writes `results/<phase>/grid/<task>.json`, or `<task>.listed.json` with `--listed-only` for a grid of listed answers alone. The two kinds never mix.
+
+**The deciding answers** are fixed, so that a count does not move with the budget. In a phase with a control they are the runs of the arms that the control holds, in both phases; in another grid of runs, every run; in a grid of listed answers, every one but the reference answer. Only a probe from the review of a deciding answer can be admitted. It is admitted when some deciding answer fails it, another passes it and the reference answer does not fail it. Otherwise it gets the first of these marks that applies:
+
+| Mark | The probe |
+|---|---|
+| `outside` | comes from the review of an answer that does not decide |
+| `incomplete` | waits for a run, a review or a cell |
+| `disputed` | fails on the reference answer |
+| `no-fail` | fails on no deciding answer |
+| `no-pass` | passes on no deciding answer |
+
+**The count** is of broken rules, not of probes. Probes under one checklist item are one rule, and a problem with no item is its own quote and path. A broken rule whose item names a behaviour the answer left unmet is that behaviour, found by both. The other broken rules are the answer's reviewed problems, and its count is its reviewed problems plus its unmet behaviours. While a pass of a grid is incomplete, every figure that rests on an admitted probe is `unobserved`, never 0. The report reads pass 1 and shows reviewed problems under `## Reviewed problems`.
+
+**Two floors** say how far reviewed problems per answer move with no difference in input: the same answer in two passes, and two deciding runs of one arm in one phase. A run with the living specs and a run without are never a pair. The report marks a gap between two arms that is not above the larger floor.
+
+**The cards** check the count against a person. `node bin/cards.mjs draw <phase>` draws problems that have a probe from pass 1 of the complete grids of runs, half that the grid counts and half that it does not, as far as there are any. It writes `cards.md`, `key.json` and `marks.json` under `results/<phase>/cards/`. The cards name no arm and do not say which were counted. Mark each one `real`, `not-real` or `unsure` in `marks.json`, then run `node bin/cards.mjs score <phase>`, which scores the two halves apart.
 
 ## Limits
 
