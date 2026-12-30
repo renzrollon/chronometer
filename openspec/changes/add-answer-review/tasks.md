@@ -31,27 +31,27 @@ Each task adds tests that fail against the current code because the behaviour is
 ## 2. Parts that need nothing new
 
 - [x] 2.1 Add `lib/review-file.mjs` by design §1, §6 and §8: the schema, the six statuses, `readReviewFile`, the reason a file cannot be used, and `writeReviewPass`, which reads the file again, replaces one pass and writes through a temporary file and a rename. Verify: `node --test test/review-file.test.mjs`.
-- [ ] 2.2 In `lib/judge-prep.mjs`, export `isJudgeStripped`, `scrubPattern`, the blind check and `lastNonceBlock`, and give `stripArtifactHunks` the option `leftOut` of design §3; in `bin/judge.mjs`, export `catalogScrubTerms` and `snapshotDirOf`, note the process group of each call under way in `callJudge`, and export `killLiveCalls`, by design §5. Nothing else in either file changes. Verify: `node --test test/judge-targets.test.mjs test/judge-reasons.test.mjs test/judge-file.test.mjs test/stats-judge-probe.test.mjs test/living-specs.test.mjs` passes as before.
+- [x] 2.2 In `lib/judge-prep.mjs`, export `isJudgeStripped`, `scrubPattern`, the blind check and `lastNonceBlock`, and give `stripArtifactHunks` the option `leftOut` of design §3; in `bin/judge.mjs`, export `catalogScrubTerms` and `snapshotDirOf`, note the process group of each call under way in `callJudge`, and export `killLiveCalls`, by design §5. Nothing else in either file changes. Verify: `node --test test/judge-targets.test.mjs test/judge-reasons.test.mjs test/judge-file.test.mjs test/stats-judge-probe.test.mjs test/living-specs.test.mjs` passes as before.
 - [x] 2.3 Add `failures` to `lib/runners/vitest.mjs` and `lib/runners/node-test.mjs` by design §7 "Result", and name it in the comment of `lib/runners/index.mjs`. Verify: `node --test test/runners.test.mjs`.
 - [x] 2.4 Add `readSpecifiers` to `lib/hidden-imports.mjs` by design §7 "Policy", sharing the patterns of `readImports`. Verify: `node --test test/hidden-imports.test.mjs test/open-task-checks.test.mjs`.
 - [x] 2.5 In `bin/clean.mjs`, add `bin/review.mjs` to `GUARDED_COMMANDS` and `chronometer-review` to `TMP_PATTERNS`; add `chronometer-review` to the line on the system temporary directory in the cleanup section of `docs/operator-guide.md`. Verify: `node --test test/summary-clean.test.mjs test/operator-guide.test.mjs`.
 
 ## 3. Parts that stand on section 2
 
-- [ ] 3.1 Add `lib/checklist.mjs` with `basisProblem` by design §4. It needs `isJudgeStripped` of 2.2. Verify: `node --test test/checklist.test.mjs`.
-- [ ] 3.2 Add `lib/review-tree.mjs` by design §3. It needs the exports of 2.2, and gets the arm terms and the snapshot directory from its caller. Verify: `node --test test/review-tree.test.mjs`.
+- [x] 3.1 Add `lib/checklist.mjs` with `basisProblem` by design §4. It needs `isJudgeStripped` of 2.2. Verify: `node --test test/checklist.test.mjs`.
+- [x] 3.2 Add `lib/review-tree.mjs` by design §3. It needs the exports of 2.2, and gets the arm terms and the snapshot directory from its caller. Verify: `node --test test/review-tree.test.mjs`.
 - [x] 3.3 Add `lib/probe.mjs` by design §7: the policy, `runProbes`, the result and `killLiveProbes`. It needs 2.1, 2.3 and 2.4. Verify: `node --test test/probe.test.mjs`.
 - [x] 3.4 In `bin/summary.mjs`, print the review lines by design §9, reading through `lib/review-file.mjs` of 2.1. Verify: `node --test test/summary-review.test.mjs test/summary-clean.test.mjs`.
 
 ## 4. Prompts and replies
 
-- [ ] 4.1 Add `lib/review-prep.mjs` and the briefs `judge/review/reviewer.md` and `judge/review/second-reader.md` by design §3 "Paths", §5 and §6. It needs the statuses of 2.1, the exports of 2.2, `basisProblem` of 3.1 and the tree of 3.2. Verify: `node --test test/review-prep.test.mjs`.
+- [x] 4.1 Add `lib/review-prep.mjs` and the briefs `judge/review/reviewer.md` and `judge/review/second-reader.md` by design §3 "Paths", §5 and §6. It needs the statuses of 2.1, the exports of 2.2, `basisProblem` of 3.1 and the tree of 3.2. Verify: `node --test test/review-prep.test.mjs`.
 
 ## 5. The command
 
-- [ ] 5.1 Add `bin/review.mjs` by design §2, §5 and §8: the arguments, `answersOf`, the refusal pass, the loop over answers, the store after every call and probe run, reuse, the ceiling, the usage limit, the interrupt and the closing line. Verify: `node --test test/review-command.test.mjs`.
+- [x] 5.1 Add `bin/review.mjs` by design §2, §5 and §8: the arguments, `answersOf`, the refusal pass, the loop over answers, the store after every call and probe run, reuse, the ceiling, the usage limit, the interrupt and the closing line. Verify: `node --test test/review-command.test.mjs`.
 - [x] 5.2 Add a paragraph on the review to `README.md` where the commands are listed and a section "Reviewed problems" to `docs/code-quality.md`: what the command does, that it spends only when run without `--dry-run`, the six statuses, where checklists are read from and that the state cleanup removes that folder, and that a review counts nothing yet. Add one entry to `CHANGELOG.md` under "Unreleased". Verify: `node --test test/operator-guide.test.mjs` passes, and `git grep --untracked -n "review.mjs" README.md docs/code-quality.md CHANGELOG.md` finds each file.
 
 ## 6. Whole-change check
 
-- [ ] 6.1 Run `npm test` and `openspec validate add-answer-review --strict`. Verify: both pass, and `node bin/review.mjs --help` prints the arguments of design §8 without reading a phase.
+- [x] 6.1 Run `npm test` and `openspec validate add-answer-review --strict`. Verify: both pass, and `node bin/review.mjs --help` prints the arguments of design §8 without reading a phase.
