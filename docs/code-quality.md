@@ -125,6 +125,27 @@ The report shows four checks on the judge itself that need no person: how often 
 
 A judged column enters the headline only after people have labelled runs. Its agreement must be at least 0.8, and the lower bound of that agreement at least 0.6. That takes 8 labelled runs or pairs when all agree, 12 with one miss and 16 with two.
 
+## Reviewed problems
+
+`node bin/review.mjs <phase id | phase.json> --ceiling-usd <n>` reviews each arm's latest scored run of a task. One call gives a verdict on each item of the task's checklist and lists concrete problems. A second call tries to disprove each problem, by a line of the code or by a test (a probe). The harness sets the status and writes `review.json` in the run directory. It gives no score.
+
+It spends money only when run without `--dry-run`, which counts the answers and the calls and sends nothing. A paid review needs `--ceiling-usd`. Probes run only where `CHRONOMETER_DISPOSABLE_RUNNER=1`. Elsewhere they are stored, and the same command run there later runs them.
+
+Each problem has one of six statuses:
+
+| Status | Meaning |
+|---|---|
+| `dropped` | It has no valid checklist item or basis, no valid place, or is outside the change with no checklist item. |
+| `refuted` | The second reader gave a reason and a line of the code against it. |
+| `shown` | Its probe ran; a test failed by assertion and none failed in another way. |
+| `not-shown` | Its probe ran and every test passed. |
+| `read-only` | It was not refuted, and the second reader said no test can show it. |
+| `undecided` | Anything else, such as a probe that did not load or a second call that failed. |
+
+A checklist is `<task>.json`, written by hand before the review. It is read from `.cache/review/checklists/`, or from the directory that `--checklists` names. `node bin/clean.mjs --state --yes` removes the default folder, so keep the original elsewhere.
+
+A review counts nothing yet. `bin/summary.mjs` prints its lines, and no grade, ledger row, `judge.json` or report changes.
+
 ## Limits
 
 - **10 and 15 are defaults, not findings.** SonarSource uses 10 for cyclomatic and 15 for cognitive complexity. 10 is also the cutoff of SlopCodeBench, which takes it from the Python tool Radon. ESLint's own default for cyclomatic complexity is 20. No study sets any of them.

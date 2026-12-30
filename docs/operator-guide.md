@@ -311,7 +311,7 @@ Kettle and griddle need no reset. The harness only reads the kettle checkout and
 **What a phase leaves on the machine:**
 
 - under each phase's `workRoot` (`/tmp/chronometer-work`): `work-*`, `work-*.arm`, `chrono-materialized-*`, `chrono-oracle-*` and `doctor-*`
-- under the system temporary directory: `chrono-cfg-*`, `chrono-judge-*`, `chrono-oracle-*`, `chrono-report-*`, `chrono-jscpd-*`, `chronometer-grade`, `chronometer-probes` and `chronometer-mutation`
+- under the system temporary directory: `chrono-cfg-*`, `chrono-judge-*`, `chrono-oracle-*`, `chrono-report-*`, `chrono-jscpd-*`, `chronometer-grade`, `chronometer-probes`, `chronometer-mutation` and `chronometer-review`
 - in the checkout: `.cache/`, `runs/`, `results/` and `probes/`
 
 **The commands.** Each only lists until you add `--yes`. `--state` also deletes `.cache/`, `runs/`, `results/` and the probe outputs, so copy the results out first.

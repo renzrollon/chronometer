@@ -530,6 +530,7 @@ function cleanFixture() {
   put(join(dirs.tmp, 'chronometer-grade', 'g', 'x'), 'g\n')
   put(join(dirs.tmp, 'chronometer-probes', 'p'), 'p\n')
   put(join(dirs.tmp, 'chronometer-mutation', 'work-1', 'tree-1', 'src', 'a.mjs'), 'a planted fault\n')
+  put(join(dirs.tmp, 'chronometer-review', 'work-1', 'tree', 'src', 'a.mjs'), 'a blind copy\n')
   put(join(dirs.tmp, 'my-notes', 'todo.txt'), 'keep me too\n')
   return dirs
 }
@@ -694,8 +695,36 @@ describe('bin/clean.mjs', () => {
     assert.ok(exists(join(dirs.tmp, 'my-notes', 'todo.txt')), 'a stranger was removed with it')
   })
 
+  // runner-lifecycle: A live review blocks deletion
+  test('a running bin/review.mjs of this user blocks deletion: the directory a paid call reads, the stored reviews and the checklists stay', () => {
+    const dirs = cleanFixture()
+    put(join(dirs.root, 'runs', 's1', 'T1', 'arm', '1', 'review.json'), '{}\n')
+    put(join(dirs.root, '.cache', 'review', 'checklists', 'T1.json'), '{}\n')
+    const result = clean(dirs, ['--state', '--yes'], { listProcesses: () => [{ uid: ME, args: 'node bin/review.mjs spec-backed --ceiling-usd 50' }] })
+    assert.equal(result.code, 1, `${result.out}\n${result.err}`)
+    assert.match(result.err, /nothing was deleted: bin\/review\.mjs is running/)
+    for (const kept of [join(dirs.tmp, 'chronometer-review', 'work-1', 'tree', 'src', 'a.mjs'), join(dirs.root, 'runs', 's1', 'T1', 'arm', '1', 'review.json'), join(dirs.root, '.cache', 'review', 'checklists', 'T1.json')]) {
+      assert.ok(exists(kept), `${kept} was deleted while bin/review.mjs ran`)
+    }
+  })
+
+  // runner-lifecycle: Scratch of an interrupted review is removed
+  test('the scratch that a killed bin/review.mjs left under the temporary directory is listed, then removed whole', () => {
+    const dirs = cleanFixture()
+    const left = join(realpathSync(dirs.tmp), 'chronometer-review')
+    const listed = clean(dirs, [])
+    assert.equal(listed.code, 0, listed.err)
+    assert.ok(listed.out.split('\n').some(text => text.endsWith(left)), `${left} is not listed:\n${listed.out}`)
+    assert.ok(exists(left), 'a dry run deleted it')
+    const removed = clean(dirs, ['--yes'])
+    assert.equal(removed.code, 0, `${removed.out}\n${removed.err}`)
+    assert.ok(removed.out.split('\n').includes(`removed ${left}`), removed.out)
+    assert.ok(!exists(left), 'chronometer-review survived')
+    assert.ok(exists(join(dirs.tmp, 'my-notes', 'todo.txt')), 'a stranger was removed with it')
+  })
+
   test('every guarded command blocks, and another user\'s process or an unrelated command does not', () => {
-    for (const command of ['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs', 'bin/doctor.mjs', 'bin/targets.mjs', 'bin/mutation.mjs', 'targets/kettle/snapshot.mjs']) {
+    for (const command of ['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs', 'bin/doctor.mjs', 'bin/targets.mjs', 'bin/mutation.mjs', 'bin/review.mjs', 'targets/kettle/snapshot.mjs']) {
       const dirs = cleanFixture()
       const blocked = clean(dirs, ['--yes'], { listProcesses: () => [{ uid: ME, args: `node /opt/chronometer/${command} x` }] })
       assert.equal(blocked.code, 1, command)

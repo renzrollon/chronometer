@@ -14,6 +14,10 @@
 //     reason <dimension> <order>: <text> (<file:line> | unanchored | no line given)   schema 2 files, this run's own label
 //     unmet (information only) <order>: "<quote>" - <why> [unquoted]                  schema 2 files
 //     friction <kind>: <detail>                                one line per event
+//     review pass <n>: items <count per verdict>; problems <count per status>; cost    per pass of review.json
+//     problem pass <n> <id>: <status>, <item | basis kind>: <claim> (<place>)          shown, read-only, undecided, refuted
+//
+// A run directory with no review.json gets no review line.
 //
 // `not judged` means the run directory holds no judge.json. A judge.json that exists but cannot be
 // used (unreadable, not JSON, a schema other than 1 or 2) prints `score unobserved (judge.json unreadable: ...)`.
@@ -35,6 +39,7 @@ import { harnessRoot } from '../lib/grade-run.mjs'
 import { readRows } from '../lib/ledger.mjs'
 import { qualityMeasuresOf, rowLacksQuality, statusWord } from '../lib/change-quality.mjs'
 import { JUDGE_SCHEMA, judgeFileProblem, readJudgeFile } from '../lib/judge-file.mjs'
+import { REVIEW_STATUSES, readReviewFile, reviewFileProblem } from '../lib/review-file.mjs'
 import { runDirOf, runIdOf } from './judge.mjs'
 
 const USAGE = 'usage: node bin/summary.mjs <phase id | phase.json>'
@@ -221,6 +226,56 @@ export function readJudge(dir) {
   return judge ? { judge } : { absent: true }
 }
 
+/** Stored text on one line, its words untouched. */
+const oneLine = value => (isText(value) ? value.replace(/\s*[\r\n]+\s*/g, ' ').trim() : 'unobserved')
+
+/** `path:line`, or the path alone when no line is stored. */
+function reviewPlace(place) {
+  if (!isObject(place) || !isText(place.path)) return 'place unobserved'
+  return isCount(place.line) ? `${place.path}:${place.line}` : place.path
+}
+
+function problemLine(pass, problem) {
+  const source = isText(problem.item) ? problem.item : shown(problem.basis?.kind)
+  const line = `  problem pass ${pass} ${shown(problem.id)}: ${problem.status}, ${source}: ${oneLine(problem.claim)} (${reviewPlace(problem.place)})`
+  if (problem.status === 'undecided') return `${line} - ${oneLine(problem.reason)}`
+  if (problem.status === 'refuted') return `${line} - second reader: ${oneLine(problem.reason)} (${reviewPlace(problem.refutation)})`
+  return line
+}
+
+/** The cost of a pass's calls; `unobserved` when any call made has none, never a part of the sum. */
+function reviewCost(calls) {
+  const made = calls.filter(isObject)
+  if (!made.every(call => isCount(call.costUsd))) return 'unobserved'
+  return `$${made.reduce((sum, call) => sum + call.costUsd, 0).toFixed(2)}`
+}
+
+function passLines(pass, record) {
+  const review = record?.calls?.review
+  if (review?.status !== 'ok') return [`  review unobserved (pass ${pass}): ${oneLine(review?.reason)}`]
+  const second = record.calls.secondReader
+  const items = Array.isArray(record.items) ? record.items.filter(isObject) : []
+  const problems = Array.isArray(record.problems) ? record.problems.filter(isObject) : []
+  const verdicts = ['met', 'unmet', 'unclear'].map(word => `${items.filter(item => item.verdict === word).length} ${word}`)
+  const statuses = REVIEW_STATUSES.map(status => `${problems.filter(problem => problem.status === status).length} ${status}`)
+  const lines = [`  review pass ${pass}: items ${verdicts.join(', ')}; problems ${statuses.join(', ')}; cost ${reviewCost([review, second])}`]
+  if (isObject(second) && second.status !== 'ok') lines.push(`  second reader unobserved (pass ${pass}): ${oneLine(second.reason)}`)
+  // A dropped or not-shown problem is counted above and not printed.
+  const printed = problems.filter(problem => ['shown', 'read-only', 'undecided', 'refuted'].includes(problem.status))
+  return [...lines, ...printed.map(problem => problemLine(pass, problem))]
+}
+
+/** The lines of a run directory's review.json, pass by pass; none when the run was never reviewed. */
+export function formatReviewLines(dir) {
+  if (!isText(dir)) return []
+  const problem = reviewFileProblem(dir)
+  if (problem) return [`  review ${unobserved(short(problem))}`]
+  const passes = readReviewFile(dir)?.passes ?? {}
+  return Object.keys(passes)
+    .sort((a, b) => Number(a) - Number(b))
+    .flatMap(pass => passLines(pass, passes[pass]))
+}
+
 /** All lines of one run. The row's run directory is read against the harness root. */
 export function summarizeRun(row, { root, runsDir = join(root, 'runs') }) {
   let read = { problem: 'the ledger row is not an object' }
@@ -239,7 +294,8 @@ export function summarizeRun(row, { root, runsDir = join(root, 'runs') }) {
     formatQualityLine(isObject(row) ? row : {}, dir),
     formatJudgeLine(row, judge, read.problem ?? null),
     ...formatReasonLines(judge, runId),
-    ...formatFrictionLines(judge)
+    ...formatFrictionLines(judge),
+    ...formatReviewLines(dir)
   ]
 }
 

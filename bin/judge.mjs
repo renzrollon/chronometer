@@ -78,6 +78,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { loadRules } from '../lib/catalog.mjs'
+import { killProcessGroup } from '../lib/claude-p.mjs'
 import { cleanChildEnv, loginShellArgv } from '../lib/env.mjs'
 import { harnessRoot } from '../lib/grade-run.mjs'
 import {
@@ -250,6 +251,15 @@ export function judgeArgs({ model, withFiles = false, fileCount = 0 }) {
 const isSafeFileName = name =>
   typeof name === 'string' && name !== '' && !isAbsolute(name) && !name.includes('\\') && !name.includes('\0') && name.split('/').every(part => part !== '' && part !== '.' && part !== '..')
 
+/** The process groups of the calls under way. Each leads its own, so a terminal's SIGINT never reaches them. */
+const live = new Set()
+
+/** Kill every call under way, with everything it started, for an interrupt. The call then ends like any other. */
+export function killLiveCalls() {
+  for (const pid of live) killProcessGroup(pid)
+  live.clear()
+}
+
 /**
  * One isolated judge call. Returns `{ stdout, stderr, exitCode, timedOut, error }`; never rejects.
  * The working directory is a new directory outside every protected root, holding only `files`
@@ -283,6 +293,7 @@ export async function callJudge({ prompt, files = null, model, claudePath, paren
         if (settled) return
         settled = true
         clearTimeout(timer)
+        live.delete(child.pid)
         resolvePromise(state)
       }
       let child
@@ -293,6 +304,7 @@ export async function callJudge({ prompt, files = null, model, claudePath, paren
         resolvePromise(state)
         return
       }
+      if (child.pid) live.add(child.pid)
       const timer = setTimeout(() => {
         state.timedOut = true
         try {
@@ -579,7 +591,7 @@ function readOriginal(file) {
 }
 
 /** The snapshot directory of a task, or null when its manifest names none or the target is not declared. */
-function snapshotDirOf(task, root, targets) {
+export function snapshotDirOf(task, root, targets) {
   const manifest = readTaskManifest(task, root)
   const name = typeof manifest?.target === 'string' ? manifest.target : null
   if (name === null || !Object.hasOwn(targets, name)) return null
@@ -903,7 +915,7 @@ function loadPhase(arg, root = ROOT) {
 }
 
 /** Armscrub terms for every catalog arm of the harness root and of this repository, so an arm absent from this phase's runs is scrubbed too. */
-function catalogScrubTerms(root = ROOT) {
+export function catalogScrubTerms(root = ROOT) {
   const terms = new Set()
   for (const base of new Set([resolve(root), ROOT])) {
     const armsDir = join(base, 'arms')
