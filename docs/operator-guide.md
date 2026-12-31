@@ -17,22 +17,31 @@ Two phases, `spec-backed-4-control` and then `spec-backed-4`. [One command](#the
 
 | Phase | Arms | Keep the living specs | Tasks | Runs | Estimated cost | Estimated time | Stops at |
 |---|---|---|---|---:|---:|---:|---:|
-| `spec-backed-4-control` | `openspec`, `interlock` | none | `griddle-10`, `griddle-11` | 8: two of each | about $80 | about 4 hours | $200 |
-| `spec-backed-4` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers` | `openspec`, `interlock` | the same | 16: two of `openspec` and `interlock`, one of the others | about $150 | about 8 hours | $400 |
+| `spec-backed-4-control` | `openspec`, `interlock` | none | `griddle-10`, `griddle-11`, `griddle-7-3`, `griddle-8` | 16: two of each arm on each task | about $158 | about 8 hours | $240 |
+| `spec-backed-4` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers` | `openspec`, `interlock` | the same | 40: two of each arm on each task, one of `spec-kit` and `superpowers` | about $332 | about 18 hours | $480 |
 
-The living specs are the files in griddle's `openspec/` folder. They state the rules that the application already has. `openspec` and `interlock` are built on such files, so in the comparison they keep them, and the other four arms start from a copy without the folder. The control runs `openspec` and `interlock` without it too. The one test of this comparison sets those two arms with the specs against the same two arms without them.
+The living specs are the files in griddle's `openspec/` folder. They state the rules that the application already has. `openspec` and `interlock` are built on such files, so in the comparison they keep them, and the other four arms start from a copy without the folder. The control runs `openspec` and `interlock` without it too.
 
-**The one test is about the tests that a run wrote.** It compares the share of small planted faults that a run's own tests notice ([what that is](#kept-against-withheld)). The behaviours met, the older measure, stand beside it.
+**The run asks two questions.**
 
-[The plan](spec-backed-4-plan.md) was fixed before the first run: read it before you change anything here. It says why the measure changed, what the test can show, and how each result is read.
+1. Does a spec workflow leave better code than plain prompting, when nobody is given the specs? The control's runs are set against those of `vibe` and `plan-mode`. This is the main question.
+2. Do the living specs add anything? The runs of `openspec` and `interlock` that keep the specs are set against those of the control.
 
-**Both phases need `tasks/griddle-10/` and `tasks/griddle-11/` on `main`.** If either is missing, stop: the driver refuses both phases, and nothing here should be paid for.
+**One test decides, and it is about the tests that a run wrote.** It compares the share of small planted faults that a run's own tests notice, on the main question ([what that is](#spec-workflows-against-plain-prompting)). Four more tests stand beside it. The behaviours met are a gate: they are reported and not tested.
 
-The estimates are scaled from the 13 runs of `spec-backed`, not measured. Together it is about $230. Dollars are list prices. With a subscription token you pay in usage limits, not a bill.
+[The plan](spec-backed-4-plan.md) was fixed before the first run: read it before you change anything here. It says why the measures were chosen, what the tests can show, and how each result is read.
 
-Measuring the planted faults calls no model. On the machine where the tasks were written, one run took 3 to 6 minutes. That is about half an hour for the control and about an hour for the comparison. On a runner it is not measured.
+**Both phases need the folders of all four tasks under `tasks/` on `main`.** If one is missing, stop: the driver refuses both phases, and nothing here should be paid for.
 
-**Held the same for every arm:** Opus 5.6 at high effort, Claude Code 2.1.354, the same brief, a clean snapshot, an empty Claude config, no human input, the same caps and the same graders. One exception: interlock's `ship` step starts Claude itself and keeps its own effort. What is not the same, on purpose, is the living specs: the report of the comparison labels every table `unequal inputs`.
+The estimates are scaled from the 13 runs of `spec-backed`, not measured. Together it is about $490 and about 26 hours. Dollars are list prices. With a subscription token you pay in usage limits, not a bill.
+
+Measuring the planted faults calls no model. It takes about 7 hours more in all, because these phases plant a fault at every site (`everyFaultSite`). That is an estimate from the answers that were measured so on the machine where the tasks were written. On a runner it is not measured.
+
+**Start no run on 1 April 2027.** One existing test of every task's start sets the clock to that very day and fails on it. On every other day tried it passes.
+
+**The faults found in review come after the runs.** The review is made outside the harness, and no command of this guide makes it. [Section 5](#add-the-faults-found-in-review) says how its list gets into the report.
+
+**Held the same for every arm:** Opus 5.6 at high effort, Claude Code 2.1.354, the same brief, a clean snapshot, an empty Claude config, no human input, the same caps and the same graders. One exception: interlock's `ship` step starts Claude itself and keeps its own effort. What is not the same, on purpose, is the living specs: the report of the comparison labels its tables `unequal inputs`, but for those of the main question, where both sides start without the specs.
 
 ## 1. Get the code
 
@@ -40,7 +49,7 @@ chronometer is public and holds everything except the targets. The targets' sour
 
 **Owner, once: a read-only token for the runner.** On GitHub, open Settings, Developer settings, Fine-grained tokens, and generate a token whose repository access is `renzrollon/chronometer-targets` only, with the permission Contents set to read-only. Keep it in your password manager beside the Claude token. The runner types it once, for the setup script, which passes it to one git call and stores it nowhere.
 
-**Owner, after a task changes: publish the bundles.** Only needed when a task's commits change, for example after a hidden test was repaired (section 4). The two tasks of the next run are published already. Their tags were added in a temporary clone, so your own griddle checkout may lack them. The second and third lines bring them in. Without that, the new bundle would lose both tasks. Use your own path if a checkout is elsewhere.
+**Owner, after a task changes: publish the bundles.** Only needed when a task's commits change, for example after a hidden test was repaired (section 4). The next run needs no new one: its four tasks do not change, and the setup shows on the runner whether the published bundle holds them all. The tags of `griddle-10` and `griddle-11` were added in a temporary clone, so your own griddle checkout may lack them. The second and third lines bring them in. Without that, a new bundle would lose both tasks. Use your own path if a checkout is elsewhere.
 
 ```sh
 owner$ cd ~/IdeaProjects/chronometer-targets
@@ -111,7 +120,7 @@ Run `chmod 700 ~` in the runner account and in your own, so that neither can rea
 
 ### Run the setup script
 
-`spec-backed-4` holds every arm and both tasks of the next run. So the setup script, the doctor and the probes run for `spec-backed-4`, and that covers `spec-backed-4-control` too. Node cannot install itself, so on an empty account this script comes before every `node` command.
+`spec-backed-4` holds every arm and all four tasks of the next run. So the setup script, the doctor and the probes run for `spec-backed-4`, and that covers `spec-backed-4-control` too. Node cannot install itself, so on an empty account this script comes before every `node` command.
 
 Type the targets token when asked. It is passed to this one command and gone when it ends.
 
@@ -189,7 +198,7 @@ The driver is the eval. For each run it starts the arm on a throwaway copy of th
 
 Order: probes, smoke phase (a control), comparison phase, the judge in a phase that has one, report. The planted faults of a phase are measured after its runs and before its report.
 
-**The group judge is not part of this run, and no review is.** Nothing that a model weighs enters this comparison.
+**The group judge is not part of this run, and no review command of the harness is.** Nothing that a model weighs enters the deciding test. One of the four tests beside it counts the faults found in a review, and that review comes after the runs, outside the harness ([section 5](#add-the-faults-found-in-review)).
 
 ### The one command
 
@@ -205,7 +214,7 @@ It prints the runs and the ceiling of both phases and the probes it will run, an
 
 1. **It checks the runner**, as the doctor does with `--network`. When a row other than the probes' fails, it starts the setup once, which asks its own questions, and checks again. When only the probes' rows fail, it runs the probes without a passing verdict, under the caps of section 3, and checks again.
 2. **It runs the control**, measures its planted faults and writes its report.
-3. **It reads the control by a fixed rule**, before the comparison is paid for. A run passes when it was scored and completed its workflow. `openspec` and `interlock` each pass when at most one of their four runs does not, and each task has one that does.
+3. **It reads the control by a fixed rule**, before the comparison is paid for. A run passes when it was scored and completed its workflow. `openspec` and `interlock` each pass when at most one of their eight runs does not, and each task has one that does.
 4. **It runs the comparison**, measures its planted faults and writes its report and its summary.
 
 **You can run it again after any stop.** A run that has a row is not made or paid for again, and planted faults that were measured are not measured again.
@@ -218,13 +227,13 @@ Its exit code says how it ended (`echo $?` prints it). After Ctrl-C it is the co
 
 | Exit code | What happened | Do this |
 |---:|---|---|
-| 0 | both phases are complete, and the reports are written | read the results (section 5) |
-| 1 | a step failed, the runner is not ready, or the comparison ended with runs missing | the last lines name the step, the rows or the number of runs. Put that right and run the same command again. When runs are missing, raise `ceilingUsd` in `phases/spec-backed-4.json` first |
+| 0 | every run has a row, and the reports are written | read the last lines first: they name the runs that are not scored. Then read the results (section 5) |
+| 1 | a step failed, the runner is not ready, the API refused the token, two runs in a row failed in the harness, or the comparison ended with runs missing | the last lines name the step, the rows or the number of runs. For a refused token, set a new one. Put that right and run the same command again. When runs are missing, raise `ceilingUsd` in `phases/spec-backed-4.json` first |
 | 2 | refused: no `yes`, a wrong command line, a phase that is not valid, a task that is not in `tasks/`, or another harness command that is still running | nothing was started; do what the message says |
-| 3 | the control stopped it, and no run of the comparison was started | the last lines name the arm and its runs. Settle that first ([step 2](#the-single-steps)) |
-| 75 | a usage limit | run the same command again when the limit has passed |
+| 3 | the control stopped it, or can no longer pass, and no run of the comparison was started | the last lines name the arm and its runs. Settle that first ([step 2](#the-single-steps)) |
+| 75 | a usage limit, a server error of the API, no connection, or an arm's setup that failed before it spent anything | run the same command again when it has passed. When the same setup fails again, read the `setup.log` that the last lines name |
 
-This loop waits out a usage limit and tries again. `--yes` answers the question in advance, so read the plan with `--dry-run` first.
+This loop waits out what gives exit code 75 and tries again. Every other code ends it. `--yes` answers the question in advance, so read the plan with `--dry-run` first.
 
 ```sh
 runner$ while true; do caffeinate -i node bin/compare.mjs spec-backed-4 --yes; code=$?; [ "$code" -eq 75 ] || break; sleep 900; done; echo "exit $code"
@@ -243,17 +252,17 @@ runner$ node bin/report.mjs spec-backed-4-control
 runner$ node bin/summary.mjs spec-backed-4-control
 ```
 
-`bin/mutation.mjs` makes no model call. It runs each arm's own tests on small planted faults, at most 40 a run and one at a time, and must come before the report. The summary of the control is for you: the one command leaves it out.
+`bin/mutation.mjs` makes no model call. It runs each arm's own tests on small planted faults, one at every site and one at a time, and must come before the report. It refuses `--max` for these phases, because scores taken with different limits cannot be compared. The summary of the control is for you: the one command leaves it out.
 
 **2. Read the control before you go on.** The one command does this by the rule above. By hand nobody does it for you: check for each run of `openspec` and of `interlock` whether it did its whole workflow from such a copy and was scored, and apply the same rule. Leave the reading of single unmet behaviours until both phases are complete (step 4).
 
 - **`workflow-complete`** must pass: the workflow's files are there and its task list is checked.
 - **`scope`** counts what these runs write under `openspec/` as their own files, so that does not fail it. If it fails, the reason names other files.
-- **An arm does not pass the rule: stop there.** The plan's test needs both arms on both sides. That is a finding, and you settle it before the comparison: change the plan before anything else is paid for. Do not change the arm's recipe once a phase has rows for it.
+- **An arm does not pass the rule: stop there.** Both questions of the plan need both arms. That is a finding, and you settle it before the comparison: change the plan before anything else is paid for. Do not change the arm's recipe once a phase has rows for it.
 - **Runs of the control are missing.** It reached its ceiling. Raise `ceilingUsd` in `phases/spec-backed-4-control.json` and run the same command again.
 - **How well an arm did changes nothing**, its planted faults included. No arm leaves `spec-backed-4` because of the control, and no round is added to either phase later. [The plan](spec-backed-4-plan.md) fixed that.
 - **After either phase has rows, do not change a test, a step cap, a recipe or a task.** It would be fitted to the arms' answers.
-- **The control is compared with `spec-backed-4` by the one test the plan names.** The report of `spec-backed-4` holds it. Do not compare them by hand before that.
+- **The control is compared with `spec-backed-4` by the tests the plan names.** The report of `spec-backed-4` holds them. Do not compare them by hand before that.
 
 **3. Run the comparison.** Start it right after the control, so that the two sides differ little in time.
 
@@ -268,13 +277,15 @@ runner$ node bin/summary.mjs spec-backed-4
 
 - **A run left most behaviours of a task unmet.** Suspect the test's own preparation first: that is what went wrong with `griddle-7-2`. The one command does not stop for it.
 - **The test is wrong** (it refuses a sensible answer). It is corrected by someone who is not told which arm or which phase gave the answer. The owner corrects the draft, adopts it again, commits, and publishes the bundles (section 1).
-- **Both phases then start again under new ids.** Neither goes on under its id once a hidden test was corrected after `spec-backed-4-control` had rows. The rows already written stay in the ledger and count in nothing.
+- **Then the stored answers of both phases are graded again**, with `node bin/grade.mjs phase <phase>` for each, on a runner that has the corrected task. No run is made or paid for again, because the hidden tests are a gate here and decide nothing. The rows in the ledger stay as they are, and the results give both counts.
+- **Only a fault in the runs themselves needs new runs**, under new ids: a wrong arm, a wrong input, a wrong start of a task, or a failure of the harness that the same command cannot mend.
 
 ### If a phase stops
 
 Run the same command again, the one command or the single one. Finished runs are skipped, whatever their status.
 
-- **Usage limit** (exit code 75): the stopped run left no row and starts over. What it spent counts against the ceiling, and the report names it as abandoned. The same holds for a run that you stop with Ctrl-C. The loop above waits and retries. For a single phase, put `node bin/run.mjs <phase>` in place of `node bin/compare.mjs spec-backed-4 --yes`.
+- **Two harness failures in a row** (exit code 1): both runs keep their rows and are not made again. Find the cause before you go on. More than two such runs on a side, and the plan's primary test is not made. In the control the limit is lower: one an arm, and one run that passes on each task.
+- **Usage limit, server error, no connection or a failed setup** (exit code 75): the stopped run left no row and starts over. What it spent counts against the ceiling, and the report names it as abandoned. The same holds for a run that you stop with Ctrl-C. The loop above waits and retries. For a single phase, put `node bin/run.mjs <phase>` in place of `node bin/compare.mjs spec-backed-4 --yes`.
 - **Phase ceiling:** raise `ceilingUsd` in the phase file first, or report what you have with `--partial`.
 - **Step cap:** the run is recorded as `capped` and is never retried.
 
@@ -283,7 +294,8 @@ Run the same command again, the one command or the single one. Finished runs are
 | Output | What it is |
 |---|---|
 | `results/spec-backed-4-control/report.md` | one row per run of the control, and the behaviours met |
-| `results/spec-backed-4/report.md` | the comparison, with the one test of the plan |
+| `results/spec-backed-4/report.md` | the comparison, with the five tests of the plan |
+| `results/spec-backed-4/review-faults/` | the frozen list of the faults found in review. You put it there ([below](#add-the-faults-found-in-review)) |
 | `node bin/summary.mjs spec-backed-4` | a few lines per run: outcome, process, judge or review |
 | `results/<phase>/grid/<task>.json` | only after [a review](#review-the-answers-of-a-phase): the grid of a task, with every probe on every answer, the marks and the counts. `<task>.listed.json` is a grid of listed answers |
 | `results/<phase>/cards/` | only after a review: the cards, their key, the owner's marks and the score |
@@ -294,43 +306,63 @@ Run the same command again, the one command or the single one. Finished runs are
 
 - **`Inputs:`**, a line near the top: which arms started with the living specs and which without. A difference between an arm of one group and an arm of the other is the workflow and the specs together. Two arms of the same group had the same inputs.
 - **`Abandoned runs:`**, a line near the top that is there only when a run was started and stopped without a row. No table holds such a run, and its cell ran again. `at least` means that the step it was cut in reported no cost.
-- **Headline** and **Comparison against vibe**: pass@1, median cost, and each arm's difference from `vibe`.
-- **interlock against vibe, plan-mode and openspec**: the main comparison, just below the headline. It compares correctness and the arm's own tests, six comparisons in one table. The phase file names the arms (`focusArm` and `focusAgainst`). In this run the comparison is description: the one test of [the plan](spec-backed-4-plan.md) is in the section below it, and no pair of arms can pass here. `spec-kit` and `superpowers` are not in it, and are in every other table.
-- **Living specs: kept against withheld**: the result of this comparison. It is the plan's one test, made on planted faults noticed, [explained below](#kept-against-withheld).
+- **Headline** and **Comparison against vibe**: pass@1, median cost, and each arm's difference from `vibe`. In this run they are description.
+- **Spec workflows against plain prompting**: the result of this comparison. It holds the plan's primary test and its four secondary ones, [explained below](#spec-workflows-against-plain-prompting).
+- **Living specs: kept against withheld**: the second question. Its test is one of the four secondary ones, [explained below](#kept-against-withheld).
+- **The comparison of a `focusArm`** stands below the headline in a phase whose file names one, with the arms under `focusAgainst`. This run has no such section, because the plan tests no pair of arms.
 - **Strength of the arms' own tests**: for every arm and task, the planted faults that its runs' own tests noticed, the runs without a score, and how often a suite was red on its own code. The plan makes no test on this table: it is description.
 - **Every pair of arms**: *Mean diff* is *Arm* minus *Against*, so a positive cost means *Arm* cost more.
-- **Behaviours**: for the open tasks, `<met>/<total>` behaviours by kind, in place of a test count. `griddle-10` and `griddle-11` declare theirs in `tasks/griddle-10/task.json` and `tasks/griddle-11/task.json`, and `griddle-8` in `tasks/griddle-8/task.json`. `griddle-7-2` has 12. In the earlier phases T11 has 11, T12 has 12, T13 has 10 and `griddle-7` has 11, and `griddle-5` still counts its 485 tests.
-- **Reviewed problems**: only in a phase that was reviewed, so not in this one. What the review found and the hidden tests did not, [explained below](#reviewed-problems).
+- **Behaviours**: for the open tasks, `<met>/<total>` behaviours by kind, in place of a test count. Each task of this run declares its own in its manifest: `tasks/griddle-10/task.json`, `tasks/griddle-11/task.json`, `tasks/griddle-7-3/task.json` and `tasks/griddle-8/task.json`. `griddle-7-2` has 12. In the earlier phases T11 has 11, T12 has 12, T13 has 10 and `griddle-7` has 11, and `griddle-5` still counts its 485 tests.
+- **Reviewed problems**: only in a phase that the harness reviewed, so not in this one. It is another count than the faults found in review. What that review found and the hidden tests did not, [explained below](#reviewed-problems).
 - **Per-task**, **Per-arm** and **Per-stage**: every criterion, and the cost, time and turns of each step as median / maximum.
-- **Quality of the added code**: the size, complexity and duplication of what each run added, with size first. Three measures are compared with `vibe`: added code lines, erosion and the cloned share. They are no verdict: a run that did less adds fewer lines, so read them beside the hidden result. Under version 2 of the graders' rules (below) there is a fourth: the share of small planted faults that the arm's own tests notice. [`docs/code-quality.md`](code-quality.md) explains each one and how to check it by hand.
+- **Quality of the added code**: the size, complexity and duplication of what each run added, with size first. Three measures are compared with `vibe`: added code lines, erosion and the cloned share. They are no verdict: a run that did less adds fewer lines, so read them beside the hidden result. Under version 2 of the graders' rules (below) there is a fourth: the share of small planted faults that the arm's own tests notice. In this run the section describes every pair of arms and tests none: erosion and the cloned share are tested under `Spec workflows against plain prompting`. [`docs/code-quality.md`](code-quality.md) explains each one and how to check it by hand.
 - **Judged**: only in a phase that ran the judge, so not in this one. Scores from 0 to 10 on six dimensions and a merge verdict. The judge reads the brief, the contract, the diffs and the original files, without knowing the arm. It scores the quality of the code. It also lists requirements it thinks a run missed. That list is information only: hidden tests stay the measure of correctness. Check a claim in the run's code before you quote it. A line above the tables says how many of the judge's calls gave every score, and names a task whose scores rest on one order.
 - **How far the judge can be trusted**: also only with the judge. Four counts about the judge, such as how often it claims a missed requirement on a run that passed every hidden test. None is a result about an arm.
 
-### Kept against withheld
+### Spec workflows against plain prompting
 
-The section `Living specs: kept against withheld` of the report of `spec-backed-4` is the result of the comparison. It sets the runs of `openspec` and `interlock` that kept the specs against the runs of the same two arms in `spec-backed-4-control`, which started without them.
+This section of the report of `spec-backed-4` is the result of the comparison. It sets the 16 runs of `spec-backed-4-control`, where `openspec` and `interlock` start without the specs, against the 16 runs of `vibe` and `plan-mode` in `spec-backed-4`. Nobody on either side is given the specs, so the difference is the workflow. The phase file names the plain side (`plainArms`).
 
-**The measure is planted faults noticed.** For each run the harness plants small faults, one at a time, in the production lines the run added: `&&` for `||`, or a comparison moved by one. It then runs the run's own tests. The score is the share of planted faults that made a test fail. No model reads or weighs anything.
+**The primary measure is test strength**, the share of planted faults noticed. For each run the harness plants small faults, one at a time, in the production lines the run added: `&&` for `||`, or a comparison moved by one. It then runs the run's own tests. The score is the share of planted faults that made a test fail. No model reads or weighs anything.
 
-- **Its first test is the plan's one test:** that share, 8 runs against 8. The labels are dealt again inside each arm and task, so a difference between the arms or between the tasks cannot make a result. It can reach p = 0.0015. To be shown, a difference has to repeat in at least three of the four pairs of an arm and a task.
-- **A run without a score enters nothing.** Its own suite is red on its own code, so it would seem to notice every fault. It is never counted as 0. The line `Not in the test:` names each such run with its side and its reason. Compare how many there are on each side: specs that made a suite red more often would show there and not in the test.
+- **The primary test** deals the labels of the two sides again inside each task, 100,000 times. So a difference between two tasks cannot make a result. It passes at p below 0.05.
+- **Four secondary tests** are corrected together, apart from the primary one. Three ask the same question on faults found in review, erosion and the cloned share. For all three, lower is better. The fourth is the test of [the living specs](#kept-against-withheld).
+- **Capped and stalled runs enter** with the result they left, like scored ones.
+- **A run without a score enters nothing.** Its own suite is red on its own code, so it would seem to notice every fault. It is never counted as 0. When the suite is red for some of the changed files only, the score rests on the others, and the section names the run. With fewer than half of its faults judged the run has no score. It is left out of that one test and named with its reason, and so is a planned run without a row. With more than two of a side's 16 left out, that test is not made.
+- **A run that left a behaviour unmet stays in.** The section gives the number of complete runs on each side, and the same comparison over those alone as description.
+- **Before the review is done** the faults found in review read `unobserved`. Their test keeps its place among the four, so the other three do not look better for it.
+- **The rest is description:** price, time, added lines, lines out of scope, the ranks of the six arms on each measure, and the better of `vibe`'s two runs of a task. `spec-kit` and `superpowers` ran each task once. They are ranked and never tested.
 - **Read a score only against other runs of the same task.** Some planted faults change nothing that a test could see.
-- **Two measures stand beside it**, corrected together and apart from the test: the share of behaviours met, and the share of `established` behaviours met. Both are expected to be level. The table has a third row, reviewed problems. It reads `unobserved` here, because nothing is reviewed.
 
-Try the rows in this order. The first that fits is the reading, as [the plan](spec-backed-4-plan.md#what-counts-as-a-result) fixed it:
+Try the rows in this order. The first that fits is the reading, as [the plan](spec-backed-4-plan.md#how-the-result-is-read) fixed it:
 
 | Outcome | Reading |
 |---|---|
-| p below 0.05, kept higher | with the specs, the tests of these two workflows noticed more of the faults planted in their own code, on these two tasks |
-| p below 0.05, kept lower | with the specs, their tests noticed less, on these two tasks |
-| not shown, and the difference is smaller than 0.10 either way | no difference shown, and the one observed is within what two runs of one arm differed by |
-| not shown otherwise | no difference shown. Quote the observed difference; it is no proof of equality |
+| the primary test is not made | no reading. Name the runs that were left out; the question stays open |
+| p below 0.05, spec workflows higher | the spec workflows leave stronger tests than plain prompting on these tasks. Give the size and the price ratio |
+| p below 0.05, plain prompting higher | plain prompting leaves stronger tests than the spec workflows on these tasks. Give the size and the price ratio |
+| p of 0.05 or more | no difference in test strength that this design could show. Give the figures on what it would find; it is no proof of equality |
 
-**What the result would not mean.** Tests that notice more planted faults check more of the code beside them. That is no count of mistakes: an answer can test well what it built and still have built the wrong thing. For correctness, read the line on the runs that met every behaviour, and the table of the behaviours that runs left unmet. A tie does not prove that the specs do nothing.
+**How large a difference it would find.** The plan's figures are simulated. A true difference of 10 points shows 99 times in 100, one of 8 points 95 times, one of 5 points 62 times and one of 3 points 29 times.
+
+**Look at the four arms before you quote a lead.** The section gives the mean of each. A side is two arms, and one that is far off can carry it. The reading says when the lead is not shared by both arms of its side.
+
+**A tie is reported as the result.** No further run follows from it. A secondary test is named as supported or not, and none changes the reading of the primary one.
+
+**What a lead would not mean.** Tests that notice more planted faults check more of the code beside them. That is no count of mistakes: an answer can test well what it built and still have built the wrong thing. For correctness, read the number of complete runs, and the table of the behaviours that runs left unmet.
+
+### Kept against withheld
+
+The section `Living specs: kept against withheld` of the same report asks whether the specs add anything. It sets the 16 runs of `openspec` and `interlock` that kept the specs against the 16 runs of the same two arms in `spec-backed-4-control`, which started without them. So a difference is the specs alone.
+
+- **Its test is one of the four secondary tests**, on planted faults noticed. The labels are dealt again inside each arm and task, so a difference between the arms or between the tasks cannot make a result. Whether it is supported is said in the section above, with the p-value corrected for four tests. This section gives the same difference and the same p, and no verdict.
+- **The line `Not in the test:`** names each run without a score, with its side and its reason. Compare how many there are on each side: specs that made a suite red more often would show there and not in the test.
+- **The shares of behaviours met, and of `established` behaviours met, stand beside it** without a p-value. Only `griddle-10` and `griddle-11` declare `established` behaviours.
+- **A tie does not prove that the specs do nothing.**
 
 ### Reviewed problems
 
-Only a phase that [was reviewed](#review-the-answers-of-a-phase) has this section. The next run has none. The section reads pass 1 of the grids. It prints ids and numbers, never what a problem says. [`docs/code-quality.md`](code-quality.md#the-count-the-deciding-answers-the-floors-and-the-cards) has the rules in full.
+Only a phase that [the harness reviewed](#review-the-answers-of-a-phase) has this section. The next run has none: its faults found in review come from [a frozen list](#add-the-faults-found-in-review). The section reads pass 1 of the grids. It prints ids and numbers, never what a problem says. [`docs/code-quality.md`](code-quality.md#the-count-the-deciding-answers-the-floors-and-the-cards) has the rules in full.
 
 - **A probe of the review** is a small test that the second reader wrote to show one problem. It is not a readiness probe of section 3.
 - **A deciding answer** is one of the runs whose reviews and results decide which probes count. In a comparison of the specs kept against withheld they are the eight runs of its test on a task. A run of another arm that is reviewed later changes nothing for them.
@@ -365,8 +397,8 @@ Every counted item has one class, and no class weighs more than another:
 
 ### Labels
 
-- **`unequal inputs`**: some arms started with the living specs and some without them. It is on every table of the comparison, and on none of the control, where every arm started without them.
-- **`not tested`** and **`underpowered`**: too few tasks or runs for a significant result. The sign-flip tests compare one number per task and are not made with two tasks, so in `spec-backed-4` they say nothing. Read the differences as sizes, not proof. The main comparison has another test, which deals the runs again inside each task. It is not tested against `vibe` and `plan-mode`, which run each task once. Against `openspec` it cannot go below p = 0.056, 0.11 after correction, so it shows no significant difference either. Only the test of kept against withheld has room: it can reach p = 0.0015.
+- **`unequal inputs`**: some arms started with the living specs and some without them. It is on the tables of the comparison, and on none of the control, where every arm started without them. The tables of the main question do not have it, because both of its sides start without the specs.
+- **`not tested`** and **`underpowered`**: too few tasks or runs for a significant result. The sign-flip tests compare one number per task. With the four tasks of `spec-backed-4` they cannot go below p = 0.125, so every one of them is `underpowered` and decides nothing. Read the differences as sizes, not proof. The five tests of the plan are of another kind: they deal the runs again inside each task, so four tasks can show a difference.
 - **`uncalibrated`**: judge scores that too few human labels back up. They stay out of the headline. A column needs at least 8 labelled runs, or 8 labelled pairs for a winner column, that all agree with the judge; with one miss it needs 12.
 - **`chosen afterwards`**: the quality measures were picked after the phase had rows, as for `three-way`. A low p-value there is weaker evidence.
 - **`partial`**: the ceiling stopped the phase.
@@ -374,7 +406,7 @@ Every counted item has one class, and no class weighs more than another:
 
 ### Statuses
 
-Only `ok` is scored, with one exception: under version 2 of the graders' rules (below), a comparison of two arms also pairs a `capped` or `stalled` run with the result it left behind. The judge scores `ok` runs only.
+Only `ok` is scored, with one exception: under version 2 of the graders' rules (below), a comparison of two arms or two sides also takes a `capped` or `stalled` run with the result it left behind. The judge scores `ok` runs only.
 
 | Status | Meaning |
 |---|---|
@@ -416,16 +448,48 @@ Check first that no token reached a transcript. If `grep` names a file, nothing 
 runner$ cd ~/IdeaProjects/chronometer && ! grep -rlF 'sk-ant-' runs results probes && tar -czf ~/chronometer-results.tgz runs results probes
 ```
 
-Pull the archive from your own account. Treat it as untrusted: this copies nothing if it holds anything but plain files and folders.
+Pull the archive to your own machine, the one that writes the report again after the review. Treat it as untrusted: this copies nothing if it holds anything but plain files and folders. Your ledger there may hold rows that the runner never had, so back it up. The `awk` line adds the rows that yours lacks and replaces none. At the end it prints how many rows your ledger has: when it prints nothing, a step failed and the archive is still in `/tmp`.
 
 ```sh
-operator$ scp <runner>@<runner-host>:chronometer-results.tgz /tmp/
-operator$ S=$(mktemp -d) && tar -xzf /tmp/chronometer-results.tgz -C "$S" runs results probes \
-       && [ -z "$(find "$S" ! -type f ! -type d)" ] \
-       && cp -R "$S/runs" "$S/results" "$S/probes" ~/IdeaProjects/chronometer/; rm -rf "$S" /tmp/chronometer-results.tgz
+owner$ cd ~/IdeaProjects/chronometer && tar -czf ~/chronometer-before-$(date +%F).tgz $(ls -d runs results probes 2>/dev/null)
+owner$ scp <runner>@<runner-host>:chronometer-results.tgz /tmp/
+owner$ S=$(mktemp -d) && tar -xzf /tmp/chronometer-results.tgz -C "$S" runs results probes \
+       && [ -z "$(find "$S" ! -type f ! -type d)" ] && mkdir -p results && touch results/runs.jsonl \
+       && mv "$S/results/runs.jsonl" "$S/rows.jsonl" && cp -R "$S/runs" "$S/results" "$S/probes" . \
+       && awk 'FILENAME == ARGV[1] { have[$0]; next } !($0 in have)' results/runs.jsonl "$S/rows.jsonl" >> results/runs.jsonl \
+       && rm /tmp/chronometer-results.tgz && wc -l results/runs.jsonl; rm -rf "$S"
 ```
 
 On the same Mac, move the file through `/Users/Shared/` instead of `scp`.
+
+### Add the faults found in review
+
+The report written on the runner has no count of faults found in review. The review comes now, outside the harness, on blind copies of the answers. [The plan](spec-backed-4-plan.md#the-review-after-the-runs) says how it is made. The report reads its result from `results/spec-backed-4/review-faults/` and never counts a fault itself.
+
+**1. Put both files in the folder, and do not open the key.** [The plan](spec-backed-4-plan.md#the-review-after-the-runs) says what counts as one fault.
+
+- `faults.json` holds one whole number for each blind id, and what became of the bugs planted in the control answers: `{ "schema": "chronometer.review-faults/1", "planted": { "bugs": 24, "found": 20 }, "answers": { "<blind id>": 0 } }`.
+- `key.json` was made with the blind copies. It names the run of each blind id: `{ "<blind id>": { "phase": "<phase id>", "runId": "<run id>" } }`. The phase is part of it, because the control and the comparison hold the same run ids. A control answer with planted bugs is no run. Its entry is `{ "planted": true }`, and it counts in nothing.
+- An answer without a count stands in neither file. The report then leaves it out and names it.
+
+**2. Freeze both.** The folder is on your machine only, and whoever can change a file there can hash it again. So commit the hashes, and push them, before the key is opened.
+
+```sh
+owner$ cd ~/IdeaProjects/chronometer/results/spec-backed-4/review-faults && shasum -a 256 faults.json key.json > faults.sha256
+owner$ cd ~/IdeaProjects/chronometer && cp results/spec-backed-4/review-faults/faults.sha256 docs/spec-backed-4-faults.sha256
+owner$ git add docs/spec-backed-4-faults.sha256 && git commit -m "docs(results): freeze the faults found in review of spec-backed-4" && git push
+```
+
+**3. Write the report again.** This costs nothing.
+
+```sh
+owner$ cd ~/IdeaProjects/chronometer && node bin/report.mjs spec-backed-4
+```
+
+- **The primary test does not move.** Only the row of the faults found in review, the correction of the four secondary tests and the ranks can.
+- **The report is refused** while one of the three files is missing, when a hash does not match, when a count is no whole number, when an id stands in only one of the two files or twice in one, when two ids name the same run, when an id names a run without a row, or when the key holds no control answer. Never change either file after the key was opened.
+- **With fewer than half of the planted bugs found** the test on these faults is not made. The section says how many were found.
+- The section prints both hashes. A reader compares them with the committed ones to see that the files are the frozen ones.
 
 ## 6. Clean up and uninstall
 
@@ -487,7 +551,8 @@ Most doctor rows print their own fix, and `sh setup.sh <phase>` repairs the tool
 | a probe answers `no` | do not start the phase; report the `answer` in its `verdict.json` |
 | `stalled` or `capped` runs | a finding, not a breakage: go on to the next step |
 | `harness_failure (pin…)` | the CLI changed: check `tool.claude` and `env.updates-off` |
-| `harness_failure (subtype…)` or an authentication error | make a new token |
+| `refused token at …` | make a new token; no row was written |
+| `harness_failure (subtype…)` | the API refused or timed out this one run, and its row stays. When the next run fails the same way the driver stops: check the network and the region |
 
 A fix to the harness or to an arm's recipe gets its own phase id once the phase has rows.
 
@@ -526,7 +591,7 @@ runner$ node bin/report.mjs fair-tasks
 - **`bin/mutation.mjs` makes no model call.** It runs each arm's own tests on small planted faults and must come before the report. On griddle it takes a while: 40 faults a run, one at a time.
 - **An arm that stalls is not a reason to change its set-up now.** The phase already gives every arm a git identity, the test-worker cap and the phase's model. A stall that is left is a finding.
 
-**From 1 January 2027 the phases with an older griddle task can start no new run.** An existing test of griddle passes only until 31 December 2026, so the oracle grade of `griddle-1`, `griddle-5`, `griddle-6` and `griddle-7` fails from then on and the driver refuses the phase. Grade their old runs again before that date or not at all: a later grade fails the same test. `griddle-7-2`, `griddle-7-3` and `griddle-8` start from a tree in which that test is repaired, and `griddle-10` and `griddle-11` from one that passes on any date.
+**From 1 January 2027 the phases with an older griddle task can start no new run.** An existing test of griddle passes only until 31 December 2026, so the oracle grade of `griddle-1`, `griddle-5`, `griddle-6` and `griddle-7` fails from then on and the driver refuses the phase. Grade their old runs again before that date or not at all: a later grade fails the same test. `griddle-7-2`, `griddle-7-3` and `griddle-8` start from a tree in which that test is repaired, and `griddle-10` and `griddle-11` from a later one that never had the fault. Another test fails in all of them on one single day, 1 April 2027.
 
 | Phase | What it is | State |
 |---|---|---|
@@ -534,7 +599,7 @@ runner$ node bin/report.mjs fair-tasks
 | `spec-backed-control` | its control: `openspec` and `interlock` without the living specs | not run, and not needed any more: `spec-backed-4-control` is read for the same thing |
 | `spec-backed-pilot` | its pilot | not run, and not needed any more |
 | `spec-backed-2-control`, `spec-backed-2` | the second spec-backed comparison | both were removed before any run. `spec-backed-3-control` and `spec-backed-3` took their place. [Its plan](spec-backed-2-plan.md) is kept and says so |
-| `spec-backed-3-control`, `spec-backed-3` | the third spec-backed comparison | both were removed before any run, because every free trial answer to both tasks met every behaviour. `spec-backed-4-control` and `spec-backed-4` took their place, with the same two tasks and another measure. [Its plan](spec-backed-3-plan.md) is kept as the record of the trials |
+| `spec-backed-3-control`, `spec-backed-3` | the third spec-backed comparison | both were removed before any run, because every free trial answer to both tasks met every behaviour. `spec-backed-4-control` and `spec-backed-4` took their place, with the same two tasks, two older ones and another measure. [Its plan](spec-backed-3-plan.md) is kept as the record of the trials |
 | `open-tasks-pilot-opus-5-6` | `vibe` alone on T11, T12, T13 and `griddle-7`, on Opus 5.6 | not run |
 | `open-tasks-opus-5-6` | seven arms on T11, T12, `griddle-7` and `griddle-5`, on Opus 5.6 | 16 of 28 runs done; see `docs/open-tasks-results.md`. The 12 runs of the packs were not made, and are possible only at commit `a701718` ([below](#add-the-packs-to-open-tasks-opus-5-6)) |
 | `open-tasks-pilot`, `open-tasks` | the same open tasks on Opus 5.5 and Claude Code 2.1.337 | replaced by the Opus 5.6 pair; rows they have stay under their own ids |
@@ -546,7 +611,7 @@ runner$ node bin/report.mjs fair-tasks
 
 ### Review the answers of a phase
 
-**This is not part of the next run.** A review looks for problems in answers that the hidden tests did not find. It was prepared for the third comparison, which never ran. [The third plan](spec-backed-3-plan.md) has its rules. It put the check at about $70 and the review of sixteen answers at about $90, not measured. A review may cost twice its figure: the first calls of the check give the price.
+**This is not part of the next run.** The faults found in review of the next run come from another review, [outside the harness](#add-the-faults-found-in-review). A review looks for problems in answers that the hidden tests did not find. It was prepared for the third comparison, which never ran. [The third plan](spec-backed-3-plan.md) has its rules. It put the check at about $70 and the review of sixteen answers at about $90, not measured. A review may cost twice its figure: the first calls of the check give the price.
 
 In the commands below, `<phase>` is the phase you want reviewed and `<control>` is its control. The check also needs the stored runs of `spec-backed` on the runner. In the phase file, `reviewedProblems` says how the count is used, and `reviewChecklists` pins the checklists.
 

@@ -32,6 +32,13 @@
 //   the costs are two figures, and what measuring planted faults takes;
 //   how a result is read: the plan's four rows, compared with the plan word by word where it matters.
 //
+// Changed by decide-on-quality (the delta of operator-guide): the comparison holds 16 and 40 runs on four
+// tasks and has no `focusArm`:
+//   "explains the section of the result ...", "says what the second question is ...": in place of the main
+//     comparison and of the one test, read from `plainArms` and from the runs of both phases;
+//   "the list of the faults found in review ...": new, how the frozen list gets into the report (design D7);
+//   the lowest p of the sign-flip tests is that of four tasks; a corrected hidden test costs no run.
+//
 // A command block is a fenced block. A profile block is a command block that redirects into
 // ~/.zprofile, ~/.bash_profile or ~/.profile.
 
@@ -49,11 +56,10 @@ import { STATIC_TOOLS } from '../graders/static.mjs'
 import { MEASUREMENT_IDS } from '../lib/change-quality.mjs'
 import { TASK_SOURCE_COMMIT } from '../lib/catalog.mjs'
 import { EXIT, MAX_NOT_PASSED, probeStepOf, stepsOf } from '../lib/compare.mjs'
-import { DEFAULT_MAX_FAULTS } from '../lib/mutation-run.mjs'
 import { interleave } from '../lib/phase.mjs'
 import { READINESS_PROBE_IDS } from '../lib/probe-ids.mjs'
 import { BLOCK_CLOSE, BLOCK_OPEN, profileBlock } from '../lib/setup-plan.mjs'
-import { MIN_TASKS, stratifiedPermutationTest } from '../lib/stats.mjs'
+import { SIGNIFICANCE, signFlipTest } from '../lib/stats.mjs'
 import { NPM_PACKAGES } from '../lib/tool-packages.mjs'
 import { BASELINE_COMMIT, BASELINE_TAG } from '../targets/kettle/snapshot.mjs'
 
@@ -594,7 +600,7 @@ describe('docs/operator-guide.md: says when the eval runs', () => {
   test('no command of the next run is the group judge, a review, a grid or a card, and the guide says so', () => {
     const upTo = GUIDE_LINES.indexOf('## Other phases') + 1
     for (const block of BLOCKS.filter(entry => entry.line <= upTo)) assert.ok(!/bin\/(?:judge|review|grid|cards)\.mjs/.test(block.text), `the block at line ${block.line} runs the judge or a review`)
-    assert.match(section, /The group judge is not part of this run, and no review is\.\*\* Nothing that a model weighs enters this comparison/)
+    assert.match(section, /The group judge is not part of this run, and no review command of the harness is\.\*\* Nothing that a model weighs enters the deciding test\.[^\n]*that review comes after the runs, outside the harness/)
   })
 
   test('a limit does not end the phase: the same command, the 75 loop, the ceiling and the capped rows', () => {
@@ -656,7 +662,7 @@ describe('docs/operator-guide.md: explains the results', () => {
     assert.match(line('scope'), /version number/)
     assert.match(line('scope'), /living specs/)
     assert.match(line('scope'), /started without the living specs, everything under `openspec\/` is the run's own/)
-    assert.match(section, /Only `ok` is scored, with one exception[^\n]*pairs a `capped` or `stalled` run with the result it left behind/)
+    assert.match(section, /Only `ok` is scored, with one exception[^\n]*a comparison of two arms or two sides also takes a `capped` or `stalled` run with the result it left behind/)
   })
 
   test('explains the four values and the six labels', () => {
@@ -700,42 +706,34 @@ describe('docs/operator-guide.md: explains the results', () => {
   test('explains the Inputs line and the label of a report with unequal inputs', () => {
     assert.match(lineFor('`Inputs:`'), /which arms started with the living specs and which without/)
     assert.match(lineFor('`Inputs:`'), /the workflow and the specs together/)
-    assert.match(lineFor('`unequal inputs`'), /every table of the comparison, and on none of the control/)
+    assert.match(lineFor('`unequal inputs`'), /on the tables of the comparison, and on none of the control[^\n]*The tables of the main question do not have it/)
   })
 
   // operator-guide: The main comparison is told apart from the other tables
-  test('explains the main comparison by the arms the phase file names, and says that the one test is not in it', () => {
-    const { focusArm, focusAgainst } = readJson('phases', 'spec-backed-4.json')
-    const line = lineFor(`${focusArm} against ${focusAgainst.slice(0, -1).join(', ')} and ${focusAgainst.at(-1)}`)
-    assert.ok(line.includes('`focusArm`') && line.includes('`focusAgainst`'), line)
-    assert.equal(focusAgainst.length * 2, NUMBER_WORDS[line.match(/(\w+) comparisons/)[1]], 'the count of comparisons')
-    assert.match(line, /In this run the comparison is description: the one test of \[the plan\]\(spec-backed-4-plan\.md\) is in the section below it, and no pair of arms can pass here/)
+  test('names the section of the result and that of the second question, and says that no pair of arms is tested', () => {
+    assert.match(lineFor('Spec workflows against plain prompting'), /the result of this comparison\. It holds the plan's primary test and its four secondary ones/)
+    assert.match(lineFor('Living specs: kept against withheld'), /the second question\. Its test is one of the four secondary ones/)
+    const { focusArm, plainArms } = readJson('phases', 'spec-backed-4.json')
+    assert.deepEqual([focusArm, plainArms], [undefined, ['vibe', 'plan-mode']])
+    assert.match(lineFor('The comparison of a `focusArm`'), /`focusAgainst`\. This run has no such section, because the plan tests no pair of arms/)
+    assert.match(lineFor('Quality of the added code'), /describes every pair of arms and tests none: erosion and the cloned share are tested under `Spec workflows against plain prompting`/)
   })
 
   // operator-guide: How much one task can show
-  test('says how low each test can go with the tasks and the repetitions of the comparison', () => {
-    const { tasks, focusArm, focusAgainst, onceFor, livingSpecsFor, repetitions } = readJson('phases', 'spec-backed-4.json')
+  test('says how low the sign-flip tests can go with the tasks of the comparison, and that the five tests are of another kind', () => {
+    const { tasks } = readJson('phases', 'spec-backed-4.json')
     const line = lineFor('`not tested`')
     assert.ok(line.includes('**`underpowered`**'), line)
-    assert.ok(tasks.length < MIN_TASKS, 'the sign-flip tests are made with this many tasks')
-    assert.match(line, /sign-flip tests [^.]* are not made with two tasks/)
-
-    // The smallest p of `strata` strata with as many runs on each side: every split clean and one way.
-    const smallest = strata => stratifiedPermutationTest(Array.from({ length: strata }, () => [Array(repetitions).fill(1), Array(repetitions).fill(0)])).p
-    // Only an arm that runs a task twice, as the focus arm does, can be tested against it.
-    const twice = focusAgainst.filter(arm => !onceFor.includes(arm))
-    assert.ok(!onceFor.includes(focusArm))
-    assert.deepEqual(twice, ['openspec'])
-    assert.ok(line.includes(`not tested against ${focusAgainst.filter(arm => onceFor.includes(arm)).map(arm => `\`${arm}\``).join(' and ')}`), line)
-    const pair = smallest(tasks.length)
-    assert.ok(line.includes(`Against \`${twice[0]}\` it cannot go below p = ${pair.toFixed(3)}, ${(pair * twice.length * 2).toFixed(2)} after correction`), `${pair}: ${line}`)
-    const specs = smallest(tasks.length * livingSpecsFor.length).toFixed(4)
-    assert.match(line, new RegExp(`kept against withheld[^\\n]* p = ${specs.replace('.', '\\.')}`))
+    const { tested, minP, underpowered } = signFlipTest(tasks.map(() => 1))
+    assert.ok(tested && underpowered && minP >= SIGNIFICANCE, 'the sign-flip tests are not made, or are not underpowered, with this many tasks')
+    const count = Object.keys(NUMBER_WORDS).find(word => NUMBER_WORDS[word] === tasks.length)
+    assert.ok(line.includes(`With the ${count} tasks of \`spec-backed-4\` they cannot go below p = ${minP}, so every one of them is \`underpowered\` and decides nothing`), line)
+    assert.match(line, /The five tests of the plan are of another kind: they deal the runs again inside each task/)
   })
 
-  test('sends the reader to the manifests of griddle-10 and griddle-11 for their behaviours', () => {
+  test('sends the reader to the manifest of each task of the next run for its behaviours', () => {
     const line = lineFor('Behaviours')
-    for (const id of ['griddle-8', 'griddle-10', 'griddle-11']) {
+    for (const id of readJson('phases', 'spec-backed-4.json').tasks) {
       assert.ok(line.includes(`\`tasks/${id}/task.json\``), id)
       assert.ok(!line.includes(`\`${id}\` has`), `the line gives a number for ${id}`)
     }
@@ -756,28 +754,44 @@ describe('docs/operator-guide.md: explains the results', () => {
     assert.match(section, /between two reviews of the same answer, and between two runs of one arm/)
   })
 
-  const specs = () => {
-    const at = section.indexOf('### Kept against withheld')
-    assert.notEqual(at, -1)
-    return section.slice(at, section.indexOf('### Reviewed problems'))
+  /** The text of section 5 from one of its headings to another. */
+  const part = (start, end) => {
+    const [from, to] = [section.indexOf(start), section.indexOf(end)]
+    assert.ok(from !== -1 && to > from, `section 5 has no text from "${start}" to "${end}"`)
+    return section.slice(from, to)
   }
+  const result = () => part('### Spec workflows against plain prompting', '### Kept against withheld')
+  const specs = () => part('### Kept against withheld', '### Reviewed problems')
+  const mainPhase = readJson('phases', 'spec-backed-4.json')
+  const controlPhase = readJson('phases', 'spec-backed-4-control.json')
+  const runsOf = (phase, arms) => interleave(phase).filter(cell => arms.includes(cell.arm)).length
 
-  // operator-guide: The measure of the one test is explained
-  test('says that the one test is made on the main measure of the phase file, what planted faults noticed is, and what a run without a score means', () => {
-    assert.equal(readJson('phases', 'spec-backed-4.json').mainMeasure, 'plantedFaults')
-    const text = specs()
+  // operator-guide: The two sides of the main question; The measure of the one test is explained
+  test('explains the section of the result: its two sides, its primary measure, and what a run without a score does', () => {
+    assert.equal(mainPhase.mainMeasure, 'plantedFaults')
+    const text = result()
+    const [spec, plain] = [runsOf(controlPhase, controlPhase.arms), runsOf(mainPhase, mainPhase.plainArms)]
     assert.match(text, /is the result of the comparison/)
-    assert.match(text, /\*\*The measure is planted faults noticed\.\*\*[^\n]* in the production lines the run added[^\n]*It then runs the run's own tests\.[^\n]*the share of planted faults that made a test fail/)
-    const entries = phase => interleave(readJson('phases', phase)).filter(cell => readJson('phases', 'spec-backed-4-control.json').arms.includes(cell.arm)).length
-    assert.match(text, new RegExp(`Its first test is the plan's one test:\\*\\* that share, ${entries('spec-backed-4.json')} runs against ${entries('spec-backed-4-control.json')}`))
-    assert.match(text, /A run without a score enters nothing\.\*\* Its own suite is red on its own code[^\n]*never counted as 0\. The line `Not in the test:` names each such run/)
-    assert.ok(read('lib', 'report-specs.mjs').includes('`Not in the test: '), 'the report prints no line "Not in the test:"')
-    assert.match(text, /Two measures stand beside it\*\*, corrected together and apart from the test: the share of behaviours met, and the share of `established` behaviours met/)
+    assert.ok(text.includes(`the ${spec} runs of \`spec-backed-4-control\`, where \`openspec\` and \`interlock\` start without the specs, against the ${plain} runs of ${mainPhase.plainArms.map(arm => `\`${arm}\``).join(' and ')} in \`spec-backed-4\``), text.slice(0, 600))
+    assert.match(text, /Nobody on either side is given the specs, so the difference is the workflow\. The phase file names the plain side \(`plainArms`\)/)
+    assert.match(text, /in the production lines the run added[^\n]*It then runs the run's own tests\.[^\n]*the share of planted faults that made a test fail/)
+    assert.match(text, /A run without a score enters nothing\.\*\* Its own suite is red on its own code[^\n]*never counted as 0[^\n]*named with its reason/)
+    assert.ok(text.includes(`With more than two of a side's ${spec} left out, that test is not made`))
+    assert.match(text, /A run that left a behaviour unmet stays in/)
     assert.match(lineFor("Strength of the arms' own tests"), /the runs without a score, and how often a suite was red/)
   })
 
+  // operator-guide: The tests beside the primary one
+  test('names the four secondary tests, keeps their number before the review, and says what is description', () => {
+    const text = result()
+    assert.match(text, /deals the labels of the two sides again inside each task, 100,000 times[^\n]*It passes at p below 0\.05/)
+    assert.match(text, /Four secondary tests\*\* are corrected together, apart from the primary one\.[^\n]*faults found in review, erosion and the cloned share\. For all three, lower is better\. The fourth is the test of \[the living specs\]/)
+    assert.match(text, /faults found in review read `unobserved`\. Their test keeps its place among the four/)
+    assert.match(text, /The rest is description:\*\*[^\n]*`spec-kit` and `superpowers` ran each task once\. They are ranked and never tested/)
+  })
+
   // operator-guide: The result is read as the plan says; A tie is read as the plan says; What the result would not mean
-  test('gives the four readings of the plan in its order, and what the result would not mean', () => {
+  test('gives the four readings of the plan in its order, its power figures, and what a lead would not mean', () => {
     const rowsOf = (text, header) => {
       const lines = text.split('\n')
       const at = lines.indexOf(header)
@@ -785,25 +799,59 @@ describe('docs/operator-guide.md: explains the results', () => {
       const end = lines.findIndex((line, index) => index > at && !line.startsWith('|'))
       return lines.slice(at + 2, end).map(line => line.split('|').slice(1, -1).map(cell => cell.trim()))
     }
-    const header = '| Outcome | Reading |'
-    const [own, plan] = [rowsOf(specs(), header), rowsOf(read('docs', 'spec-backed-4-plan.md'), header)]
+    const planText = read('docs', 'spec-backed-4-plan.md')
+    const [own, plan] = [rowsOf(result(), '| Outcome | Reading |'), rowsOf(planText, '| Outcome | Reading |')]
     assert.equal(own.length, 4)
-    const outcome = text => text.replace('the difference observed is', 'the difference is')
-    assert.deepEqual(own.map(row => row[0]), plan.map(row => outcome(row[0])))
-    const readings = [/noticed more/, /noticed less/, /within what two runs of one arm differed by/, /no proof of equality/]
+    assert.deepEqual(own.map(row => row[0]), plan.map(row => row[0]))
+    const readings = [/no reading/i, /the spec workflows leave stronger tests than plain prompting on these tasks/i, /plain prompting leaves stronger tests than the spec workflows on these tasks/i, /no difference in test strength that this design could show/i]
     readings.forEach((pattern, index) => {
       assert.match(own[index][1], pattern)
       assert.match(plan[index][1], pattern)
     })
-    const text = specs()
+    const text = result()
     assert.match(text, /The first that fits is the reading/)
-    assert.match(text, /What the result would not mean\.\*\*[^\n]*That is no count of mistakes/)
-    assert.match(text, /the runs that met every behaviour, and the table of the behaviours that runs left unmet/)
+    const power = rowsOf(planText, '| True difference in test strength | Primary test | Living specs, at the hardest step of Holm |').map(([points, primary]) => [points.split(' ')[0], primary])
+    const said = [...text.matchAll(/of (\d+) points (?:shows )?(\d+) times/g)].map(match => [match[1], match[2]])
+    assert.deepEqual(said, power, 'the guide gives other power figures than the plan')
+    assert.match(text, /The plan's figures are simulated/)
+    assert.match(text, /A tie is reported as the result\.\*\* No further run follows from it/)
+    assert.match(text, /What a lead would not mean\.\*\*[^\n]*That is no count of mistakes/)
+    assert.match(text, /the number of complete runs, and the table of the behaviours that runs left unmet/)
+  })
+
+  // operator-guide: The second question; Behaviours beside the second question
+  test('says what the second question is, that its test is one of the four, and that a tie proves nothing', () => {
+    const text = specs()
+    const [kept, withheld] = [runsOf(mainPhase, controlPhase.arms), runsOf(controlPhase, controlPhase.arms)]
+    assert.ok(text.includes(`the ${kept} runs of \`openspec\` and \`interlock\` that kept the specs against the ${withheld} runs of the same two arms in \`spec-backed-4-control\``))
+    assert.match(text, /Its test is one of the four secondary tests\*\*[^\n]*inside each arm and task[^\n]*the same difference and the same p, and no verdict/)
+    assert.ok(read('lib', 'report-specs.mjs').includes('Not in the test: '), 'the report prints no line "Not in the test:"')
+    assert.match(text, /The line `Not in the test:`\*\* names each run without a score/)
+    const declaring = mainPhase.tasks.filter(id => Object.values(readJson('tasks', id, 'task.json').behaviours).includes('established'))
+    assert.ok(text.includes(`Only ${declaring.map(id => `\`${id}\``).join(' and ')} declare \`established\` behaviours`), declaring.join(', '))
     assert.match(text, /A tie does not prove that the specs do nothing/)
   })
 
+  // operator-guide: The list is frozen before the key; The report is written again; A list that is refused
+  test('the list of the faults found in review is frozen, then gets its key, and then the report is written again, after the results are back', () => {
+    const at = section.indexOf('### Add the faults found in review')
+    assert.ok(at > section.indexOf('### Bring the results back to your account'), 'the list comes before the results are back')
+    const text = section.slice(at)
+    const steps = ['**1. Put both files in the folder, and do not open the key.**', '**2. Freeze both.**', 'shasum -a 256 faults.json key.json > faults.sha256', 'git add docs/spec-backed-4-faults.sha256', '**3. Write the report again.**', 'node bin/report.mjs spec-backed-4']
+    const places = steps.map(step => text.indexOf(step))
+    assert.ok(places.every(place => place !== -1), `missing: ${steps.filter((step, index) => places[index] === -1).join('; ')}`)
+    assert.deepEqual(places, [...places].sort((x, y) => x - y))
+    assert.ok(text.includes('`results/spec-backed-4/review-faults/`'))
+    assert.ok(text.includes('{ "schema": "chronometer.review-faults/1", "planted": { "bugs": 24, "found": 20 }, "answers": { "<blind id>": 0 } }'))
+    assert.ok(text.includes('{ "<blind id>": { "phase": "<phase id>", "runId": "<run id>" } }'))
+    assert.ok(text.includes('`{ "planted": true }`'))
+    assert.match(text, /The primary test does not move/)
+    assert.match(text, /The report is refused\*\* while one of the three files is missing, when a hash does not match, when a count is no whole number, when an id stands in only one of the two files or twice in one, when two ids name the same run, when an id names a run without a row, or when the key holds no control answer\. Never change either file after the key was opened/)
+    for (const block of fencedBlocks(text.split('\n'))) for (const line of block.text.split('\n')) assert.match(line, /^owner\$ /, 'the list is handled on the owner\'s machine')
+  })
+
   test('says that reviewed problems are not in the report of the next run', () => {
-    assert.match(lineFor('Reviewed problems'), /only in a phase that was reviewed, so not in this one/)
+    assert.match(lineFor('Reviewed problems'), /only in a phase that the harness reviewed, so not in this one\. It is another count than the faults found in review/)
     for (const file of NEXT_RUN) assert.equal(readJson('phases', file).reviewedProblems, undefined, file)
   })
 })
@@ -1019,11 +1067,11 @@ describe('docs/operator-guide.md: the next run, the fourth spec-backed phases', 
     assert.deepEqual([...rows.keys()], [...Object.values(EXIT), USAGE_LIMIT_EXIT].sort((a, b) => a - b))
     const { DONE, STEP, REFUSED, GATE } = EXIT
     for (const [code, what, answer] of [
-      [DONE, /both phases are complete/, /section 5/],
-      [STEP, /a step failed, the runner is not ready, or the comparison ended with runs missing/, /run the same command again\. When runs are missing, raise `ceilingUsd` in `phases\/spec-backed-4\.json` first/],
+      [DONE, /every run has a row, and the reports are written/, /they name the runs that are not scored\. Then read the results \(section 5\)/],
+      [STEP, /a step failed, the runner is not ready, the API refused the token, two runs in a row failed in the harness, or the comparison ended with runs missing/, /run the same command again\. When runs are missing, raise `ceilingUsd` in `phases\/spec-backed-4\.json` first/],
       [REFUSED, /no `yes`/, /nothing was started/],
-      [GATE, /the control stopped it, and no run of the comparison was started/, /Settle that first/],
-      [USAGE_LIMIT_EXIT, /usage limit/, /run the same command again/],
+      [GATE, /the control stopped it, or can no longer pass, and no run of the comparison was started/, /Settle that first/],
+      [USAGE_LIMIT_EXIT, /a usage limit, a server error of the API, no connection, or an arm's setup that failed before it spent anything/, /run the same command again/],
     ]) {
       assert.match(rows.get(code).what, what)
       assert.match(rows.get(code).answer, answer)
@@ -1052,7 +1100,8 @@ describe('docs/operator-guide.md: the next run, the fourth spec-backed phases', 
     assert.deepEqual(starts, [...starts].sort((a, b) => a - b))
     for (const { id } of phases) assert.ok(once(new RegExp(`node bin/mutation\\.mjs ${id}$`)) < once(new RegExp(`^node bin/report\\.mjs ${id}$`)), id)
     assert.match(running, /`bin\/mutation\.mjs` makes no model call\.[^\n]* must come before the report/)
-    assert.ok(running.includes(`at most ${DEFAULT_MAX_FAULTS} a run and one at a time`))
+    for (const phase of phases) assert.equal(phase.everyFaultSite, true, phase.id)
+    assert.match(running, /one at every site and one at a time[^\n]*It refuses `--max` for these phases/)
   })
 
   // operator-guide: Every declared probe is there. phase-zero-probes: Declared probes gate.
@@ -1071,7 +1120,7 @@ describe('docs/operator-guide.md: the next run, the fourth spec-backed phases', 
     for (const phase of phases) {
       for (const key of ['arms', 'tasks']) for (const name of phase[key]) assert.ok(main[key].includes(name), `${phase.id} has ${name}, which spec-backed-4 lacks`)
     }
-    assert.match(subsectionOf('### Run the setup script'), /`spec-backed-4` holds every arm and both tasks of the next run/)
+    assert.match(subsectionOf('### Run the setup script'), /`spec-backed-4` holds every arm and all four tasks of the next run/)
   })
 
   // operator-guide: The table says what the phase files say
@@ -1093,8 +1142,11 @@ describe('docs/operator-guide.md: the next run, the fourth spec-backed phases', 
     assert.match(next, /The living specs are the files in griddle's `openspec\/` folder/)
     assert.match(next, /the other four arms start from a copy without the folder/)
     assert.match(next, /\]\(spec-backed-4-plan\.md\) was fixed before the first run/)
-    assert.match(next, /compares the share of small planted faults that a run's own tests notice/)
-    assert.match(lineOf(next, /^\*\*Held the same for every arm:\*\*/), /What is not the same, on purpose, is the living specs: [^\n]*`unequal inputs`/)
+    assert.match(next, /One test decides, and it is about the tests that a run wrote\.\*\* It compares the share of small planted faults that a run's own tests notice/)
+    assert.match(next, /^1\. Does a spec workflow leave better code than plain prompting, when nobody is given the specs\?[^\n]*against those of `vibe` and `plan-mode`/m)
+    assert.match(next, /^2\. Do the living specs add anything\?/m)
+    assert.match(next, /The faults found in review come after the runs\.\*\* The review is made outside the harness/)
+    assert.match(lineOf(next, /^\*\*Held the same for every arm:\*\*/), /What is not the same, on purpose, is the living specs: [^\n]*`unequal inputs`, but for those of the main question/)
   })
 
   const packs = between('### Add the packs to `open-tasks-opus-5-6`', '### The packs comparison')
@@ -1138,15 +1190,21 @@ describe('docs/operator-guide.md: the next run, the fourth spec-backed phases', 
   // operator-guide: The costs are marked as estimates
   test('the costs are the estimates of the plan, scaled from the runs of spec-backed, and what the planted faults take is said', () => {
     const plan = read('docs', 'spec-backed-4-plan.md')
-    for (const [{ id }, cost] of phases.map((phase, index) => [phase, [80, 150][index]])) {
+    for (const [{ id }, cost] of phases.map((phase, index) => [phase, [158, 332][index]])) {
       const row = lineOf(next, new RegExp(`^\\| \`${id}\` \\|`))
       assert.ok(row.includes(`| about $${cost} |`), row)
       assert.ok(lineOf(plan, new RegExp(`^\\| \`${id}\` \\|`)).includes(`| about $${cost} |`), `the plan gives another estimate for ${id}`)
     }
-    for (const text of [next, plan]) assert.match(text, /about \$230/)
+    for (const text of [next, plan]) {
+      assert.match(text, /about \$490/)
+      assert.match(text, /about 26 hours/)
+      assert.match(text, /about 7 (?:hours )?more/)
+    }
+    const hours = phases.map(({ id }) => Number(lineOf(next, new RegExp(`^\\| \`${id}\` \\|`)).match(/\| about (\d+) hours \|/)?.[1]))
+    assert.equal(hours[0] + hours[1], 26)
     assert.match(next, /scaled from the 13 runs of `spec-backed`, not measured/)
     assert.match(next, /Dollars are list prices/)
-    assert.match(next, /Measuring the planted faults calls no model\.[^\n]*3 to 6 minutes\.[^\n]*about half an hour for the control and about an hour for the comparison\. On a runner it is not measured/)
+    assert.match(next, /Measuring the planted faults calls no model\.[^\n]*a fault at every site \(`everyFaultSite`\)\. That is an estimate from the answers that were measured so[^\n]*On a runner it is not measured/)
   })
 
   const step = (from, to) => between(`**${from}. `, to ? `**${to}. ` : '### If a phase stops')
@@ -1245,7 +1303,7 @@ describe('docs/operator-guide.md: the next run, the fourth spec-backed phases', 
   })
 
   // operator-guide: The control is read before the comparison; Nothing is tuned towards an arm
-  test('the control is read before the comparison: the whole workflow, no recipe change, nothing dropped, and one test', () => {
+  test('the control is read before the comparison: the whole workflow, no recipe change, nothing dropped, and only the tests of the plan', () => {
     assert.match(step(1, 2), /start from a copy without the `openspec\/` folder/)
     const text = step(2, 3)
     assert.match(text, /The one command does this by the rule above\. By hand nobody does it for you/)
@@ -1253,7 +1311,7 @@ describe('docs/operator-guide.md: the next run, the fourth spec-backed phases', 
     for (const id of ['workflow-complete', 'scope']) assert.ok(text.includes(`- **\`${id}\`**`), id)
     assert.match(text, /write under `openspec\/` as their own files/)
     // An arm cannot work without the folder
-    assert.match(text, /stop there\.\*\* The plan's test needs both arms on both sides\. That is a finding, and you settle it before the comparison: change the plan before anything else is paid for\. Do not change the arm's recipe once a phase has rows for it/)
+    assert.match(text, /stop there\.\*\* Both questions of the plan need both arms\. That is a finding, and you settle it before the comparison: change the plan before anything else is paid for\. Do not change the arm's recipe once a phase has rows for it/)
     // The control stopped at its ceiling
     assert.match(text, /Runs of the control are missing\.\*\*[^\n]*Raise `ceilingUsd` in `phases\/spec-backed-4-control\.json`/)
     // Unmet behaviours are read for both sides at once
@@ -1261,18 +1319,20 @@ describe('docs/operator-guide.md: the next run, the fourth spec-backed phases', 
     assert.match(text, /How well an arm did changes nothing\*\*, its planted faults included\. No arm leaves `spec-backed-4` because of the control, and no round is added to either phase later/)
     // A change after the first row
     assert.match(text, /After either phase has rows, do not change a test, a step cap, a recipe or a task\.\*\* It would be fitted to the arms' answers/)
-    assert.match(text, /compared with `spec-backed-4` by the one test the plan names\.\*\* The report of `spec-backed-4` holds it/)
+    assert.match(text, /compared with `spec-backed-4` by the tests the plan names\.\*\* The report of `spec-backed-4` holds them/)
     assert.match(step(3, 4), /right after the control, so that the two sides differ little in time/)
   })
 
-  // operator-guide: A test repaired after the control ran; One cause fails most behaviours
-  test('unmet behaviours are read last, for both phases, and a corrected test ends both', () => {
+  // operator-guide: A test repaired after the control ran; A fault in the runs themselves; One cause fails most behaviours
+  test('unmet behaviours are read last, for both phases, and a corrected test costs no run', () => {
     const text = step(4)
     assert.match(text, /both phases have all their rows/)
     assert.match(text, /for the runs of both phases alike, and decide whether the run or the test is wrong/)
     assert.match(text, /left most behaviours of a task unmet\.\*\* Suspect the test's own preparation first[^\n]*The one command does not stop for it/)
     assert.match(text, /someone who is not told which arm or which phase gave the answer/)
-    assert.match(text, /start again under new ids\.\*\* Neither goes on under its id[^\n]*`spec-backed-4-control` had rows[^\n]*stay in the ledger and count in nothing/)
+    assert.match(text, /the stored answers of both phases are graded again\*\*, with `node bin\/grade\.mjs phase <phase>` for each[^\n]*No run is made or paid for again[^\n]*The rows in the ledger stay as they are, and the results give both counts/)
+    assert.match(text, /Only a fault in the runs themselves needs new runs\*\*, under new ids: a wrong arm, a wrong input, a wrong start of a task, or a failure of the harness/)
+    assert.match(read('docs', 'spec-backed-4-plan.md'), /The stored answers of both are then graded again, and the results give both counts/)
   })
 
   test('README.md names both phases as the next run, in order, and links to the guide and the plan', () => {

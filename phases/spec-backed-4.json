@@ -8,20 +8,14 @@
     "spec-kit",
     "superpowers"
   ],
-  "focusArm": "interlock",
-  "focusAgainst": [
-    "vibe",
-    "plan-mode",
-    "openspec"
-  ],
   "tasks": [
     "griddle-10",
-    "griddle-11"
+    "griddle-11",
+    "griddle-7-3",
+    "griddle-8"
   ],
   "repetitions": 2,
   "onceFor": [
-    "vibe",
-    "plan-mode",
     "spec-kit",
     "superpowers"
   ],
@@ -43,7 +37,12 @@
   ],
   "control": "spec-backed-4-control",
   "mainMeasure": "plantedFaults",
-  "ceilingUsd": 400,
+  "plainArms": [
+    "vibe",
+    "plan-mode"
+  ],
+  "everyFaultSite": true,
+  "ceilingUsd": 480,
   "stepBudgetUsd": 100,
   "stepMaxTurns": 2000,
   "stepWallClockMinutes": 240,
