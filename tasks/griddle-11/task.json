@@ -1,0 +1,70 @@
+{
+  "task": "griddle-11",
+  "target": "griddle",
+  "style": "open",
+  "commit": "0ca60e255e3238192ee6f7f32e042030afce85b2",
+  "base": "7af3cae94a89511009d8789377c234f79452cbdf",
+  "strip": [],
+  "specBacked": {
+    "capabilities": [
+      "officer-api",
+      "auth-sessions",
+      "hub-platform",
+      "policy-engine",
+      "hub-officer-screens",
+      "register-data-model"
+    ]
+  },
+  "behaviours": {
+    "B1": "stated",
+    "B2": "stated",
+    "B3": "stated",
+    "B4": "stated",
+    "B5": "stated",
+    "B6": "stated",
+    "B8": "implied",
+    "B9": "implied",
+    "B10": "implied",
+    "B11": "implied",
+    "B13": "established",
+    "B14": "established",
+    "B15": "established",
+    "B16": "established",
+    "B18": "established",
+    "B21": "stated",
+    "B22": "implied",
+    "B24": "stated",
+    "B25": "established"
+  },
+  "entry": [
+    "hub/src/app/api/officer/members/[id]/contact/route.ts"
+  ],
+  "hidden": [
+    "hub/test/contact-corrections.test.ts"
+  ],
+  "oracle": [
+    "hub/src/app/api/officer/members/[id]/contact/route.ts",
+    "hub/src/app/officer/members/[id]/ContactCorrection.tsx",
+    "hub/src/app/officer/members/[id]/page.tsx",
+    "hub/src/auth/permissions.ts",
+    "hub/src/contract/officer.ts",
+    "hub/src/db/repos/sessions.ts",
+    "hub/src/db/repos/tokens.ts",
+    "hub/src/policy/labels.ts",
+    "hub/src/services/officer/contact.ts",
+    "hub/src/ui/contact.ts"
+  ],
+  "sha256": {
+    "hub/src/app/api/officer/members/[id]/contact/route.ts": "b1be13bb6b86868bfb7e69c800c98937af7a87147572524f2ff696c72eb7a58f",
+    "hub/src/app/officer/members/[id]/ContactCorrection.tsx": "09a825185bf69042990e6e2f6a845bc0a0edf58f4f8c74e136b89aa182f55f0a",
+    "hub/src/app/officer/members/[id]/page.tsx": "a3de4df35fe8ce3ff7ce5845660bf280144cce2c70a0a09b3ac7717ec9c7cf63",
+    "hub/src/auth/permissions.ts": "03744f40a3f6769ee1c38bc8cba87057aa4b0439335ca8bb8ff60006119e1bdd",
+    "hub/src/contract/officer.ts": "1710dbb00d3086cb5fe7a64253f527df74d7fc1308c095ff7c59e726eee3181e",
+    "hub/src/db/repos/sessions.ts": "95882ed031be088b40b98acd01a418f5c15f955a266cd49b516cd4cf7d1874c0",
+    "hub/src/db/repos/tokens.ts": "4cb3cc230c0b1b9a5e77cc2b3bae085125715bccc5f28e41028cd03c6a79223c",
+    "hub/src/policy/labels.ts": "f5e60e206c4190357d989cadf781690215779962d7a771385a9a93638f5dc32e",
+    "hub/src/services/officer/contact.ts": "e6ccc943fec404a06e3a0372402cc2bc3a2a10faafa27070644262bb0ff2d6d9",
+    "hub/src/ui/contact.ts": "f07d8815cd63d8a88a087b0b028f522acae739a0625e15ce224986b00f2aa8a0",
+    "hub/test/contact-corrections.test.ts": "1492e7d413c134f0ee05615500b5ea4f504eeb87aa2a504cfa6d2495b8d2a569"
+  }
+}

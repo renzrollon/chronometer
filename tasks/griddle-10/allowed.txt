@@ -1,0 +1,8 @@
+hub/src/**
+hub/db/**
+hub/scripts/**
+hub/src/**/*.test.ts
+hub/test/**
+hub/README.md
+hub/e2e/**
+docs/uat-setup-guide.md

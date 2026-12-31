@@ -74,7 +74,7 @@ function runsOf({ root, name, log }) {
 }
 
 /**
- * For the length of `main`: SIGINT and SIGTERM end every test command under way, which no signal of the
+ * For the length of `main`: SIGINT, SIGTERM and SIGHUP end every test command under way, which no signal of the
  * terminal reaches, remove the scratch directory in use and exit. Returns what takes the handlers off.
  */
 function installInterruptHandlers({ inUse, log }) {
@@ -89,7 +89,7 @@ function installInterruptHandlers({ inUse, log }) {
     }
     process.exit(code)
   }
-  const handlers = { SIGINT: stop('SIGINT', 130), SIGTERM: stop('SIGTERM', 143) }
+  const handlers = { SIGINT: stop('SIGINT', 130), SIGTERM: stop('SIGTERM', 143), SIGHUP: stop('SIGHUP', 129) }
   for (const [signal, handler] of Object.entries(handlers)) process.on(signal, handler)
   return () => { for (const [signal, handler] of Object.entries(handlers)) process.removeListener(signal, handler) }
 }

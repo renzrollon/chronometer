@@ -48,7 +48,7 @@ import { normalizePhase, phasePathOf, runProtectedRoots } from './run.mjs'
 const USAGE = 'usage: node bin/clean.mjs [--state] [--yes] [phase id | phase.json]'
 
 /** Harness commands whose presence means a run is live, or that write what the cleanup removes. */
-export const GUARDED_COMMANDS = Object.freeze(['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs', 'bin/doctor.mjs', 'bin/targets.mjs', 'bin/mutation.mjs', 'bin/review.mjs', 'bin/grid.mjs', 'bin/trial.mjs', 'bin/cards.mjs', 'targets/kettle/snapshot.mjs'])
+export const GUARDED_COMMANDS = Object.freeze(['bin/run.mjs', 'bin/grade.mjs', 'bin/judge.mjs', 'bin/probe.mjs', 'bin/tasks.mjs', 'bin/doctor.mjs', 'bin/targets.mjs', 'bin/mutation.mjs', 'bin/review.mjs', 'bin/grid.mjs', 'bin/trial.mjs', 'bin/cards.mjs', 'bin/compare.mjs', 'targets/kettle/snapshot.mjs'])
 
 /** Patterns under each phase's work root. `*` matches any run of characters within one name. */
 export const WORK_ROOT_PATTERNS = Object.freeze(['work-*', 'work-*.arm', 'chrono-materialized-*', 'chrono-oracle-*', 'doctor-*'])
@@ -162,6 +162,63 @@ export function checkNothingRunning({ uid = process.getuid?.(), listProcesses = 
     if (command) return { ok: false, reason: `${command} is running (${process_.args})` }
   }
   return { ok: true }
+}
+
+/** `{ pid, ppid, uid, args }` per line of `ps -A -ww -o pid=,ppid=,uid=,args=` output. */
+export function parsePsFamily(text) {
+  return text
+    .split('\n')
+    .map(line => line.match(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.*)$/))
+    .filter(Boolean)
+    .map(match => ({ pid: Number(match[1]), ppid: Number(match[2]), uid: Number(match[3]), args: match[4] }))
+}
+
+function psFamily() {
+  const run = spawnSync('ps', ['-A', '-ww', '-o', 'pid=,ppid=,uid=,args='], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 })
+  if (run.error || run.status !== 0 || typeof run.stdout !== 'string') return null
+  const processes = parsePsFamily(run.stdout)
+  return processes.length > 0 ? processes : null
+}
+
+function procFamily(procRoot) {
+  let names
+  try {
+    names = readdirSync(procRoot).filter(name => /^\d+$/.test(name))
+  } catch {
+    return null
+  }
+  const processes = []
+  for (const pid of names) {
+    try {
+      const status = readFileSync(join(procRoot, pid, 'status'), 'utf8')
+      const uid = status.match(/^Uid:\s+(\d+)/m)
+      const ppid = status.match(/^PPid:\s+(\d+)/m)
+      if (!uid || !ppid) continue
+      const args = readFileSync(join(procRoot, pid, 'cmdline'), 'utf8').split('\0').join(' ').trim()
+      processes.push({ pid: Number(pid), ppid: Number(ppid[1]), uid: Number(uid[1]), args })
+    } catch {
+      // the process ended, or belongs to a user whose files this one cannot read
+    }
+  }
+  return processes.length > 0 ? processes : null
+}
+
+/**
+ * The harness commands of this user that are running and are neither the process `pid` nor one it was
+ * started from: a shell or a wrapper such as caffeinate holds that command's own line. Null when the
+ * processes cannot be listed. bin/compare.mjs asks this before it starts: two drivers at once would pay
+ * for the same runs.
+ */
+export function otherCommands({ pid = process.pid, uid = process.getuid?.(), listProcesses = psFamily, procRoot = '/proc' } = {}) {
+  const processes = listProcesses() ?? procFamily(procRoot)
+  if (processes === null) return null
+  const byPid = new Map(processes.map(process_ => [process_.pid, process_]))
+  const own = new Set()
+  for (let at = pid; at && !own.has(at); at = byPid.get(at)?.ppid) own.add(at)
+  return processes
+    .filter(process_ => process_.uid === uid && !own.has(process_.pid))
+    .map(process_ => ({ pid: process_.pid, command: guardedCommandIn(process_.args), args: process_.args }))
+    .filter(entry => entry.command !== null)
 }
 
 // --- what is there -----------------------------------------------------------------------------

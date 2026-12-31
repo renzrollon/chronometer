@@ -1,0 +1,6 @@
+- `POST /api/officer/members/[id]/contact` takes the correction
+- `whatsapp` and `email` are its fields, together or one alone
+- `reason` is its third field
+- `[id]` is the `id` that `GET /api/officer/members` lists
+- `GET /api/officer/members/[id]` is where a change is read later
+- `/api/auth/callback` is where a sign-in link leads

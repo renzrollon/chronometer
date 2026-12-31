@@ -72,7 +72,7 @@
 // covers it on every real run, and test/audit.test.mjs pins that check.
 
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -951,6 +951,64 @@ describe('driver end to end', { timeout: 600_000 }, () => {
       assert.equal(row.status, 'stalled')
       assert.match(row.reason, /^shell: exit 3 at step 1$/)
       assert.equal(row.steps[0].exitCode, 3)
+    })
+  })
+
+  // comparison-run "A signal that ends the command ends what it started": a terminal and bin/compare.mjs
+  // may each send the driver the same signal, and a terminal that goes away sends SIGHUP.
+  describe('a signal that stops the driver', () => {
+    for (const [name, signals, code] of [['an interrupt that arrives twice', ['SIGINT', 'SIGINT'], 130], ['a terminal that goes away', ['SIGHUP'], 129]]) {
+      test(`${name} ends the step with its process group, and the run gets no row`, async () => {
+        const PHASE = `e2e-stop-${signals[0].toLowerCase()}`
+        const pidFile = join(env.home, 'stub-grandchild.pid')
+        rmSync(pidFile, { force: true })
+        const phasePath = writePhase(env, PHASE, ['fx-hang'])
+        const driver = spawn(process.execPath, [RUN, phasePath], { env: driverEnv(env), cwd: env.root, stdio: 'ignore' })
+        const ended = new Promise(done => driver.on('exit', (exitCode, signal) => done({ exitCode, signal })))
+        try {
+          assert.ok(await waitUntil(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8') !== '', 180_000), 'the step never started')
+          const grandchild = Number(readFileSync(pidFile, 'utf8'))
+          for (const signal of signals) driver.kill(signal)
+          const { exitCode, signal } = await ended
+          assert.equal(exitCode, code, `the driver was ended by ${signal} and not by its own handler`)
+          assert.ok(await waitUntil(() => !alive(grandchild), 5000), `process group not killed: the stub's child ${grandchild} is still running`)
+          assert.equal(ledger(env).filter(r => r.phase === PHASE).length, 0, 'no ledger row')
+          const [left] = abandonedRuns({ runsDir: join(env.root, 'runs'), rows: ledger(env), phaseId: PHASE })
+          assert.equal(left?.reason, `interrupted by ${signals[0]}`)
+        } finally {
+          driver.kill('SIGKILL')
+        }
+      })
+    }
+  })
+
+  // A signal that arrives while a run is graded: the grading commands are in the driver's own process
+  // group and die with the terminal's signal, so the run would read as failed. The driver's handler runs
+  // before the row is written, the run gets none and is made again.
+  describe('a signal while a run is graded', () => {
+    test('an interrupt between the capture and the row leaves no row, and the run is abandoned', async () => {
+      const PHASE = 'e2e-stop-grading'
+      const metaFiles = () =>
+        readdirSync(join(env.root, 'runs')).map(stamp => join(env.root, 'runs', stamp, 'T1', 'fx-plain', '1', 'meta.json')).filter(path => existsSync(path))
+      const before = new Set(metaFiles())
+      const phasePath = writePhase(env, PHASE, ['fx-plain'])
+      const driver = spawn(process.execPath, [RUN, phasePath], { env: driverEnv(env), cwd: env.root, stdio: 'ignore' })
+      const ended = new Promise(done => driver.on('exit', (exitCode, signal) => done({ exitCode, signal })))
+      try {
+        // meta.json is the last file of the capture; the grading follows it.
+        const end = Date.now() + 180_000
+        while (Date.now() < end && !metaFiles().some(path => !before.has(path))) await new Promise(r => setTimeout(r, 5))
+        assert.ok(metaFiles().some(path => !before.has(path)), 'the run was never captured')
+        assert.equal(ledger(env).filter(r => r.phase === PHASE).length, 0, 'the row was written before the capture was seen')
+        driver.kill('SIGINT')
+        const { exitCode, signal } = await ended
+        assert.equal(exitCode, 130, `the driver ended with ${exitCode} (${signal})`)
+        assert.equal(ledger(env).filter(r => r.phase === PHASE).length, 0, 'a run that was interrupted while it was graded got a row')
+        const [left] = abandonedRuns({ runsDir: join(env.root, 'runs'), rows: ledger(env), phaseId: PHASE })
+        assert.equal(left?.reason, 'interrupted by SIGINT')
+      } finally {
+        driver.kill('SIGKILL')
+      }
     })
   })
 

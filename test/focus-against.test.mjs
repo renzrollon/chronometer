@@ -53,8 +53,8 @@ describe('the phase key focusAgainst', () => {
     }
   })
 
-  it('spec-backed and spec-backed-3 name the three arms of their family and validate', () => {
-    for (const id of ['spec-backed', 'spec-backed-3']) {
+  it('spec-backed and spec-backed-4 name the three arms of their family and validate', () => {
+    for (const id of ['spec-backed', 'spec-backed-4']) {
       const specBacked = phaseFile(id)
       assert.deepEqual(specBacked.focusAgainst, AGAINST, id)
       assert.deepEqual(validatePhase(specBacked).errors, [], id)
@@ -62,7 +62,7 @@ describe('the phase key focusAgainst', () => {
   })
 
   it('(guard) no other phase file sets the key, and none of them is refused for more than a cap it leaves unset', () => {
-    for (const name of readdirSync(PHASES).filter(file => file.endsWith('.json') && file !== 'spec-backed.json' && file !== 'spec-backed-3.json')) {
+    for (const name of readdirSync(PHASES).filter(file => file.endsWith('.json') && file !== 'spec-backed.json' && file !== 'spec-backed-4.json')) {
       const phaseConfig = phaseFile(name.slice(0, -'.json'.length))
       assert.ok(!Object.hasOwn(phaseConfig, 'focusAgainst'), name)
       assert.deepEqual(validatePhase(phaseConfig).errors.filter(error => !/ is null; set it to a positive number/.test(error)), [], name)

@@ -37,7 +37,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { judgeCall, runArmChain } from '../lib/arm-chain.mjs'
 import { recipeHash, substitute } from '../lib/catalog.mjs'
-import { runShellStep, transcriptUsageLimit } from '../lib/claude-p.mjs'
+import { killChildGroups, runShellStep, transcriptUsageLimit } from '../lib/claude-p.mjs'
 import { applyRepositoryConditions, conditionEnv } from '../lib/conditions.mjs'
 import { cleanChildEnv, loginShellArgv } from '../lib/env.mjs'
 import { loadBuiltinSkills } from '../lib/fired.mjs'
@@ -1017,13 +1017,42 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   }
 
   let worst = 0
-  for (const id of probesFor(target)) {
-    const outcome = await runProbe(id, options)
-    console.log(`${id}: ${outcome.verdict.answer}\n  ${outcome.verdictPath}`)
-    worst = Math.max(worst, outcome.exitCode)
+  const removeInterruptHandlers = installInterruptHandlers()
+  try {
+    for (const id of probesFor(target)) {
+      const outcome = await runProbe(id, options)
+      console.log(`${id}: ${outcome.verdict.answer}\n  ${outcome.verdictPath}`)
+      worst = Math.max(worst, outcome.exitCode)
+    }
+  } finally {
+    removeInterruptHandlers()
   }
   if (target === 'all') for (const line of readinessNotice()) console.log(line)
   return worst
+}
+
+/**
+ * For the length of the probes: an interrupt, a termination or a terminal that went away ends every
+ * step under way with its whole process group, and the command exits. A step leads its own group, so
+ * no signal of the terminal reaches it, and it would go on spending. The verdict is not written.
+ * Returns what takes the handlers off.
+ */
+function installInterruptHandlers() {
+  let stopping = false
+  const stop = (signal, code) => () => {
+    if (stopping) return
+    stopping = true
+    killChildGroups()
+    try {
+      console.error(`${signal}: stopping; the probe under way writes no verdict`)
+    } catch {
+      // the terminal is gone
+    }
+    process.exit(code)
+  }
+  const handlers = { SIGINT: stop('SIGINT', 130), SIGTERM: stop('SIGTERM', 143), SIGHUP: stop('SIGHUP', 129) }
+  for (const [signal, handler] of Object.entries(handlers)) process.on(signal, handler)
+  return () => { for (const [signal, handler] of Object.entries(handlers)) process.removeListener(signal, handler) }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
