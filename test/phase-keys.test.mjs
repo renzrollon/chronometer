@@ -175,6 +175,34 @@ describe('reviewedProblems and reviewChecklists', () => {
   })
 })
 
+describe('mainMeasure', () => {
+  test('planted faults decide', async () => {
+    for (const mainMeasure of ['behaviours', 'plantedFaults']) assert.deepEqual(errorsOf({ mainMeasure }), [])
+    const phase = phaseOf({ mainMeasure: 'plantedFaults' })
+    assert.deepEqual(phaseLib.controlProblems(phase, controlOf()), [], "the control's file need not hold the key")
+    const error = await refusalOf(rootOf({ phase, control: controlOf() }))
+    assert.equal(error.step, 2, error.message)
+  })
+
+  test('a value that is neither', () => {
+    for (const mainMeasure of ['cost', true, null]) {
+      const errors = errorsOf({ mainMeasure })
+      assert.equal(errors.length, 1, `${mainMeasure}: ${errors.join('\n')}`)
+      assert.match(errors[0], /mainMeasure/)
+      assert.match(errors[0], /behaviours/)
+      assert.match(errors[0], /plantedFaults/)
+    }
+  })
+
+  test('a main measure without a control', () => {
+    for (const mainMeasure of ['behaviours', 'plantedFaults']) {
+      const errors = errorsOf({ mainMeasure, control: undefined })
+      assert.equal(errors.length, 1, errors.join('\n'))
+      assert.match(errors[0], /mainMeasure needs a control/)
+    }
+  })
+})
+
 describe('onceFor', () => {
   test('arms that run once', () => {
     const cells = phaseLib.interleave({ tasks: ['T1'], arms: ['A', 'B', 'C', 'D'], repetitions: 2, onceFor: ['A', 'D'] })

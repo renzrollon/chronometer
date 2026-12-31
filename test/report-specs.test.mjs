@@ -8,11 +8,11 @@
 //     stratifiedPermutationTest(strata, { seed, samples }) -> { tested, reason, meanDiff, p, minP,
 //         arrangements, method: 'exact' | 'sampled', seed? }        strata: [[kept values, withheld values]]
 //   lib/report-specs.mjs
-//     specsComparison({ rows, mutation, control: { id, arms, rows, mutation }, reviewedProblems,
+//     specsComparison({ rows, mutation, control: { id, arms, rows, mutation }, mainMeasure, reviewedProblems,
 //                       reviewed: { tasks: { [task]: { complete, reference } }, kept, withheld }, seed })
-//       -> { tested, reason, difference, p, minP, arrangements, method,
+//       -> { mainMeasure, tested, reason, difference, p, minP, arrangements, method,
 //            strata: [{ arm, task, kept: { runs, mean }, withheld: { runs, mean } }],
-//            aside: [{ side, runId, status }],
+//            aside: [{ side, runId, status, reason? }],
 //            measures: [{ key, runs: [kept, withheld], means: [kept, withheld], difference, p, pAdjusted, reason }],
 //            allMet: { kept: [met, of], withheld: [met, of] },
 //            unmet: [{ task, id, kept: [unmet, of], withheld: [unmet, of] }] }
@@ -381,6 +381,89 @@ describe('three secondary measures', () => {
   })
 })
 
+// --- planted faults as the main measure --------------------------------------------------------------
+
+describe('planted faults as the main measure', () => {
+  const observed = score => ({ status: 'observed', score, caught: score * 10, planted: 10 })
+  const scores = (score, extra = {}) => ({ ...Object.fromEntries(side('p').map(entry => [entry.runId, observed(score)])), ...extra })
+  /** Every run met every behaviour; with the specs it noticed 0.9 of its planted faults, without them 0.8. */
+  const sides = ({ kept = keptRows(() => ({ established: [2, 2] })), withheld = withheldRows(() => ({ established: [2, 2] })), keptFaults = {}, withheldFaults = {}, ...rest } = {}) => ({
+    kept,
+    mainMeasure: 'plantedFaults',
+    mutation: scores(0.9, keptFaults),
+    control: control(withheld, scores(0.8, withheldFaults)),
+    ...rest
+  })
+
+  it('The test is made on planted faults', async () => {
+    const comparison = await compare(sides())
+    assert.equal(comparison.mainMeasure, 'plantedFaults')
+    close(comparison.difference, 0.1, 'difference')
+    close(comparison.p, 2 / 1296, 'p')
+    for (const arm of ARMS) {
+      for (const task of TASKS) {
+        const stratum = stratumOf(comparison, arm, task)
+        assert.deepEqual([stratum.kept.runs, stratum.withheld.runs], [2, 2], `${arm} ${task}`)
+        close(stratum.kept.mean, 0.9, 'kept')
+        close(stratum.withheld.mean, 0.8, 'withheld')
+      }
+    }
+    const section = await sectionText(sides())
+    assert.match(section, /^Difference in the share of planted faults noticed, kept minus withheld, .*: \+0\.100\. Two-sided p = 0\.001543,/m)
+    assert.match(section, /^Share of planted faults noticed, per arm and task$/m)
+    assert.doesNotMatch(section, /share of behaviours met/i)
+    assert.match(section, /^Runs that met every behaviour: 8 of 8 with the specs, 8 of 8 without\.$/m)
+  })
+
+  it('A run whose planted faults were not measured', async () => {
+    const grid = { complete: true, reference: true }
+    const problems = Object.fromEntries(side('p').map(entry => [entry.runId, 1]))
+    const options = sides({ keptFaults: { 'T1-openspec-2': undefined }, reviewedProblems: 'measure', reviewed: { tasks: { T1: grid, T2: grid }, kept: problems, withheld: problems } })
+    const comparison = await compare(options)
+    const stratum = stratumOf(comparison, 'openspec', 'T1')
+    assert.deepEqual([stratum.kept.runs, stratum.withheld.runs], [1, 2])
+    assert.deepEqual(comparison.aside.map(({ side: from, runId, status }) => [from, runId, status]), [['kept', 'T1-openspec-2', 'ok']])
+    assert.match(comparison.aside[0].reason, /not measured/)
+    for (const measure of comparison.measures) assert.deepEqual(measure.runs, [7, 8], `${measure.key}: the run enters no measure`)
+    assert.deepEqual(comparison.allMet, { kept: [7, 7], withheld: [8, 8] })
+    assert.match(await sectionText(options), /^Not in the test: 1 run .*`T1-openspec-2` \(with the specs, ok: [^)]*not measured\)\.$/m)
+  })
+
+  it('A run whose own suite is red', async () => {
+    const reason = "the arm's own suite is not green on its own code"
+    const options = sides({ withheldFaults: { 'T2-interlock-1': { status: 'unobserved', reason, score: null } } })
+    const comparison = await compare(options)
+    assert.deepEqual(comparison.aside, [{ side: 'withheld', runId: 'T2-interlock-1', status: 'ok', reason }])
+    assert.equal(stratumOf(comparison, 'interlock', 'T2').withheld.runs, 1)
+    for (const key of ['behaviours', 'established']) assert.deepEqual(measureOf(comparison, key).runs, [8, 7], key)
+    assert.ok((await sectionText(options)).includes(`\`T2-interlock-1\` (without the specs, ok: ${reason})`), 'the run is named with that reason')
+  })
+
+  it('a capped run enters with its planted faults only when its row holds the result it left', async () => {
+    const cut = (entry, extra) => ({ ...entry, status: 'capped', reason: 'cap: budget', ...extra })
+    const withheld = withheldRows().map(entry => (entry.runId === 'T1-openspec-1' ? cut(entry) : entry.runId === 'T1-openspec-2' ? cut(entry, { hidden: null }) : entry))
+    const comparison = await compare(sides({ withheld }))
+    assert.equal(stratumOf(comparison, 'openspec', 'T1').withheld.runs, 1)
+    assert.deepEqual(comparison.aside, [{ side: 'withheld', runId: 'T1-openspec-2', status: 'capped' }])
+  })
+
+  it('Behaviours stand beside planted faults', async () => {
+    const options = sides({ withheld: withheldRows(() => ({ unmet: ['B4'], established: [1, 2] })) })
+    const comparison = await compare(options)
+    assert.deepEqual(comparison.measures.map(entry => entry.key), ['behaviours', 'established', 'reviewedProblems'])
+    const met = measureOf(comparison, 'behaviours')
+    assert.deepEqual(met.runs, [8, 8])
+    close(met.difference, 0.25, 'difference')
+    close(met.pAdjusted, 4 / 1296, 'a family of two, the count being leads')
+    const section = await sectionText(options)
+    const secondary = section.slice(section.indexOf('Secondary measures'))
+    assert.match(secondary, /^behaviours met \| 8 and 8 \| 1\.000 \| 0\.750 \| \+0\.250 /m)
+    assert.match(secondary, /^established behaviours met \|/m)
+    assert.match(secondary, /^reviewed problems per answer \|/m)
+    assert.doesNotMatch(secondary, /planted faults/)
+  })
+})
+
 // --- unmet behaviours and what the section says ------------------------------------------------------
 
 describe('unmet behaviours of both sides', () => {
@@ -525,6 +608,21 @@ describe('bin/report.mjs on a phase with a control', () => {
     assert.equal(sectionOf(result.stdout), expected)
   })
 
+  it('Planted faults decide', () => {
+    const rows = side('p')
+    const withheld = withheldRows()
+    const faults = score => ({ status: 'observed', score, caught: score * 10, planted: 10 })
+    const result = command({
+      phases: [phaseFile({ control: 'p-control', mainMeasure: 'plantedFaults' }), controlFile()],
+      rows: [...rows, ...withheld],
+      mutation: [...rows.map(entry => [entry, faults(0.9)]), ...withheld.map(entry => [entry, faults(0.8)])]
+    })
+    assert.equal(result.status, 0, result.stderr)
+    const section = sectionOf(result.stdout)
+    assert.match(section, /Difference in the share of planted faults noticed, [^\n]*: \+0\.100\. Two-sided p = 0\.001543,/)
+    assert.equal(section.match(/Two-sided p = /g).length, 1, 'one test')
+  })
+
   it('refuses a control that does not fit, and names what differs', () => {
     const result = command({ phases: [phase, controlFile({ tasks: ['T1'] })], rows: [...side('p'), ...withheldRows()] })
     assert.notEqual(result.status, 0, 'the phase is refused')
@@ -537,6 +635,11 @@ describe('bin/report.mjs on a phase with a control', () => {
     assert.deepEqual([object.control, object.reviewedProblems], ['p-control', 'measure'])
     const without = phaseObjectOf(phaseFile())
     assert.ok(!('control' in without) && !('reviewedProblems' in without))
+  })
+
+  it('takes mainMeasure from the phase file', () => {
+    assert.equal(phaseObjectOf(phaseFile({ control: 'p-control', mainMeasure: 'plantedFaults' })).mainMeasure, 'plantedFaults')
+    assert.ok(!('mainMeasure' in phaseObjectOf(phase)))
   })
 })
 
@@ -573,8 +676,22 @@ describe('guards: what the change does not move', () => {
     assert.deepEqual(Object.keys(before.data), DATA_KEYS)
     assert.deepEqual(renderReport({ rows, phase, seed: 7, control: control(withheldRows()) }), before, 'rows of a control that the phase does not name are not read')
   })
+
+  it('Behaviours by default', () => {
+    // The parts of the section that the key can move all print: a run set aside, planted faults, unmet behaviours.
+    const rows = keptRows(({ arm, rep }) => ({ established: arm === 'openspec' && rep === 2 ? [1, 2] : [2, 2] }))
+    const withheld = withheldRows(({ arm, task, rep }) => ({ unmet: ['B4'], established: [1, 2], ...(arm === 'interlock' && task === 'T2' && rep === 2 ? { status: 'harness_failure', reason: 'spawn: no binary' } : {}) }))
+    const faults = score => Object.fromEntries(side('p').map(entry => [entry.runId, { status: 'observed', score, caught: score * 10, planted: 10 }]))
+    const report = extra => render({ rows, withheld, mutation: faults(0.9), control: control(withheld, faults(0.8)), phase: { ...PHASE, ...extra } }).markdown
+    assert.match(sectionOf(report()), /planted faults noticed/)
+    assert.match(sectionOf(report()), /harness_failure/)
+    assert.equal(createHash('sha256').update(report()).digest('hex'), REPORT_WITH_CONTROL)
+    assert.equal(report({ mainMeasure: 'behaviours' }), report(), 'the default, written out')
+  })
 })
 
+/** Taken from the code before `mainMeasure` existed. */
+const REPORT_WITH_CONTROL = '7ca526adfd5c2145724c4d933bc1fce7b009532548155c2734be473be02fce29'
 /** Taken from the code before this change. */
 const WITHIN_TASK_P = 0.11068893110688931
 const REPORT_WITHOUT_CONTROL = '57afea14acb63a4b579636d07ff35ea07d75831143048cb4508da743ccda24a6'

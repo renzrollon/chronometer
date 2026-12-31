@@ -7,7 +7,7 @@
 //   renderReport({ rows, phase, seed, judged, measures, control, grids }) -> { markdown, svg: { [task]: string }, data }
 //
 // `rows` are ledger rows of one phase (results/runs.jsonl). `phase` is `{ id, repetitions?,
-// partial?: { completed, planned }, focusArm?, focusAgainst?, control?, reviewedProblems?, smoke? }`: `phase-0` is a smoke run, and
+// partial?: { completed, planned }, focusArm?, focusAgainst?, control?, mainMeasure?, reviewedProblems?, smoke? }`: `phase-0` is a smoke run, and
 // `partial` is set when the phase hit its ceiling. `focusArm` is the arm the phase asks about: the first
 // comparison is that arm against every other one, or against the arms that `focusAgainst` lists.
 // `judged` is optional:
@@ -1364,7 +1364,7 @@ export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = n
   const runTables = { unfinished: smoke ? null : unfinishedStats(runs, arms), strength: strengthStats(comparable(runs), arms, tasks), models: modelStats(runs, arms) }
   const controlled = !smoke && phase?.control && control ? control : null
   const specs = controlled
-    ? specsComparison({ rows, mutation: mutation ?? {}, control: controlled, reviewedProblems: phase.reviewedProblems, reviewed: reviewedForSpecs(grids, { phaseId: phase.id, controlId: controlled.id }), seed })
+    ? specsComparison({ rows, mutation: mutation ?? {}, control: controlled, mainMeasure: phase.mainMeasure, reviewedProblems: phase.reviewedProblems, reviewed: reviewedForSpecs(grids, { phaseId: phase.id, controlId: controlled.id }), seed })
     : null
   const reviewed = smoke ? null : reviewedSection({ phase, rows, arms, controlArms: controlled?.arms, grids, pairsOf })
 
@@ -1476,6 +1476,7 @@ export function phaseObjectOf(phaseConfig, partial = null) {
     ...(typeof phaseConfig.focusArm === 'string' ? { focusArm: phaseConfig.focusArm } : {}),
     ...(hasList ? { focusAgainst } : {}),
     ...(typeof phaseConfig.control === 'string' ? { control: phaseConfig.control } : {}),
+    ...(typeof phaseConfig.mainMeasure === 'string' ? { mainMeasure: phaseConfig.mainMeasure } : {}),
     ...(typeof phaseConfig.reviewedProblems === 'string' ? { reviewedProblems: phaseConfig.reviewedProblems } : {}),
     ...(phaseConfig.smoke === true ? { smoke: true } : {})
   }
