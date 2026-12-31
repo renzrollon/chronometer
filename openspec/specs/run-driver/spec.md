@@ -21,11 +21,15 @@ A phase config SHALL name its id, arms, tasks, repetitions, session model, CLI v
 - **THEN** that `claude -p` invocation carries `--max-budget-usd 5 --max-turns 200`
 
 ### Requirement: Interleaved order, concurrency one
-The driver SHALL run the matrix task by task. Within each task it SHALL cycle through every arm once per repetition round, rotating which arm goes first in each round. It SHALL never run two runs at the same time.
+The driver SHALL run the matrix task by task. Within each task it SHALL cycle through every arm once per repetition round, rotating which arm goes first in each round; an arm in the phase's `onceFor` SHALL run in the first round only. It SHALL never run two runs at the same time.
 
 #### Scenario: Order for two tasks, three arms, two repetitions
 - **WHEN** the matrix is T1, T3 × A, B, C × 2
 - **THEN** the run order is T1: A B C, B C A; then T3: A B C, B C A
+
+#### Scenario: Arms that run once
+- **WHEN** the matrix is T1 × A, B, C, D × 2 and `onceFor` holds A and D
+- **THEN** the run order is A B C D, then B C
 
 ### Requirement: Phase ceiling
 Before each run, the driver SHALL compare the phase's spend so far with the ceiling. The spend so far SHALL include that of the phase's abandoned runs (see "Abandoned runs"). A run's spend SHALL be its transcript recompute (see `process-capture`), with any model missing from the price table charged at the table's highest rates. When the sum has reached the ceiling, the driver SHALL stop, mark the phase `partial`, and start no further runs.
@@ -357,3 +361,18 @@ The driver SHALL refuse a phase, before any run, when an earlier row of that pha
 #### Scenario: An unchanged phase resumes
 - **WHEN** a phase with rows is started again with the same `livingSpecsFor` and the same target declarations
 - **THEN** it is not refused for the key, and it continues with the first cell that has no row
+
+### Requirement: A phase names the arms that run once
+A phase MAY hold `onceFor`, a list of its arms that run each task once, whatever its `repetitions` says. The list SHALL be non-empty, SHALL repeat no name, and SHALL leave at least one arm of the phase out; otherwise the phase is invalid and the message names `onceFor`. The number of planned runs that the driver and the report give SHALL be the number of runs in the driver's order. A phase without the key SHALL run as before.
+
+#### Scenario: An arm the phase does not hold
+- **WHEN** `onceFor` names an arm that is not one of the phase's arms
+- **THEN** the phase is invalid, and the message names `onceFor` and the arm
+
+#### Scenario: Every arm is named
+- **WHEN** `onceFor` holds every arm of the phase
+- **THEN** the phase is invalid, and the message says to set `repetitions` to 1 instead
+
+#### Scenario: The planned runs of a partial phase
+- **WHEN** a phase of six arms, two tasks and two repetitions names four arms in `onceFor`, and its report is written as partial after ten runs
+- **THEN** the report says 10 of 16 runs
