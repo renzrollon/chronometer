@@ -40,7 +40,7 @@
 // CHRONOMETER_ROOT names the harness root holding arms/, tasks/, phases/, probes/, .cache/, runs/
 // and results/ (default: this repository), as for bin/grade.mjs.
 //
-// An interrupt (SIGINT, SIGTERM) kills the running step's process group, removes the run's work,
+// An interrupt (SIGINT, SIGTERM, or SIGHUP when the terminal goes away) kills the running step's process group, removes the run's work,
 // clone and config directories, and exits without a ledger row, so a resume reruns that cell in a
 // new run directory. A step that hits a usage or rate limit (a Pro or Max subscription's window,
 // or a 429) stops the phase the same way, with exit code 75: a `claude` step by its result, a
@@ -62,7 +62,7 @@ import { pathToFileURL } from 'node:url'
 
 import { abandonedRuns, abandonedSpend, writeAbandoned, writeStarted } from '../lib/abandoned.mjs'
 import { BUILT_IN_TOKENS, discoverToken, recipeHash, substitute, templateTokens, validateArm } from '../lib/catalog.mjs'
-import { classifyShellStep, classifyStep, isUsageLimit, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode, transcriptUsageLimit } from '../lib/claude-p.mjs'
+import { classifyShellStep, classifyStep, isUsageLimit, killChildGroups, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode, trackGroup, transcriptUsageLimit } from '../lib/claude-p.mjs'
 import { applyRepositoryConditions, conditionEnv, conditionFields, graderRulesOf } from '../lib/conditions.mjs'
 import { placeDeps } from '../lib/deps.mjs'
 import { cleanChildEnv, gradingEnv } from '../lib/env.mjs'
@@ -510,45 +510,6 @@ function recordAbandoned(reason) {
   }
 }
 
-/**
- * The pids of this process's direct children: from /proc where it exists (Linux), else from `ps`.
- * Empty when neither can be read; the interrupt then still removes the run's directories.
- */
-function childPids() {
-  const pids = []
-  if (existsSync('/proc/self/stat')) {
-    for (const name of readdirSync('/proc')) {
-      if (!/^\d+$/.test(name)) continue
-      try {
-        const stat = readFileSync(`/proc/${name}/stat`, 'utf8')
-        const ppid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1])
-        if (ppid === process.pid) pids.push(Number(name))
-      } catch {
-        // the process ended while the table was read
-      }
-    }
-    return pids
-  }
-  try {
-    const table = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
-    for (const line of table.split('\n')) {
-      const [pid, ppid] = line.trim().split(/\s+/).map(Number)
-      if (ppid === process.pid && pid) pids.push(pid)
-    }
-  } catch {
-    // no process table available
-  }
-  return pids
-}
-
-/**
- * Kill the process group of every direct child. Steps are spawned detached, each leading its own
- * group, so a terminal's SIGINT never reaches them on its own.
- */
-function killChildGroups() {
-  for (const pid of childPids()) killProcessGroup(pid)
-}
-
 /** The exit code when a usage or rate limit stops the phase (EX_TEMPFAIL): rerun once it resets. */
 export const USAGE_LIMIT_EXIT = 75
 
@@ -564,16 +525,38 @@ export class UsageLimitStop extends Error {
   }
 }
 
+/** How long a signal that arrived while a run was graded is waited for before its row is written. */
+const SIGNAL_GRACE_MS = 50
+
+/** What stops the driver, with its exit code: an interrupt, a termination, and a terminal that went away. */
+const STOP_SIGNALS = Object.freeze({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 })
+
 function installInterruptHandlers(log) {
+  let stopping = false
   const stop = (signal, code) => {
-    log(`${signal}: stopping; the run in progress gets no ledger row and is rerun on resume`)
+    // The terminal and a parent may each send the signal. A handler taken off after its first call
+    // would let the second one end the process before the step's group is killed, and the step
+    // would go on spending.
+    if (stopping) return
+    stopping = true
     killChildGroups()
+    try {
+      log(`${signal}: stopping; the run in progress gets no ledger row and is rerun on resume`)
+    } catch {
+      // the terminal is gone
+    }
     recordAbandoned(`interrupted by ${signal}`)
-    for (const dir of live.dirs) rmSync(dir, { recursive: true, force: true })
+    for (const dir of live.dirs) {
+      try {
+        // A killed step may still be on its way out of the directory, hence the retries.
+        rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      } catch {
+        // bin/clean.mjs removes what is left; the exit code still says that the run was interrupted
+      }
+    }
     process.exit(code)
   }
-  process.once('SIGINT', () => stop('SIGINT', 130))
-  process.once('SIGTERM', () => stop('SIGTERM', 143))
+  for (const [signal, code] of Object.entries(STOP_SIGNALS)) process.on(signal, () => stop(signal, code))
 }
 
 // --- one run: workdir, setup, scaffold ---------------------------------------------------------------
@@ -627,6 +610,7 @@ function waitInGroup({ file, args, cwd, env, logFile, wallClockMs }) {
       resolveRun({ exitCode: null, signal: null, timedOut: false, error: error.message })
       return
     }
+    const forgetGroup = trackGroup(child)
     let timedOut = false
     let settled = false
     const timer = setTimeout(() => {
@@ -640,6 +624,7 @@ function waitInGroup({ file, args, cwd, env, logFile, wallClockMs }) {
       closeSync(fd)
       // Nothing the script started in the background outlives it.
       if (child.pid) killProcessGroup(child.pid)
+      forgetGroup()
       resolveRun({ exitCode, signal, timedOut, error })
     }
     child.on('error', error => done(null, null, error.message))
@@ -1491,6 +1476,10 @@ async function finishRun({ ctx, run, log }) {
     criteria: criteriaMap,
     ...gradeFields(criteria, grading)
   }
+  // Grading runs its commands in this process's own group, so a signal of the terminal ends them and
+  // they read as failed, and its handler cannot run while grading holds the thread. It runs here: a
+  // run that was interrupted while it was graded gets no row, and is made again.
+  await new Promise(resume => setTimeout(resume, SIGNAL_GRACE_MS))
   appendRow(ctx.ledgerFile, row)
   live.run = null
   log(`${cellName}: ${status}${reason ? ` (${reason})` : ''}; ${cost.usd === null ? 'cost unobserved' : `$${cost.usd.toFixed(2)}`}`)
