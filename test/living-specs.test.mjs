@@ -201,7 +201,7 @@ describe('The phase key', () => {
     const files = readdirSync(join(REPO, 'phases')).filter(name => name.endsWith('.json'))
     assert.ok(files.length > 0)
     const holding = files.filter(file => Object.hasOwn(JSON.parse(readFileSync(join(REPO, 'phases', file), 'utf8')), 'livingSpecsFor'))
-    assert.deepEqual(holding.sort(), ['spec-backed-3-control.json', 'spec-backed-3.json', 'spec-backed-control.json', 'spec-backed-pilot.json', 'spec-backed.json'])
+    assert.deepEqual(holding.sort(), ['spec-backed-4-control.json', 'spec-backed-4.json', 'spec-backed-control.json', 'spec-backed-pilot.json', 'spec-backed.json'])
   })
 })
 

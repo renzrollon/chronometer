@@ -1,7 +1,7 @@
 // The task of the second spec-backed comparison (task-catalog "The task of the second spec-backed
 // comparison"). The comparison was superseded before any run (change prepare-spec-backed-3, design 2):
-// its phase files are removed, and test/spec-backed-3.test.mjs pins the phases and the plan that took
-// their place. `griddle-7-3` stays in the catalog, and the fair-tasks phases run it.
+// its phase files are removed. The third comparison, which took its place, did not run either, and
+// test/spec-backed-4.test.mjs pins the phases and the plan of the fourth. `griddle-7-3` stays in the catalog, and the fair-tasks phases run it.
 //
 // Dropped with the two phase files:
 //   "both are valid and run the same one task"

@@ -6,6 +6,8 @@ Written 2026-12-30, before any arm has run a task of `spec-backed-3-control` or 
 
 **Outcome, 2026-12-31: neither phase runs, and the trials are the result.** Every trial answer to both candidates met every behaviour, with the specs and without them, so neither task is adopted. No run was paid for. [The trials](#the-trials-and-what-they-showed) gives the scores. What follows is the plan as it was fixed; only the tables on the tasks were filled in afterwards.
 
+**Its two phase files are removed.** [The fourth plan](spec-backed-4-plan.md) takes both tasks up, unchanged, in a comparison that decides on another measure: how much of a run's own code its tests check. This page stays for the trials, the audit and the account of the revision.
+
 ## What the first comparison could not answer
 
 `spec-backed` ran on 2026-12-28, 13 runs. Its question stayed open, and so would that of the second plan.
