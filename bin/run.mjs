@@ -62,7 +62,7 @@ import { pathToFileURL } from 'node:url'
 
 import { abandonedRuns, abandonedSpend, writeAbandoned, writeStarted } from '../lib/abandoned.mjs'
 import { BUILT_IN_TOKENS, discoverToken, recipeHash, substitute, templateTokens, validateArm } from '../lib/catalog.mjs'
-import { classifyShellStep, classifyStep, isUsageLimit, killChildGroups, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode, trackGroup, transcriptUsageLimit } from '../lib/claude-p.mjs'
+import { apiStop, classifyShellStep, classifyStep, killChildGroups, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode, trackGroup, transcriptApiStop } from '../lib/claude-p.mjs'
 import { applyRepositoryConditions, conditionEnv, conditionFields, graderRulesOf } from '../lib/conditions.mjs'
 import { placeDeps } from '../lib/deps.mjs'
 import { cleanChildEnv, gradingEnv } from '../lib/env.mjs'
@@ -510,19 +510,47 @@ function recordAbandoned(reason) {
   }
 }
 
-/** The exit code when a usage or rate limit stops the phase (EX_TEMPFAIL): rerun once it resets. */
+/**
+ * The exit code when a usage or rate limit, a server error of the API or no connection to it stops the
+ * phase (EX_TEMPFAIL): waiting is the cure, then the same command.
+ */
 export const USAGE_LIMIT_EXIT = 75
 
 /**
- * Thrown from a step that hit a usage or rate limit (lib/claude-p.mjs `isUsageLimit` for a
- * `claude` step, `transcriptUsageLimit` for a `shell` step). `main` stops the phase on it the
- * way an interrupt does: no ledger row, so the cell reruns on resume.
+ * Thrown when a run ended on something that says nothing about its arm and would end the next runs the
+ * same way: an arm's setup.sh that failed before any step (`failed setup`), or an API error, a usage
+ * limit first of all (lib/claude-p.mjs `apiStop` for a `claude` step, `transcriptApiStop` for a `shell`
+ * step; `kind` is theirs). `main` stops the phase on it the way an interrupt does: no ledger row, so the
+ * cell reruns on resume.
  */
-export class UsageLimitStop extends Error {
-  constructor(where, text) {
-    super(`usage limit at ${where}: ${String(text ?? '').slice(0, 200)}`)
-    this.name = 'UsageLimitStop'
+export class PhaseStop extends Error {
+  constructor(kind, where, text) {
+    super(`${kind} at ${where}: ${String(text ?? '').slice(0, 200)}`)
+    this.name = 'PhaseStop'
+    this.kind = kind
   }
+}
+
+/**
+ * How many runs in a row may end as `harness_failure` before the driver stops. A failure that no known
+ * API error explains (a blocked network, a proxy that resets every connection) would otherwise give every
+ * open cell a row, and a row is permanent.
+ */
+export const HARNESS_FAILURES_IN_A_ROW = 2
+
+/** Thrown after the row of the last of them, while cells are still open. `main` exits 1 on it. */
+class RepeatedFailureStop extends Error {}
+
+/** What the operator is told after an PhaseStop, and the exit code. Waiting does not cure a refused token. */
+function afterPhaseStop({ kind, phase }) {
+  const noRow = 'stopping: the run in progress gets no ledger row; '
+  if (kind === 'refused token') {
+    return { code: 1, advice: `${noRow}the API refused the token in ${phase.authVar}, and waiting does not cure that: set a new token and start the same command again` }
+  }
+  if (kind === 'failed setup') {
+    return { code: USAGE_LIMIT_EXIT, advice: `${noRow}no step had started, so nothing was spent. A setup fetches from the network, so a lost connection is the usual cause: start the same command again. When the same setup fails again, read its setup.log` }
+  }
+  return { code: USAGE_LIMIT_EXIT, advice: `${noRow}start the same command again once ${kind === 'usage limit' ? 'the limit resets' : 'the API answers again'}` }
 }
 
 /** How long a signal that arrived while a run was graded is waited for before its row is written. */
@@ -660,7 +688,8 @@ function ceilingCost(cfgDir) {
 
 /**
  * Build the run's directories, place the dependency copy, run setup.sh and commit the scaffold.
- * Returns false when the run ends here (`setup:`), with the outcome recorded on `run`.
+ * Returns false when the run ends here (`setup:`), with the outcome recorded on `run`. A setup.sh that fails
+ * throws PhaseStop: the phase stops and the run gets no row.
  */
 async function prepareRun({ ctx, run }) {
   const { phase } = ctx
@@ -720,9 +749,15 @@ async function prepareRun({ ctx, run }) {
     wallClockMs: phase.stepWallClockMinutes * 60_000
   })
   run.setup = { exitCode: setup.exitCode, signal: setup.signal, timedOut: setup.timedOut, error: setup.error, log: 'setup.log' }
-  if (setup.error) return fail(`setup: setup.sh could not start: ${setup.error}`)
-  if (setup.timedOut) return fail(`setup: setup.sh still running at the ${phase.stepWallClockMinutes} minute wall-clock limit, killed`)
-  if (setup.exitCode !== 0) return fail(`setup: exit ${setup.exitCode ?? setup.signal}`)
+  const failed = setup.error
+    ? `setup.sh could not start: ${setup.error}`
+    : setup.timedOut
+      ? `setup.sh still running at the ${phase.stepWallClockMinutes} minute wall-clock limit, killed`
+      : setup.exitCode !== 0
+        ? `setup.sh exited ${setup.exitCode ?? setup.signal}`
+        : null
+  // No step has run, so nothing was spent, and a row would be permanent. Most setups clone from GitHub.
+  if (failed) throw new PhaseStop('failed setup', `${run.cell.task}/${run.armName}/${run.cell.rep}`, `${failed}; its output is in ${logFile}`)
 
   try {
     const scaffold = writeScaffold({ workDir: run.workDir, armDir: run.armDir, armName: run.armName, target, withheld: run.livingSpecs?.state === 'withheld' })
@@ -859,9 +894,8 @@ async function runClaudeStepWithRules({ ctx, run, step, n, stepDir, prompt }) {
       run.lastSessionId = outcome.sessionId
     }
 
-    if (isUsageLimit(outcome.result)) {
-      throw new UsageLimitStop(`${run.cell.task}/${run.armName}/${run.cell.rep} step ${n}`, outcome.result.result)
-    }
+    const stopKind = apiStop(outcome.result)
+    if (stopKind) throw new PhaseStop(stopKind, `${run.cell.task}/${run.armName}/${run.cell.rep} step ${n}`, outcome.result.result)
     const classified = classifyStep({ outcome, stepNumber: n })
     if (classified.status !== 'ok') outcomes.push(classified)
     if (outcome.pins && !outcome.pins.ok && outcome.init) outcomes.push({ status: outcome.pins.status, reason: outcome.pins.reason })
@@ -920,8 +954,8 @@ async function runClaudeStepWithRules({ ctx, run, step, n, stepDir, prompt }) {
 
 /**
  * Run one `shell` step under the run's environment and the transcript watchdog. A non-zero exit
- * whose transcripts end with the CLI's usage-limit message throws UsageLimitStop, as a `claude`
- * step's limit does; any other non-zero exit stalls the run.
+ * whose transcripts end with the CLI's message for a usage limit, a refused token, a server error or no
+ * connection throws PhaseStop, as in a `claude` step; any other non-zero exit stalls the run.
  */
 async function runShellStepCapped({ ctx, run, n, stepDir, command }) {
   const { phase } = ctx
@@ -944,7 +978,7 @@ async function runShellStepCapped({ ctx, run, n, stepDir, command }) {
   })
   spentUsd = ceilingCost(run.cfgDir) - spentBefore
   const classified = classifyShellStep({ outcome, stepNumber: n })
-  const usageLimit = classified.status === 'stalled' ? transcriptUsageLimit({ cfgDir: run.cfgDir, sinceMs: startedMs }) : null
+  const stop = classified.status === 'stalled' ? transcriptApiStop({ cfgDir: run.cfgDir, sinceMs: startedMs }) : null
   writeFileSync(join(stepDir, 'stderr.log'), outcome.stderrTail ?? '')
   writeFileSync(
     join(stepDir, 'shell.json'),
@@ -957,13 +991,13 @@ async function runShellStepCapped({ ctx, run, n, stepDir, command }) {
         overBudget: outcome.overBudget,
         spawnError: outcome.spawnError,
         transcriptCostUsd: spentUsd,
-        usageLimit: usageLimit ? { file: relative(run.cfgDir, usageLimit.file), text: usageLimit.text.slice(0, 500) } : null
+        apiStop: stop ? { kind: stop.kind, file: relative(run.cfgDir, stop.file), text: stop.text.slice(0, 500) } : null
       },
       null,
       2
     ) + '\n'
   )
-  if (usageLimit) throw new UsageLimitStop(`${run.cell.task}/${run.armName}/${run.cell.rep} step ${n}`, usageLimit.text)
+  if (stop) throw new PhaseStop(stop.kind, `${run.cell.task}/${run.armName}/${run.cell.rep} step ${n}`, stop.text)
   run.steps.push({
     index: n,
     kind: 'shell',
@@ -1025,7 +1059,7 @@ async function runSteps({ ctx, run }) {
         outcomes = await timedStep({ run, step, n, call: () => runClaudeStepWithRules({ ctx, run, step, n, stepDir, prompt }) })
       }
     } catch (error) {
-      if (error instanceof UsageLimitStop) throw error
+      if (error instanceof PhaseStop) throw error
       run.outcomes.push({ status: 'harness_failure', reason: `spawn: the driver could not run step ${n}: ${error.message}` })
       return
     }
@@ -1483,7 +1517,7 @@ async function finishRun({ ctx, run, log }) {
   appendRow(ctx.ledgerFile, row)
   live.run = null
   log(`${cellName}: ${status}${reason ? ` (${reason})` : ''}; ${cost.usd === null ? 'cost unobserved' : `$${cost.usd.toFixed(2)}`}`)
-  return { spendUsd: ceilingSpendUsd }
+  return { spendUsd: ceilingSpendUsd, status, reason }
 }
 
 /** results/<phase>.partial.json when the ceiling stopped the phase; removed once every cell has a row. */
@@ -1517,22 +1551,35 @@ export async function main(argv, { env = process.env, log = console.log } = {}) 
   const ctx = { ...context, protectedRoots: runProtectedRoots({ root, env }) }
   const stamp = runStamp()
   let matrix
+  let open = context.pending.length
+  let failedInARow = 0
   try {
     matrix = await executeMatrix({
       cells: context.pending,
       ceilingUsd: phase.ceilingUsd,
       spentUsd: context.spentUsd,
-      runCell: cell => runCell({ ctx, cell, stamp, log })
+      runCell: async cell => {
+        const outcome = await runCell({ ctx, cell, stamp, log })
+        open -= 1
+        failedInARow = outcome.status === 'harness_failure' ? failedInARow + 1 : 0
+        if (failedInARow >= HARNESS_FAILURES_IN_A_ROW && open > 0) throw new RepeatedFailureStop(outcome.reason)
+        return outcome
+      }
     })
   } catch (error) {
-    if (!(error instanceof UsageLimitStop)) throw error
+    if (error instanceof RepeatedFailureStop) {
+      log(`stopping: the last ${HARNESS_FAILURES_IN_A_ROW} runs ended as harness_failure, the last one with "${error.message}". Both have a row and are not made again. ${open} cell${open === 1 ? ' is' : 's are'} still open: find out what failed, put it right and start the same command again`)
+      return 1
+    }
+    if (!(error instanceof PhaseStop)) throw error
+    const { code, advice } = afterPhaseStop({ kind: error.kind, phase })
     log(error.message)
-    log('stopping: the run in progress gets no ledger row; start the same command again once the limit resets')
+    log(advice)
     killChildGroups()
     recordAbandoned(error.message)
     for (const dir of live.dirs) rmSync(dir, { recursive: true, force: true })
     live.dirs = []
-    return USAGE_LIMIT_EXIT
+    return code
   }
   recordPartial({ ctx, matrix })
   log(`phase ${phase.id}: ${matrix.header}; $${matrix.spentUsd.toFixed(2)} of the $${phase.ceilingUsd} ceiling spent`)

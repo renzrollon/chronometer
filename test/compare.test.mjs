@@ -443,12 +443,95 @@ describe('gateOf reads the planned runs of the control and nothing else', () => 
   })
 })
 
+describe('A control that can no longer pass', () => {
+  const failed = { status: 'harness_failure', reason: 'spawn: exited 1 without a result event', criteria: {} }
+  const rowsOf = (root, arm, task) => { for (const rep of [1, 2]) appendRow(ledgerOf(root), { phase: CONTROL.id, task, arm, rep, runId: `${task}-${arm}-${rep}`, ...failed }) }
+
+  it('is not paid for to its end', async () => {
+    const root = harness()
+    const [arm] = CONTROL.arms
+    rowsOf(root, arm, CONTROL.tasks[0])
+    const result = await compare(root)
+    assert.equal(result.code, 3)
+    assert.deepEqual(result.events, [], 'neither a check nor a child')
+    assert.match(result.err, new RegExp(`${arm}: DOES NOT PASS[\\s\\S]*The plan has to be changed before more is paid for`))
+  })
+
+  it('one lost run an arm does not stop it before the control is complete', async () => {
+    const root = harness()
+    const [arm] = CONTROL.arms
+    appendRow(ledgerOf(root), { phase: CONTROL.id, task: CONTROL.tasks[0], arm, rep: 1, runId: `${CONTROL.tasks[0]}-${arm}-1`, ...failed })
+    const result = await compare(root)
+    assert.equal(result.code, 0)
+    assert.match(result.out, /1 of the \d+ runs of small-control and small is not scored/)
+  })
+})
+
+describe('The network is away when the command starts again', () => {
+  const NET = id => criterion(id, { status: 'fail', detail: `${id} is not reached`, fix: `open ${id}` })
+
+  it('neither the setup nor a run is started, and the code is that of a wait', async () => {
+    const result = await compare(harness(), { readiness: [[...READY, NET('net.api'), NET('net.github')]] })
+    assert.equal(result.code, 75)
+    assert.deepEqual(result.children, [])
+    assert.match(result.err, /no connection[\s\S]*net\.api, net\.github[\s\S]*run the same command again: node bin\/compare\.mjs small/)
+  })
+
+  it('beside a row that the setup can mend, the setup runs', async () => {
+    const result = await compare(harness(), { readiness: [[...failing('tool.claude'), NET('net.api')], READY] })
+    assert.equal(result.code, 0)
+    assert.equal(result.children[0], 'setup.mjs small')
+  })
+})
+
 describe('A step that fails stops the command, and the command can be run again', () => {
   it('The driver meets a usage limit', async () => {
     const result = await compare(harness(), { exitOf: line => (line === 'run.mjs small' ? 75 : 0) })
     assert.equal(result.code, 75)
     assert.deepEqual(result.children, IN_ORDER.slice(0, 4))
     assert.match(result.err, /the runs of the comparison small failed[\s\S]*When it has passed, run the same command again: node bin\/compare\.mjs small/)
+  })
+
+  it('The driver meets a server error or cannot connect', async () => {
+    // The driver's exit code is the same, so what the command says has to be true of each of them.
+    const result = await compare(harness(), { exitOf: line => (line === 'run.mjs small-control' ? 75 : 0) })
+    assert.equal(result.code, 75)
+    assert.deepEqual(result.children, IN_ORDER.slice(0, 1))
+    assert.match(result.err, /This is a usage limit, a server error of the API, no connection to it, or an arm's setup that failed before it spent anything/)
+  })
+
+  it('The API refuses the token', async () => {
+    const result = await compare(harness(), { exitOf: line => (line === 'run.mjs small' ? 1 : 0) })
+    assert.equal(result.code, 1)
+    assert.deepEqual(result.children, IN_ORDER.slice(0, 4))
+    assert.match(result.err, /When what it says is put right, run the same command again: node bin\/compare\.mjs small/)
+    assert.doesNotMatch(result.err, /When it has passed/)
+  })
+
+  it('Both phases are complete and some runs are not scored', async () => {
+    const failed = { status: 'harness_failure', reason: 'subtype: success with is_error at step 1 (api_error_status 400)', criteria: {} }
+    const result = await compare(harness(), {
+      outcomeOf: (phase, cell) => (phase === 'small-control' && cell === 't-1/interlock/2' ? CAPPED : phase === 'small' && cell === 't-2/vibe/1' ? failed : phase === 'small' && cell === 't-1/openspec/1' ? NOT_COMPLETED : PASSED)
+    })
+    assert.equal(result.code, 0)
+    assert.deepEqual(result.children, IN_ORDER)
+    assert.ok(
+      result.out.endsWith(
+        [
+          '2 of the 18 runs of small-control and small are not scored:',
+          '  small-control t-1-interlock-2: capped (cap: step 2 reached its budget)',
+          '  small t-2-vibe-1: harness_failure (subtype: success with is_error at step 1 (api_error_status 400))',
+          ''
+        ].join('\n')
+      ),
+      result.out
+    )
+  })
+
+  it('Both phases are complete and every run is scored', async () => {
+    const result = await compare(harness())
+    assert.equal(result.code, 0)
+    assert.ok(result.out.endsWith('\nAll of the 18 runs of small-control and small are scored.\n'), result.out)
   })
 
   it('75 from another step is a failed step', async () => {

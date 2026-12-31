@@ -31,8 +31,9 @@
 //
 // Exit codes: 0 done; 1 a step failed, the runner is not ready or the comparison ended with runs
 // missing; 2 a phase it refuses, a usage error or
-// no `yes`; 3 the control does not let the comparison start; 75 the driver met a usage limit. After an
-// interrupt it is the child's own.
+// no `yes`; 3 the control does not let the comparison start; 75 there is no connection, or the driver met a
+// usage limit, a server error of the API, no connection to it or a setup that failed before any step. After an interrupt it is the child's own. 0 says that every run
+// has a row, not that every run is scored: the runs that are not are named before it.
 //
 // Importing this module runs nothing.
 
@@ -43,7 +44,7 @@ import { dirname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 import { recipeHash } from '../lib/catalog.mjs'
-import { EXIT, gateOf, gateText, missingRuns, planText, probeStepOf, setupStepOf, stepsOf } from '../lib/compare.mjs'
+import { EXIT, gateOf, gateText, missingRuns, planText, probeStepOf, setupStepOf, stepsOf, unscoredText } from '../lib/compare.mjs'
 import { STATUS } from '../lib/criterion.mjs'
 import { harnessRoot, REPO_ROOT } from '../lib/grade-run.mjs'
 import { readRows } from '../lib/ledger.mjs'
@@ -271,7 +272,7 @@ export async function main(argv, { env = process.env, log = console.log, warn = 
     if (code === 0) return null
     warn(`${step.name} failed: ${commandOf(step)} exited ${code}. Nothing further was started.`)
     if (step.script === 'bin/run.mjs' && code === USAGE_LIMIT_EXIT) {
-      warn(`This is a usage limit. When it has passed, run the same command again: ${again}`)
+      warn(`This is a usage limit, a server error of the API, no connection to it, or an arm's setup that failed before it spent anything: the driver says which above. When it has passed, run the same command again: ${again}`)
       return USAGE_LIMIT_EXIT
     }
     warn(`When what it says is put right, run the same command again: ${again}`)
@@ -310,7 +311,21 @@ export async function main(argv, { env = process.env, log = console.log, warn = 
     return EXIT.STEP
   }
 
+  const ledgerRows = () => readRows(join(root, 'results', 'runs.jsonl'))
+  // A control that can no longer pass is not paid for to its end: a run that has a row is never made again.
+  const before = gateOf({ control, rows: ledgerRows() })
+  if (before.arms.some(arm => !arm.couldPass)) {
+    warn(`\n${gateText({ control, gate: before })}`)
+    return EXIT.GATE
+  }
+
   let failing = await failingRows()
+  const noNetwork = notOfProbes(failing).length > 0 && notOfProbes(failing).every(entry => entry.id.startsWith('net.'))
+  if (noNetwork) {
+    // The setup cannot mend a connection. The code is that of a wait, so a loop that waits goes on.
+    warn(`There is no connection to what the runs need, and nothing was started: ${notOfProbes(failing).map(entry => entry.id).join(', ')}. When it is back, run the same command again: ${again}. When it never was there, open it first.`)
+    return USAGE_LIMIT_EXIT
+  }
   if (notOfProbes(failing).length > 0) {
     const stopped = await run(setupStepOf(phaseRef))
     if (stopped !== null) return stopped
@@ -338,7 +353,7 @@ export async function main(argv, { env = process.env, log = console.log, warn = 
   const controlStopped = await runAll(steps.filter(step => step.part === 'control'))
   if (controlStopped !== null) return controlStopped
 
-  const gate = gateOf({ control, rows: readRows(join(root, 'results', 'runs.jsonl')) })
+  const gate = gateOf({ control, rows: ledgerRows() })
   const said = `\n${gateText({ control, gate })}`
   if (!gate.ok) {
     warn(said)
@@ -349,11 +364,13 @@ export async function main(argv, { env = process.env, log = console.log, warn = 
   const comparisonStopped = await runAll(steps.filter(step => step.part === 'comparison'))
   if (comparisonStopped !== null) return comparisonStopped
   // The driver exits 0 at its ceiling too, and a comparison with runs missing is not done.
-  const missing = missingRuns({ phase, rows: readRows(join(root, 'results', 'runs.jsonl')) })
+  const rows = ledgerRows()
+  const missing = missingRuns({ phase, rows })
   if (missing > 0) {
     warn(`\n${missing} of the ${interleave(phase).length} planned runs of ${phase.id} ${missing === 1 ? 'has' : 'have'} no row: the comparison ended before every run was made. Its report is written and says that it is partial.`)
     return EXIT.STEP
   }
+  log(`\n${unscoredText({ phases: [control, phase], rows })}`)
   return EXIT.DONE
 }
 

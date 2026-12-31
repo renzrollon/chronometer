@@ -22,8 +22,12 @@
 //   deny          writes src/hello.mjs, ends `success` with two permission_denials
 //   safety-deny   writes src/hello.mjs, streams one `permission_denied` event of Claude Code's own
 //                 safety check, and ends `success` with that one permission_denial
-//   api-error     touches nothing, ends `success` with is_error true and an
-//                 api_error_status, the CLI's shape for a rejected token
+//   api-error     touches nothing, ends `success` with is_error true and api_error_status 400,
+//                 the CLI's shape for a request the API did not accept
+//   refused-token, overloaded, no-connection
+//                 the same shape with api_error_status 401, 529 and null, and the CLI's own wording
+//                 of each; while $HOME/stub-api-well exists they are the default scenario, which is
+//                 how a test cures them
 //   opsx-plan     the OpenSpec planning pair, one keyword for both turns because the second
 //                 step resumes the first: turn 0 replies as explore and changes nothing;
 //                 turn 1 creates openspec/changes/add-hello/tasks.md with two unchecked tasks
@@ -38,10 +42,10 @@
 //   ship          what `interlock-run` does: writes the project's hello.mjs, checks every task of the
 //                 change and commits it (the ship step of the interlock arm, driven by a stand-in)
 //   ship-open     the same, but checks one task only and commits nothing
-//   usage-limit   touches nothing, ends `success` with is_error true, api_error_status
-//                 429 and the CLI's "usage limit reached" text; its assistant message is the
-//                 one the real CLI writes for an API error: model `<synthetic>`, zero usage,
-//                 and `isApiErrorMessage: true` on the transcript line
+//   usage-limit   the same shape with api_error_status 429 and the CLI's "usage limit reached" text.
+//                 The assistant message of all of these is the one the real CLI writes for an API
+//                 error: model `<synthetic>`, zero usage, and `isApiErrorMessage: true` on the
+//                 transcript line
 //
 // A griddle-shaped fixture keeps its code in a project folder: the folder's name is the first line of
 // $HOME/stub-project-dir when that file exists, and then every scenario writes <folder>/src/hello.mjs.
@@ -139,6 +143,16 @@ state.turn += 1
 writeFileSync(join(stateDir, `${sessionId}.json`), JSON.stringify(state))
 writeFileSync(lastFile, JSON.stringify({ sessionId }))
 
+// What the CLI prints when the API ends a turn; the last three texts are those of Claude Code 2.1.354.
+const API_ERRORS = {
+  'usage-limit': { status: 429, text: 'Claude AI usage limit reached|1767225600' },
+  'api-error': { status: 400, text: 'API Error: 400 messages: at least one message is required' },
+  'refused-token': { status: 401, text: 'Failed to authenticate. API Error: 401 OAuth access token has expired' },
+  overloaded: { status: 529, text: 'API Error: Repeated 529 Overloaded errors. The API is at capacity — this is usually temporary. Try again in a moment.' },
+  'no-connection': { status: null, text: 'API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)' },
+}
+const apiError = existsSync(join(home, 'stub-api-well')) ? undefined : API_ERRORS[state.scenario]
+
 const permissionMode = flagValue('--permission-mode')
 const emit = event => process.stdout.write(JSON.stringify(event) + '\n')
 
@@ -202,7 +216,8 @@ function finish() {
   let text = 'Done.'
   let subtype = 'success'
   let denials = []
-  switch (state.scenario) {
+  if (apiError) text = apiError.text
+  else switch (state.scenario) {
     case 'gate':
       if (turn === 0) {
         text = 'I looked around.\n\nWhich design do you prefer, A or B?'
@@ -301,12 +316,6 @@ function finish() {
       subtype = 'fixture_unknown_subtype'
       text = ''
       break
-    case 'api-error':
-      text = 'Invalid API key · Please run /login'
-      break
-    case 'usage-limit':
-      text = 'Claude AI usage limit reached|1767225600'
-      break
     case 'safety-deny':
       writeHello()
       emit({
@@ -335,8 +344,8 @@ function finish() {
 
   const usage = { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
   const messageId = `msg_${sessionId}_${turn}`
-  // The CLI's own error message (a usage limit) is `<synthetic>` and costs nothing.
-  const synthetic = state.scenario === 'usage-limit'
+  // The CLI's own error message is `<synthetic>` and costs nothing.
+  const synthetic = apiError !== undefined
   const assistantUsage = synthetic ? { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } : usage
   const assistant = {
     type: 'assistant',
@@ -359,13 +368,12 @@ function finish() {
   const line = { ...assistant, cwd, sessionId, ...(synthetic ? { isApiErrorMessage: true } : {}) }
   appendFileSync(join(dir, `${sessionId}.jsonl`), JSON.stringify(line) + '\n')
 
-  const isError = subtype !== 'success' || state.scenario === 'api-error' || state.scenario === 'usage-limit'
+  const isError = subtype !== 'success' || synthetic
   emit({
     type: 'result',
     subtype,
     is_error: isError,
-    ...(state.scenario === 'api-error' ? { api_error_status: 401 } : {}),
-    ...(state.scenario === 'usage-limit' ? { api_error_status: 429 } : {}),
+    ...(apiError ? { api_error_status: apiError.status } : {}),
     duration_ms: 1200,
     duration_api_ms: 900,
     num_turns: turn + 1,
