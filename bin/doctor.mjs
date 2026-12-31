@@ -795,7 +795,7 @@ const readJson = path => JSON.parse(readFileSync(path, 'utf8'))
 class UsageError extends Error {}
 
 /** Every arm under `<root>/arms` with its arm.json and setup.sh text; unreadable ones in `unread`. */
-function loadCatalog(root) {
+export function loadCatalog(root) {
   const arms = {}
   const unread = []
   let names = []

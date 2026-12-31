@@ -752,6 +752,16 @@ describe('bin/clean.mjs', () => {
     }
   })
 
+  // runner-lifecycle: A live comparison blocks deletion
+  test('a running bin/compare.mjs of this user blocks deletion between two of its steps', () => {
+    const dirs = cleanFixture()
+    put(join(dirs.root, 'results', 'runs.jsonl'), '{}\n')
+    const result = clean(dirs, ['--state', '--yes'], { listProcesses: () => [{ uid: ME, args: 'caffeinate -i node bin/compare.mjs spec-backed-4' }] })
+    assert.equal(result.code, 1, `${result.out}\n${result.err}`)
+    assert.match(result.err, /nothing was deleted: bin\/compare\.mjs is running/)
+    assert.ok(exists(join(dirs.root, 'results', 'runs.jsonl')), 'the ledger was deleted while bin/compare.mjs ran')
+  })
+
   // runner-lifecycle: A live trial or card command blocks deletion
   test('a running bin/trial.mjs or bin/cards.mjs of this user blocks deletion and is named', () => {
     for (const [name, args] of [['bin/trial.mjs', 'node bin/trial.mjs grade --target griddle'], ['bin/cards.mjs', 'node bin/cards.mjs draw spec-backed']]) {
