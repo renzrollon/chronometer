@@ -1,0 +1,10 @@
+hub/src/**
+hub/db/**
+hub/scripts/**
+hub/src/**/*.test.ts
+hub/test/**
+docs/uat-setup-guide.md
+design/*.css
+design/tokens.json
+hub/README.md
+hub/e2e/**

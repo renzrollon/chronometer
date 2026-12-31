@@ -1,0 +1,5 @@
+- `POST /api/officer/members/{id}/payments` records a payment made in person
+- it takes `amount`, `received_on`, `note` and `reason`
+- `amount` is a number of dollars
+- `received_on` is a date such as `2026-10-14`
+- `/officer/members/{id}` is the member's page
