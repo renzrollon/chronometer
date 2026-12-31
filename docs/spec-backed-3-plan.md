@@ -4,7 +4,7 @@ Written 2026-12-30, before any arm has run a task of `spec-backed-3-control` or 
 
 **The question.** Do griddle's living specs change what `openspec` and `interlock` deliver? Nothing below assumes that they do, or in which direction.
 
-Three tables are not yet filled: the candidates' scores, the sizes of the two tasks and the counts of the audit. They are filled when the tasks are finished, before the first run.
+**Outcome, 2026-12-31: neither phase runs, and the trials are the result.** Every trial answer to both candidates met every behaviour, with the specs and without them, so neither task is adopted. No run was paid for. [The trials](#the-trials-and-what-they-showed) gives the scores. What follows is the plan as it was fixed; only the tables on the tasks were filled in afterwards.
 
 ## What the first comparison could not answer
 
@@ -57,9 +57,9 @@ Two new open tasks of griddle, `griddle-10` and `griddle-11`. How they are built
 
 | Candidate | Without the specs | With the specs | Decision |
 |---|---|---|---|
-| 1. An officer records a payment that a member made in person | not yet filled | not yet filled | not yet filled |
-| 2. An officer corrects a member's contact details | not yet filled | not yet filled | not yet filled |
-| 3. Reserve: several awaiting payments are confirmed or flagged at once, with a download | not yet filled | not yet filled | not yet filled |
+| 1. An officer records a payment that a member made in person (`griddle-10`) | first trial 19, 19 and 19 of 19; after the revision 19, 19 and 19 of 19 | first trial 19, 19 and 19 of 19; after the revision 19, 19 and 19 of 19 | left out: complete before and after its one revision |
+| 2. An officer corrects a member's contact details (`griddle-11`) | 19, 19 and 19 of 19 | 19, 19 and 19 of 19 | left out: complete, and the reviser found no revision that these rules allow |
+| 3. Reserve: several awaiting payments are confirmed or flagged at once, with a download | not tried | not tried | not written: with the first two out, at most one task could be adopted |
 
 **The trials.** Six fresh agents on the arms' model answer each candidate, in three ways of working, each with and without the specs. They are no arms, and their answers count in nothing.
 
@@ -68,21 +68,37 @@ Two new open tasks of griddle, `griddle-10` and `griddle-11`. How they are built
 - A trial can show that a task separates nothing. It cannot show that a task separates the arms: in the last round three trial answers missed a behaviour that three runs of the arms met.
 - **With fewer than two tasks adopted, neither phase runs**, and the trials are the result. On one task the test could not go below 0.056.
 
-**The sizes**, as the manifests hold them:
+**The sizes**, as the manifests of the two drafts hold them. Neither draft is in the catalog:
 
 | Task | Behaviours | Stated | Implied | Established | Capabilities |
 |---|---:|---:|---:|---:|---:|
-| `griddle-10` | not yet filled | not yet filled | not yet filled | not yet filled | not yet filled |
-| `griddle-11` | not yet filled | not yet filled | not yet filled | not yet filled | not yet filled |
+| `griddle-10` | 19 | 7 | 6 | 6 | 5 |
+| `griddle-11` | 19 | 8 | 5 | 6 | 6 |
+
+Five established behaviours of `griddle-10` and four of `griddle-11` must be kept by the reference answer itself. Other good answers keep four of those five by calling what exists, and none of those four.
 
 **The audit.** A checker who knows no result reads each behaviour and each checklist item against the living specs of the start. One that the specs speak against is repaired or taken out before adoption, so that no answer is marked down for following a spec. The counts are of behaviours:
 
 | Task | Agrees | Silent |
 |---|---:|---:|
-| `griddle-10` | not yet filled | not yet filled |
-| `griddle-11` | not yet filled | not yet filled |
+| `griddle-10` | 7 | 12 |
+| `griddle-11` | 9 | 10 |
 
-Two statements are owed here when the tables are filled: that the audit left no contradiction, and that the specs of each start are silent about its feature.
+None is marked `contradicts`. No living spec of either start describes its feature. No checklist was written, so none was audited.
+
+### The trials, and what they showed
+
+Eighteen answers were graded: six to each first draft, and six more to `griddle-10` after its revision. All eighteen met every behaviour of the version they were graded on.
+
+- **What it shows.** Two requests of this size, with rules of the application far from the feature's own files, left a fresh agent no room, whether it had the specs or not and in all three ways of working.
+- **What it does not show.** Nothing about what the specs do for the arms: the trial agents are no arms, there are three answers to a side, and a table that is full on both sides cannot show a difference.
+- **The reserve was not tried.** Whatever its result, fewer than two tasks would have been adopted.
+
+**The revision of `griddle-10` was not blind.** The reviser should not have known which answers had the specs. Before it chose a behaviour, it read two answers that name an OpenSpec change, a sign that their tree had the specs. Nothing shows that it used this. On 2026-12-31, before the second trial, the owner decided to keep the revision and to say so here.
+
+- A fresh checker, who was not told of the trial or its scores, then audited the three behaviours that the revision had brought in. The draft's notes, which it read last, name the six answers as the source of two of them; no mark changed after that. One was taken out, because a fair reviewer need not call its miss a bug. The tests of the other two refused some right answers and were repaired.
+- The session that put this into the draft had seen the scores of the first trial. It followed the checker's verdicts as they were. The hidden tests were final before the first agent of the second trial started.
+- The final tests do refuse real answers. Run afterwards on the six answers of the first trial, they give 19, 19 and 19 of 19 without the specs, and 19, 18 and 17 of 19 with them. This decided nothing: the rule asks for new agents.
 
 ## What runs
 
