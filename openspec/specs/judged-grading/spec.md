@@ -351,6 +351,17 @@ The judge SHALL store with each answer a hash of what the call was asked: its pr
 - **WHEN** the stored answers hold no hash
 - **THEN** they are reused with no call, and the closing line says how many could not be checked
 
+### Requirement: An incomplete group reply is asked for again
+A group reply that came back and lacks a score for a dimension or a verdict SHALL be asked for once more in the same run of the judge. The first reply SHALL be kept whole with its reason and its cost, and its cost SHALL count in the judge's total. When the second reply is incomplete too, the entry SHALL keep that reply whole, the closing line SHALL say how many group calls still lack a score, and the next run of the judge SHALL ask again for those calls only. A call that failed, timed out or reached its turn limit SHALL NOT be repeated in the same run.
+
+#### Scenario: Verdicts without scores
+- **WHEN** a reply carries the nonce and a verdict for every run, and its `scores` hold no dimension
+- **THEN** the judge asks once more, and the second reply's scores are the ones used
+
+#### Scenario: Twice without scores
+- **WHEN** both replies hold no score
+- **THEN** the pairs of that order are `unobserved`, the reply is kept in `raw`, and the closing line says that one group call is still without every score
+
 ### Requirement: The judge does not see a withheld directory
 In a run whose stored record says that its living specs were withheld (`run-driver`, "Rows record the living specs"), every file section under a recorded directory SHALL be stripped from the judged diff, and none of its files SHALL be given as an original. Each run SHALL be stripped by its own record, and every other run SHALL be shown as before.
 

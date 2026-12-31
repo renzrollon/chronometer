@@ -28,7 +28,7 @@ The driver SHALL run the matrix task by task. Within each task it SHALL cycle th
 - **THEN** the run order is T1: A B C, B C A; then T3: A B C, B C A
 
 ### Requirement: Phase ceiling
-Before each run, the driver SHALL compare the phase's spend so far with the ceiling. A run's spend SHALL be its transcript recompute (see `process-capture`), with any model missing from the price table charged at the table's highest rates. When the sum has reached the ceiling, the driver SHALL stop, mark the phase `partial`, and start no further runs.
+Before each run, the driver SHALL compare the phase's spend so far with the ceiling. The spend so far SHALL include that of the phase's abandoned runs (see "Abandoned runs"). A run's spend SHALL be its transcript recompute (see `process-capture`), with any model missing from the price table charged at the table's highest rates. When the sum has reached the ceiling, the driver SHALL stop, mark the phase `partial`, and start no further runs.
 
 #### Scenario: Ceiling reached mid-phase
 - **WHEN** completed runs total $398 against a $400 ceiling and the next run would start
@@ -224,6 +224,19 @@ A run cut short by the driver's own exit has no row. On resume, that cell SHALL 
 #### Scenario: Regrade needs no model call
 - **WHEN** the operator regrades a stored phase
 - **THEN** the graders rerun from each stored run's bundle, `meta.json` and run directory, and no `claude` process is spawned
+
+### Requirement: Abandoned runs
+A run that was started and got no ledger row is abandoned: an interrupt, a usage limit or a crash cut it short. The driver SHALL write `started.json` into every run directory before the arm starts, with the phase, task, arm, repetition and start time. When the driver stops a run itself, it SHALL write `abandoned.json` there with the reason and the run's spend, read from the transcripts before the config directory is removed.
+
+A run directory that no row names SHALL count as an abandoned run of the phase that its `started.json` names. One without that file SHALL count for the phase whose rows carry its stamp. When no spend was recorded, the envelope cost of the steps that ended SHALL stand in as a lower bound, each session counted once. The ledger SHALL hold nothing of an abandoned run, and its cell SHALL still run again.
+
+#### Scenario: A usage limit stops a run
+- **WHEN** a usage limit stops the phase in the third step of a run
+- **THEN** the run directory holds `abandoned.json` with the reason and the spend, the ledger has no row for the cell, and the next start of the phase says that one abandoned run is included in the spend
+
+#### Scenario: A run directory of an older driver
+- **WHEN** a run directory has no `started.json`, two ended steps of one session that report $1.91 and then $3.50, and a stamp that rows of the phase carry
+- **THEN** it is an abandoned run of that phase with a spend of at least $3.50
 
 ### Requirement: Run conditions
 A phase MAY list `conditions`, from this closed set. Each gives every arm of the phase something the driver or the graders already have:

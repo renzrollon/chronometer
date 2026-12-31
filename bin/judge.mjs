@@ -50,7 +50,10 @@
 //                                                   reason }, with mark `anchored` (and its place), `unanchored`
 //                                                   or `no line`; `unmet[label]` is a list of { quote, why, mark }
 //                                                   with mark `quoted` or `unquoted`, an empty list when the block
-//                                                   listed none, and null when it held no list. The same entry
+//                                                   listed none, and null when it held no list. An entry that lacks
+//                                                   a score or a verdict keeps the whole reply in `raw`, and
+//                                                   `attempts` holds { reason, raw, costUsd } of a reply that was
+//                                                   incomplete and asked for again. The same entry
 //                                                   stands in the file of every run of the group; a reader takes
 //                                                   its own label from it
 //     friction: null | { status: 'ok', events } | { status: 'unobserved', reason, raw },
@@ -379,14 +382,30 @@ const askedTheSame = (stored, prompt) => stored?.inputs === undefined || stored.
 const groupCache = (existing, prompt, judgeModel) => {
   if (existing?.judgeModel !== judgeModel) return null
   const hit = existing?.groups?.find(g => g.order === prompt.order && g.status === 'ok' && JSON.stringify(g.runs) === JSON.stringify(prompt.runs))
-  return hit && askedTheSame(hit, prompt) && prompt.dimensions.every(d => hit.scores?.[d]) ? hit : null
+  return hit && askedTheSame(hit, prompt) && groupGap(hit, prompt.dimensions) === null ? hit : null
 }
+
+/**
+ * What an answered group call lacks, or null when it scored every dimension and gave every verdict. A reply
+ * can carry the nonce and still hold no score: phase spec-backed paid for one with six verdicts and no
+ * scores, and its reports averaged the other order alone without a word.
+ */
+export function groupGap(judgment, dimensions) {
+  if (judgment.status !== 'ok') return judgment.reason
+  const missing = dimensions.filter(dimension => !judgment.scores?.[dimension])
+  const parts = [...(missing.length === dimensions.length ? ['no scores for any dimension'] : missing.map(dimension => judgment.problems?.[dimension] ?? `no scores for ${dimension}`)), ...(judgment.verdicts ? [] : [judgment.problems?.verdicts ?? 'no verdicts'])]
+  return parts.length ? parts.join('; ') : null
+}
+
+/** How often one group call is asked when its reply came but was incomplete. A call that failed or ran out is not asked again. */
+export const GROUP_ATTEMPTS = 2
 
 /** What a group entry stores of a parsed judgment: the scores with their marked reasons, or why there are none. */
 function groupAnswer(judgment, prompt) {
   if (judgment.status !== 'ok') return { status: 'unobserved', reason: judgment.reason, raw: judgment.raw }
   return {
     status: 'ok',
+    ...(groupGap(judgment, prompt.dimensions) === null ? {} : { raw: judgment.raw ?? null }),
     scores: judgment.scores,
     verdicts: judgment.verdicts,
     ...(Object.keys(judgment.problems).length ? { problems: judgment.problems } : {}),
@@ -410,7 +429,7 @@ function groupAnswer(judgment, prompt) {
 function rereadGroup(existing, prompt, judgeModel) {
   if (existing?.judgeModel !== judgeModel) return null
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b)
-  const stored = existing.groups?.find(g => g.order === prompt.order && g.status === 'unobserved' && g.reason === NO_BLOCK && same(g.runs, prompt.runs) && same(g.labels, prompt.labels))
+  const stored = existing.groups?.find(g => g.order === prompt.order && (g.status === 'ok' || g.reason === NO_BLOCK) && same(g.runs, prompt.runs) && same(g.labels, prompt.labels))
   if (typeof stored?.raw !== 'string' || typeof stored.nonce !== 'string' || !stored.nonce || !askedTheSame(stored, prompt)) return null
   const judgment = parseGroupJudgment(stored.raw, stored.nonce, { dimensions: prompt.dimensions, labels: prompt.labels })
   if (judgment.status !== 'ok' || !judgment.verdicts || !prompt.dimensions.every(d => judgment.scores[d])) return null
@@ -421,6 +440,7 @@ function rereadGroup(existing, prompt, judgeModel) {
     ...groupAnswer(judgment, prompt),
     ...(stored.inputs === undefined ? {} : { inputs: stored.inputs }),
     nonce: stored.nonce,
+    ...(stored.attempts ? { attempts: stored.attempts } : {}),
     costUsd: stored.costUsd,
     ...(stored.costReason ? { costReason: stored.costReason } : {})
   }
@@ -666,7 +686,8 @@ export async function judgeBatch({
   }
 
   // `unchecked`: answers reused without knowing what they were asked, stored before the hash was kept.
-  const totals = { calls: 0, reused: 0, unchecked: 0 }
+  // `incomplete`: group calls that still lack a score or a verdict after the last attempt.
+  const totals = { calls: 0, reused: 0, unchecked: 0, incomplete: 0 }
   const reuse = stored => {
     totals.reused += 1
     if (stored.inputs === undefined) totals.unchecked += 1
@@ -681,14 +702,26 @@ export async function judgeBatch({
       let entry = groupCache(stored, prompt, judgeModel) ?? rereadGroup(stored, prompt, judgeModel)
       if (entry) reuse(entry)
       else {
-        const outcome = interpretCall(
-          await call({ prompt: prompt.prompt, files: prompt.files, nonce: prompt.nonce, kind: 'group' }),
-          prompt.prompt,
-          text => parseGroupJudgment(text, prompt.nonce, { dimensions: prompt.dimensions, labels: prompt.labels }),
-          { maxTurns: turnBound(Object.keys(prompt.files ?? {}).length) }
-        )
-        totals.calls += 1
+        const attempts = []
+        let outcome
+        for (;;) {
+          let answered = false
+          outcome = interpretCall(
+            await call({ prompt: prompt.prompt, files: prompt.files, nonce: prompt.nonce, kind: 'group' }),
+            prompt.prompt,
+            text => {
+              answered = true
+              return { raw: text, ...parseGroupJudgment(text, prompt.nonce, { dimensions: prompt.dimensions, labels: prompt.labels }) }
+            },
+            { maxTurns: turnBound(Object.keys(prompt.files ?? {}).length) }
+          )
+          totals.calls += 1
+          const gap = groupGap(outcome.judgment, prompt.dimensions)
+          if (gap === null || !answered || attempts.length + 1 >= GROUP_ATTEMPTS) break
+          attempts.push({ reason: gap, raw: outcome.judgment.raw ?? null, costUsd: outcome.costUsd })
+        }
         const { judgment } = outcome
+        if (groupGap(judgment, prompt.dimensions) !== null) totals.incomplete += 1
         entry = {
           order: prompt.order,
           runs: prompt.runs,
@@ -696,6 +729,7 @@ export async function judgeBatch({
           ...groupAnswer(judgment, prompt),
           inputs: inputsHash(prompt),
           nonce: prompt.nonce,
+          ...(attempts.length ? { attempts } : {}),
           costUsd: outcome.costUsd,
           ...(outcome.costReason ? { costReason: outcome.costReason } : {})
         }
@@ -796,7 +830,8 @@ export async function judgeBatch({
 /**
  * The judge's total cost over a set of judge.json files: each run's absolute and friction calls,
  * plus each pair order's call once. A pair is stored in both runs' files, and one group call
- * answers every pair and dimension of its order, so an order's call is counted once per nonce.
+ * answers every pair and dimension of its order, so an order's call is counted once per nonce. An
+ * incomplete reply that was asked for again is counted too, from the entry's `attempts`.
  * Calls with no envelope cost are counted, never priced.
  */
 export function judgeCostOf(files) {
@@ -804,12 +839,18 @@ export function judgeCostOf(files) {
   let unobservedCalls = 0
   const seen = new Set()
   const seenNonces = new Set()
+  const seenAttempts = new Set()
   const add = value => {
     if (typeof value === 'number') usd += value
     else unobservedCalls += 1
   }
   for (const file of files) {
     for (const call of file.calls ?? []) add(call.costUsd)
+    for (const group of file.groups ?? []) {
+      if (!Array.isArray(group?.attempts) || seenAttempts.has(group.nonce)) continue
+      seenAttempts.add(group.nonce)
+      for (const attempt of group.attempts) add(attempt.costUsd)
+    }
     for (const pair of file.pairs ?? []) {
       const key = JSON.stringify([pair.runs, pair.dimension])
       if (seen.has(key)) continue
@@ -989,6 +1030,7 @@ export async function main(argv, env = process.env) {
     calls: totals.calls,
     reused: totals.reused,
     reusedUnchecked: totals.unchecked,
+    incomplete: totals.incomplete,
     costUsd: cost.usd,
     costUnobservedCalls: cost.unobservedCalls,
     note: 'cost is the sum of each judge call result envelope total_cost_usd; it is never priced from the price table and is not part of any arm cost'
@@ -998,6 +1040,7 @@ export async function main(argv, env = process.env) {
     `judged ${summary.judgedRuns} runs with ${judgeModel}: ${totals.calls} calls, ${totals.reused} reused, judge cost $${cost.usd.toFixed(4)}` +
       (cost.unobservedCalls ? ` (${cost.unobservedCalls} calls had no envelope cost)` : '') +
       (totals.unchecked ? `; ${totals.unchecked} of the reused answers are older than the check of what a call was asked, so a change to the prompt or the diffs since then does not show; --force asks again` : '') +
+      (totals.incomplete ? `; ${totals.incomplete} group ${totals.incomplete === 1 ? 'call' : 'calls'} still without every score or verdict after ${GROUP_ATTEMPTS} attempts: the scores of that task rest on one order at most, so run this command again` : '') +
       notJudgedText(notJudged) +
       (summary.excluded.some(e => e.reason !== 'superseded')
         ? `; set aside: ${summary.excluded.filter(e => e.reason !== 'superseded').map(e => `${e.id} (${e.reason})`).join(', ')}`

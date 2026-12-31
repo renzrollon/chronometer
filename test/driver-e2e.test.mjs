@@ -80,6 +80,7 @@ import { dirname, join, resolve } from 'node:path'
 import { after, before, describe, test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { abandonedRuns } from '../lib/abandoned.mjs'
 import { ARM_NAMES } from '../lib/catalog.mjs'
 import { installDeps } from '../lib/deps.mjs'
 import { MODEL_PRICES } from '../lib/prices.mjs'
@@ -913,8 +914,15 @@ describe('driver end to end', { timeout: 600_000 }, () => {
       assert.deepEqual(readdirSync(workRoot).filter(name => name.startsWith('work-')), [], 'no work-* entry remains under the work root')
       assert.deepEqual(cfgDirs().filter(name => !cfgBefore.has(name)), [], 'no new chrono-cfg-* remains under TMPDIR')
 
+      // The stopped run is named with what it spent, and the next start counts it against the ceiling.
+      const [left] = abandonedRuns({ runsDir: join(env.root, 'runs'), rows: ledger(env), phaseId: PHASE })
+      assert.match(left.reason, /^usage limit at T1\/fx-usage-limit\/1 step 1/)
+      assert.equal(typeof left.spendUsd, 'number')
+      assert.equal(left.lowerBound, false, 'the spend was read before the config directory went')
+
       const second = node(env, RUN, [phasePath], undefined, { TMPDIR: tmp })
       assert.equal(second.status, 75)
+      assert.match(second.stdout, /, 1 abandoned run without a row included/)
       assert.ok(callsOf(env, 'fx-usage-limit').length > callsAfterFirst, 'the cell was spawned again, not skipped')
       assert.equal(ledger(env).filter(r => r.phase === PHASE).length, 0)
     })

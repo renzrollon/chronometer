@@ -43,7 +43,7 @@ describe('the spec-backed phases', () => {
       assert.deepEqual(phase.livingSpecsFor, SPEC_ARMS, phase.id)
     }
     assert.deepEqual([pilot.repetitions, pilot.smoke], [1, true])
-    // Three rounds of griddle-7-2 ran before this went from 3 to 1 for griddle-8 (docs/spec-backed-plan.md).
+    // It went from 3 to 1 for griddle-8, after one round of griddle-7-2 (docs/spec-backed-plan.md).
     assert.deepEqual([main.repetitions, main.smoke], [1, undefined])
   })
 
@@ -89,7 +89,8 @@ describe('the plan of the spec-backed phases', () => {
     assert.match(PLAN, /only when every arm of the pilot met every behaviour/)
     assert.match(PLAN, /smallest corrected p is 0\.03/)
     assert.match(PLAN, /`griddle-8` runs once per arm, not three times/)
-    assert.match(PLAN, /smallest corrected p is 0\.3\. Every one of the six comparisons will read "not shown"/)
+    assert.match(PLAN, /\*\*The main comparison cannot be tested at all\.\*\* Its test needs two runs of both arms on a task/)
+    assert.match(PLAN, /One had, and a second run of `plan-mode`/)
     assert.match(PLAN, /No claim about tasks in general/)
     assert.match(PLAN, /It counts for no group/)
   })

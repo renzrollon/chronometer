@@ -49,7 +49,7 @@ The split SHALL be read from the run's row, where the driver copies it from the 
 ### Requirement: Per-arm table
 For each arm, the report SHALL show:
 - pass^k: the fraction of tasks in which all k scored runs passed every hidden test, over the tasks that have k scored runs, with the number of tasks left out;
-- per-run medians of tool calls by tool name and of distinct subagents;
+- per-run medians of tool calls by tool name and of distinct subagents. A row without `subagentsBasis` counted the heartbeats of slow tool calls as subagents, so its `Agent` calls stand in for the recorded figure;
 - total permission denials and autonomy-criterion failures;
 - the workflow-complete rate.
 
@@ -471,6 +471,20 @@ The report SHALL build its judged tables and its plot from judge files of one sc
 #### Scenario: Two schemas in one phase
 - **WHEN** three runs of a phase have schema 2 files and one run has only a schema 1 file
 - **THEN** the judged tables hold the three runs, and the fourth is counted as left out because its judgment is of the earlier schema
+
+### Requirement: The judged tables say how many calls they rest on
+Above the judged tables, the report SHALL say how many group calls gave every score, out of how many. For each task with a call that did not, it SHALL name the order and what was missing, and say that the task's scores come from one order alone, or that it has none. The check on the two orders SHALL give its count per task when the phase has more than one.
+
+#### Scenario: One of four calls gave no scores
+- **WHEN** the forward call of `griddle-7-2` holds verdicts and no scores, and the other three calls of the phase are complete
+- **THEN** the report says 3 of 4, names `griddle-7-2` and its forward order, and the check on the two orders reads `griddle-7-2: none`
+
+### Requirement: Abandoned runs are named
+When the phase has abandoned runs (`run-driver`, "Abandoned runs"), the head of the report SHALL give their number, and for each its run directory, its spend, `at least` when the figure is a lower bound, and the reason. No table SHALL hold them.
+
+#### Scenario: A run was cut in its third step
+- **WHEN** the only trace of a run is a directory whose two ended steps cost $3.50 together
+- **THEN** the head of the report names it with "at least $3.50", and the arm's run count and cost are as without it
 
 ### Requirement: Judge reliability figures
 With judge data, the report SHALL show four checks on the judge that need no human label:

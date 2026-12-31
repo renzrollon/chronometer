@@ -26,7 +26,7 @@ A field that is absent SHALL be recorded as unobserved with a reason, never as z
 ### Requirement: Stream tallies
 From each step's `stream-json` events, the harness SHALL count:
 - tool calls by tool name;
-- distinct subagents, by `parent_tool_use_id`;
+- distinct subagents, by the `parent_tool_use_id` of a message. A `tool_progress` event carries one as well, the id of its own slow tool call, and SHALL NOT count;
 - `system/permission_denied` events and `system/api_retry` events.
 
 It SHALL deduplicate assistant messages by `message.id` before counting.
@@ -34,6 +34,10 @@ It SHALL deduplicate assistant messages by `message.id` before counting.
 #### Scenario: Duplicate assistant chunks are counted once
 - **WHEN** the stream carries three `assistant` events sharing one `message.id` with one `tool_use` block between them
 - **THEN** that tool is counted once
+
+#### Scenario: A slow command is no subagent
+- **WHEN** a run makes no `Agent` call, and two of its `Bash` calls run long enough to send `tool_progress` heartbeats
+- **THEN** the run records 0 subagents, and the row says how they were counted (`subagentsBasis: messages`)
 
 ### Requirement: Transcript recompute
 The harness SHALL recompute tokens and list-price cost per model from the run's transcript JSONL files, including `subagents/agent-*.jsonl`, deduplicating `message.usage` by `message.id`. This recompute SHALL be the run's scored cost and token figures. One rule covers shell steps, resumed sessions and subagents.

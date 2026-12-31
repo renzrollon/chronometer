@@ -60,6 +60,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
+import { abandonedRuns, abandonedSpend, writeAbandoned, writeStarted } from '../lib/abandoned.mjs'
 import { BUILT_IN_TOKENS, discoverToken, recipeHash, substitute, templateTokens, validateArm } from '../lib/catalog.mjs'
 import { classifyShellStep, classifyStep, isUsageLimit, killProcessGroup, runClaudeStep, runShellStep, stepPermissionMode, transcriptUsageLimit } from '../lib/claude-p.mjs'
 import { applyRepositoryConditions, conditionEnv, conditionFields, graderRulesOf } from '../lib/conditions.mjs'
@@ -76,7 +77,7 @@ import { MODEL_PRICES } from '../lib/prices.mjs'
 import { assertScratchRootOutside, realish, runProtectedRoots } from '../lib/scratch.mjs'
 import { writeScaffold } from '../lib/scaffold.mjs'
 import { snapshotHash } from '../lib/snapshot.mjs'
-import { envelopeFigure, parseStream, tallyStream } from '../lib/stream.mjs'
+import { envelopeFigure, parseStream, SUBAGENTS_BASIS, tallyStream } from '../lib/stream.mjs'
 import { targetReadiness } from '../lib/target-readiness.mjs'
 import { loadTargets, targetOf, targetVariables } from '../lib/targets.mjs'
 import { reconcileCost, recomputeTranscripts } from '../lib/transcript.mjs'
@@ -456,11 +457,14 @@ export async function preflight({ root = harnessRoot(), phasePath, env = process
   // 8. Resume: the cells with no row in this phase, in interleaved order.
   const cells = interleave({ tasks: phase.tasks, arms: phase.arms, repetitions: phase.repetitions })
   const pending = pendingCells(cells, rows, phase.id)
-  const spentUsd = phaseSpend(rows, phase.id)
+  // A run that got no row spent its money all the same, so the ceiling counts it.
+  const abandoned = abandonedRuns({ runsDir: join(root, 'runs'), rows, phaseId: phase.id })
+  const spentUsd = phaseSpend(rows, phase.id) + abandonedSpend(abandoned)
   log(
     `phase ${phase.id}: ${cells.length - pending.length} of ${cells.length} cells already have a row; ${pending.length} to run` +
       (pending.length ? `, starting at ${pending[0].task}/${pending[0].arm}/${pending[0].rep}` : '') +
-      `; $${spentUsd.toFixed(2)} of the $${phase.ceilingUsd} ceiling spent`
+      `; $${spentUsd.toFixed(2)} of the $${phase.ceilingUsd} ceiling spent` +
+      (abandoned.length ? `, ${abandoned.length} abandoned ${abandoned.length === 1 ? 'run' : 'runs'} without a row included` : '')
   )
 
   return { root, env, phase, arms, tasks, livingSpecs, builtinSkills, claudePath: cli.path, cliVersion: cli.version, ledgerFile, rows, cells, pending, spentUsd }
@@ -468,8 +472,30 @@ export async function preflight({ root = harnessRoot(), phasePath, env = process
 
 // --- interrupts -------------------------------------------------------------------------------------
 
-/** The directories of the run in progress, removed if the driver is interrupted. */
-const live = { dirs: [] }
+/** The run in progress, and its directories, which are removed if the driver is interrupted. */
+const live = { dirs: [], run: null }
+
+/**
+ * Record the run in progress as abandoned (lib/abandoned.mjs), with what it spent. Called before its
+ * config directory goes, because the transcripts are in it. It never throws: a stop must still stop.
+ */
+function recordAbandoned(reason) {
+  const { run } = live
+  live.run = null
+  if (!run) return
+  try {
+    let spendUsd = null
+    let spendReason = 'the run had no config directory, or it was gone: the run was still being prepared or already being graded'
+    try {
+      if (run.cfgDir && existsSync(run.cfgDir)) spendUsd = ceilingCost(run.cfgDir)
+    } catch (error) {
+      spendReason = `the transcripts could not be read: ${error.message}`
+    }
+    writeAbandoned(run.runDir, { reason, spendUsd, spendReason })
+  } catch {
+    // The run directory cannot be written. started.json still names the run.
+  }
+}
 
 /**
  * The pids of this process's direct children: from /proc where it exists (Linux), else from `ps`.
@@ -529,6 +555,7 @@ function installInterruptHandlers(log) {
   const stop = (signal, code) => {
     log(`${signal}: stopping; the run in progress gets no ledger row and is rerun on resume`)
     killChildGroups()
+    recordAbandoned(`interrupted by ${signal}`)
     for (const dir of live.dirs) rmSync(dir, { recursive: true, force: true })
     process.exit(code)
   }
@@ -1040,6 +1067,8 @@ async function executeRun({ ctx, cell, stamp }) {
     firstStepEvents: null,
     vars: null
   }
+  live.run = run
+  writeStarted(run.runDir, { phase: ctx.phase.id, task: cell.task, arm: cell.arm, rep: cell.rep, startedAt: run.startedAt })
   // `{brief}` is the owner's brief followed by the contract. The hidden tests import the module paths
   // and export names the contract fixes, so an arm that never saw it would fail them on naming alone.
   const taskText = file => readFileSync(join(root, 'tasks', cell.task, file), 'utf8').trim()
@@ -1435,6 +1464,7 @@ async function finishRun({ ctx, run, log }) {
     modelUsageReason,
     toolCalls: tally.tools,
     subagents: tally.subagents,
+    subagentsBasis: SUBAGENTS_BASIS,
     permissionDenials: run.steps.reduce((sum, step) => sum + (step.permissionDenials ?? 0), 0),
     permissionDeniedEvents: tally.permissionDenied,
     apiRetries: tally.apiRetry,
@@ -1449,6 +1479,7 @@ async function finishRun({ ctx, run, log }) {
     ...gradeFields(criteria, grading)
   }
   appendRow(ctx.ledgerFile, row)
+  live.run = null
   log(`${cellName}: ${status}${reason ? ` (${reason})` : ''}; ${cost.usd === null ? 'cost unobserved' : `$${cost.usd.toFixed(2)}`}`)
   return { spendUsd: ceilingSpendUsd }
 }
@@ -1496,6 +1527,7 @@ export async function main(argv, { env = process.env, log = console.log } = {}) 
     log(error.message)
     log('stopping: the run in progress gets no ledger row; start the same command again once the limit resets')
     killChildGroups()
+    recordAbandoned(error.message)
     for (const dir of live.dirs) rmSync(dir, { recursive: true, force: true })
     live.dirs = []
     return USAGE_LIMIT_EXIT

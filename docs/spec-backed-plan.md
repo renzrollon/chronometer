@@ -12,10 +12,10 @@ Changed again on 2026-12-28, before any row: **the pilot is not run**, on the ow
 
 **Changed after the first rows of `spec-backed`, on 2026-12-28, on the owner's decision: `griddle-8` runs once per arm, not three times.** The rows of `griddle-7-2` existed by then, from a phase planned with three repetitions, and all of them count. The phase file now says `repetitions: 1`, so the driver skips every cell that has a row and runs one round of `griddle-8`: six runs. The arms, recipes, caps, tests and tasks do not change. Where the text below says three repetitions, 36 runs or six runs an arm, this holds instead:
 
-- With three rounds of `griddle-7-2`, each arm has four runs and the phase 24.
-- **The main comparison can no longer reach significance.** Its arm labels can be dealt in 40 ways, so the smallest p is 0.05 and the smallest corrected p is 0.3. Every one of the six comparisons will read "not shown", however large the difference. The results are described as sizes.
+- **Corrected on 2026-12-30.** This note first said that three rounds of `griddle-7-2` had run. One had, and a second run of `plan-mode`. So each arm has two runs, `plan-mode` three, and the phase 13. A second run of `openspec` was cut in its third step and has no row; it spent at least $3.50.
+- **The main comparison cannot be tested at all.** Its test needs two runs of both arms on a task, and no task has them. The report prints no p for any of the six comparisons. The results are described as sizes.
 - Both tasks still weigh the same in the mean over tasks, so the one `griddle-8` run of an arm weighs as much as its `griddle-7-2` runs together. Each task is reported alone beside it.
-- More rounds of `griddle-8` can be added later by raising `repetitions` again. Whoever does that after reading the results says so, because a sample extended after a look is no longer the test planned here.
+- No round is added to this phase. [The second comparison](spec-backed-2-plan.md) has its own id, tasks and plan, written after these results were read, and it says so.
 
 **The question.** When the arms that are built on OpenSpec start with the application's living specs and the other arms do not, do they give better code and better tests on a request that meets many rules the application already has, and at what price? Nothing below assumes that they do.
 
