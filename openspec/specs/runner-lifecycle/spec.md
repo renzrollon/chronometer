@@ -242,7 +242,7 @@ With `--state`, the cleanup SHALL check that the harness root is a chronometer c
 - **THEN** it exits 2 and `$HOME/.cache` is untouched
 
 ### Requirement: Cleanup refuses while the harness is running
-Before deleting, the cleanup SHALL look for a running harness command (`bin/run.mjs`, `bin/grade.mjs`, `bin/judge.mjs`, `bin/probe.mjs`, `bin/tasks.mjs`, `bin/doctor.mjs`, `bin/targets.mjs`, `bin/mutation.mjs`, `bin/review.mjs`, `bin/grid.mjs`, `bin/trial.mjs`, `bin/cards.mjs` or `targets/kettle/snapshot.mjs`) owned by the current user, reading each process's whole command line however long it is. When it finds one, or cannot list processes, it SHALL delete nothing, name the command or the reason, and exit 1. A dry run SHALL still list paths.
+Before deleting, the cleanup SHALL look for a running harness command (`bin/run.mjs`, `bin/grade.mjs`, `bin/judge.mjs`, `bin/probe.mjs`, `bin/tasks.mjs`, `bin/doctor.mjs`, `bin/targets.mjs`, `bin/mutation.mjs`, `bin/review.mjs`, `bin/grid.mjs`, `bin/trial.mjs`, `bin/cards.mjs`, `bin/compare.mjs` or `targets/kettle/snapshot.mjs`) owned by the current user, reading each process's whole command line however long it is. When it finds one, or cannot list processes, it SHALL delete nothing, name the command or the reason, and exit 1. A dry run SHALL still list paths.
 
 #### Scenario: A live phase blocks deletion
 - **WHEN** `node bin/run.mjs phases/plan-mode-smoke.json` is running and `node bin/clean.mjs --yes` starts
@@ -267,6 +267,10 @@ Before deleting, the cleanup SHALL look for a running harness command (`bin/run.
 #### Scenario: A live trial or card command blocks deletion
 - **WHEN** `node bin/trial.mjs grade` or `node bin/cards.mjs draw spec-backed` is running and `node bin/clean.mjs --state --yes` starts
 - **THEN** the cleanup deletes nothing, names the running command and exits 1
+
+#### Scenario: A live comparison blocks deletion
+- **WHEN** `node bin/compare.mjs spec-backed-4` is running between two of its steps and `node bin/clean.mjs --state --yes` starts
+- **THEN** the cleanup deletes nothing, so the rows and runs its next step reads stay, names `bin/compare.mjs` and exits 1
 
 ### Requirement: Dependency cache row
 For each declared target that declares an install, the doctor SHALL print a row, `deps.<name>`. It passes only when a dependency cache entry exists for every in-scope task's snapshot. A failing row SHALL name the missing keys and the command that installs each. The row SHALL be `n/a` when no task in scope uses the target. A target that declares no install has no such row.
