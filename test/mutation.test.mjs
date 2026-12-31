@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { readDiffText } from '../graders/common.mjs'
-import { measureRun } from '../lib/mutation-run.mjs'
+import { DEFAULT_MAX_FAULTS, measureRun } from '../lib/mutation-run.mjs'
 import { applyFault, candidates, maskCode, sample, scoreOf } from '../lib/mutation.mjs'
 import * as vitest from '../lib/runners/vitest.mjs'
 import { appendRunTables, modelStats, strengthStats, unfinishedStats } from '../lib/report-runs.mjs'
@@ -145,12 +145,26 @@ describe('running the arm\'s tests on each fault', () => {
     for (const dir of weak.trees) assert.equal(readFileSync(join(dir, 'src/low.mjs'), 'utf8'), SOURCE)
   })
 
+  it('with no limit every site gets its fault, and without a word on it 40 of them do', async () => {
+    // Each line is one site, more of them than the limit; the test checks one line only.
+    const source = Array.from({ length: DEFAULT_MAX_FAULTS + 5 }, (_, i) => `export const over${i} = (a, b) => a > b\n`).join('')
+    const files = { 'package.json': '{ "type": "module", "scripts": { "test": "node test/over.test.mjs" } }\n', 'src/over.mjs': source, 'test/over.test.mjs': "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { over0 } from '../src/over.mjs'\ntest('over', () => assert.equal(over0(1, 1), false))\n" }
+    const made = trees(files, 4)
+    const every = await measureRun({ ...made, max: null })
+    assert.deepEqual([every.status, every.max, every.candidates, every.planted, every.caught], ['observed', null, DEFAULT_MAX_FAULTS + 5, DEFAULT_MAX_FAULTS + 5, 1], every.reason)
+    assert.equal(JSON.parse(JSON.stringify(every)).max, null, 'the stored record says so too')
+    const usual = await measureRun(made)
+    assert.deepEqual([usual.max, usual.candidates, usual.planted], [DEFAULT_MAX_FAULTS, DEFAULT_MAX_FAULTS + 5, DEFAULT_MAX_FAULTS])
+  })
+
   it('a suite that is red on its own code has no score, and neither has a change with no logic', async () => {
     const red = await measureRun(trees({ 'src/low.mjs': SOURCE, 'test/low.test.mjs': testFile("test('red', () => assert.equal(low(9, 1), true))") }))
     assert.deepEqual([red.status, red.score], ['unobserved', null])
     assert.match(red.reason, /not green on its own code/)
     const plain = await measureRun(trees({ 'src/names.mjs': "export const name = 'x'\n" }))
     assert.deepEqual([plain.status, plain.candidates], ['unobserved', 0])
+    const unlimited = await measureRun({ ...trees({ 'src/names.mjs': "export const name = 'x'\n" }), max: null })
+    assert.deepEqual([unlimited.status, unlimited.max, unlimited.reason], ['unobserved', null, plain.reason])
   })
 
   it('the time limit is taken with a suite in every tree at once, and a suite that is red in any of them has no score', async () => {

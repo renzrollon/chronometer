@@ -143,6 +143,20 @@ describe('mutation records taken with different limits', () => {
     assert.ok(section.indexOf(line) < section.indexOf('| Task |'))
   })
 
+  it('scores with a limit beside scores without one: the text names 40 and every site', () => {
+    const section = render([{ record: observed(50, 60, null) }, { record: observed(9, 10, 40) }])
+    assert.ok(section.includes(WARNING), section)
+    assert.ok(section.includes('The limits are 40 and every site.'), section)
+    const three = render([{ record: observed(50, 60, null) }, { record: observed(9, 10, 40) }, { record: observed(5, 10, 10) }])
+    assert.ok(three.includes('The limits are 10, 40 and every site.'), three)
+  })
+
+  it('runs that were all measured at every site share one limit, and a record without the field names none', () => {
+    const { max, ...old } = observed(5, 10)
+    assert.ok(!render([{ record: observed(50, 60, null) }, { record: observed(30, 60, null) }]).includes(WARNING))
+    for (const limit of [null, 40]) assert.ok(!render([{ record: observed(9, 10, limit) }, { record: old }]).includes(WARNING), `${limit}`)
+  })
+
   it('one limit is not remarked on, nor is that of a record the table does not count', () => {
     assert.ok(!render([{ record: observed(9, 10) }, { record: observed(5, 10) }]).includes(WARNING))
     assert.ok(!render([{ record: observed(9, 10) }, { record: observed(5, 10, 10), status: 'contaminated' }]).includes(WARNING))

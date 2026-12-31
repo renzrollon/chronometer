@@ -1,8 +1,10 @@
-// The four keys of change prepare-spec-backed-3 in lib/phase.mjs, and the driver's first
-// precondition on them (specs: run-driver, eval-report "A phase names its control", answer-review "A
-// phase's pinned checklist is the one used", task-catalog; design 2).
+// The keys of a phase that the report and the review read, in lib/phase.mjs, and the driver's first
+// precondition on them (specs: run-driver, eval-report "A phase names its control" and "A phase names
+// its plain side", outcome-grading "A phase plants a fault at every site", answer-review "A phase's
+// pinned checklist is the one used", task-catalog).
 //
-//   validatePhase(phase)                     checks `onceFor`, `reviewedProblems`, `reviewChecklists`
+//   validatePhase(phase)                     checks `onceFor`, `reviewedProblems`, `reviewChecklists`,
+//                                            `mainMeasure`, `plainArms`, `everyFaultSite`
 //   interleave({ tasks, arms, repetitions, onceFor })
 //   controlProblems(phase, controlPhase) -> string[]   each begins with or names `control` and what differs
 //
@@ -199,6 +201,104 @@ describe('mainMeasure', () => {
       const errors = errorsOf({ mainMeasure, control: undefined })
       assert.equal(errors.length, 1, errors.join('\n'))
       assert.match(errors[0], /mainMeasure needs a control/)
+    }
+  })
+})
+
+describe('plainArms', () => {
+  const PLAIN = { mainMeasure: 'plantedFaults', plainArms: ['vibe', 'plan-mode'], onceFor: ['spec-kit', 'superpowers'] }
+
+  test('two plain arms', async () => {
+    const phase = phaseOf(PLAIN)
+    assert.deepEqual(phaseLib.validatePhase(phase).errors, [])
+    assert.deepEqual(phaseLib.controlProblems(phase, controlOf()), [], 'the control needs no such key')
+    const error = await refusalOf(rootOf({ phase, control: controlOf() }))
+    assert.equal(error.step, 2, error.message)
+  })
+
+  test('a plain arm that keeps the specs', () => {
+    const errors = errorsOf({ ...PLAIN, plainArms: ['vibe', 'openspec'] })
+    assert.equal(errors.length, 1, errors.join('\n'))
+    assert.match(errors[0], /plainArms/)
+    assert.match(errors[0], /"openspec"/)
+    assert.doesNotMatch(errors[0], /"vibe"/)
+    assert.match(errors[0], /livingSpecsFor/)
+  })
+
+  test('a plain arm that runs once', () => {
+    const errors = errorsOf({ ...PLAIN, onceFor: ['vibe', 'spec-kit'] })
+    assert.equal(errors.length, 1, errors.join('\n'))
+    assert.match(errors[0], /plainArms/)
+    assert.match(errors[0], /"vibe"/)
+    assert.match(errors[0], /an arm of the plain side runs as often as repetitions says/)
+  })
+
+  test('a plain side without what it needs', () => {
+    const needs = extra => errorsOf({ ...PLAIN, ...extra }).filter(error => error.startsWith('plainArms'))
+    const [control, ...others] = needs({ control: undefined })
+    assert.match(control, /needs a control/)
+    assert.deepEqual(others, [])
+    for (const mainMeasure of [undefined, 'behaviours']) {
+      const [measure, ...rest] = needs({ mainMeasure })
+      assert.match(measure, /needs "mainMeasure": "plantedFaults"/)
+      assert.deepEqual(rest, [])
+    }
+    const [specs, ...more] = needs({ livingSpecsFor: undefined })
+    assert.match(specs, /needs livingSpecsFor/)
+    assert.deepEqual(more, [])
+    assert.equal(needs({ control: undefined, mainMeasure: undefined, livingSpecsFor: undefined }).length, 3, 'all are named at once')
+  })
+
+  test('a plain side in a smoke phase', () => {
+    const errors = errorsOf({ ...PLAIN, smoke: true })
+    assert.equal(errors.length, 1, errors.join('\n'))
+    assert.match(errors[0], /plainArms/)
+    assert.match(errors[0], /smoke/)
+    assert.deepEqual(errorsOf({ ...PLAIN, smoke: false }), [])
+    assert.deepEqual(errorsOf({ smoke: true }), [], 'a smoke phase without the key is as before')
+  })
+
+  test('a plain arm the phase does not hold is refused', () => {
+    const errors = errorsOf({ ...PLAIN, plainArms: ['vibe', 'pstack'] })
+    assert.equal(errors.length, 1, errors.join('\n'))
+    assert.match(errors[0], /plainArms/)
+    assert.match(errors[0], /"pstack"/)
+  })
+
+  test('a list that is empty, repeats a name or is no list is refused', () => {
+    for (const plainArms of [[], ['vibe', 'vibe'], 'vibe', null]) {
+      const errors = errorsOf({ ...PLAIN, plainArms })
+      assert.equal(errors.length, 1, `${JSON.stringify(plainArms)}: ${errors.join('\n')}`)
+      assert.match(errors[0], /plainArms/)
+    }
+  })
+})
+
+describe('everyFaultSite', () => {
+  test('a phase and its control that both plant a fault at every site', async () => {
+    const [phase, control] = [phaseOf({ everyFaultSite: true }), controlOf({ everyFaultSite: true })]
+    for (const each of [phase, control]) assert.deepEqual(phaseLib.validatePhase(each).errors, [])
+    const error = await refusalOf(rootOf({ phase, control }))
+    assert.equal(error.step, 2, error.message)
+  })
+
+  test('the control lacks the key', async () => {
+    for (const [phase, control] of [
+      [phaseOf({ everyFaultSite: true }), controlOf()],
+      [phaseOf(), controlOf({ everyFaultSite: true })]
+    ]) {
+      const error = await refusalOf(rootOf({ phase, control }))
+      assert.equal(error.step, 1, error.message)
+      assert.match(error.message, /control/)
+      assert.match(error.message, /everyFaultSite/)
+    }
+  })
+
+  test('a value that is not true', () => {
+    for (const everyFaultSite of [60, false, 'true', null]) {
+      const errors = errorsOf({ everyFaultSite })
+      assert.equal(errors.length, 1, `${everyFaultSite}: ${errors.join('\n')}`)
+      assert.match(errors[0], /everyFaultSite/)
     }
   })
 })
