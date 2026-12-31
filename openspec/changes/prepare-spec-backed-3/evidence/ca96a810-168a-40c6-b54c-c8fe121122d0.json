@@ -1,0 +1,267 @@
+{
+  "schema": "interlock.run-evidence/1",
+  "runId": "ca96a810-168a-40c6-b54c-c8fe121122d0",
+  "change": "prepare-spec-backed-3",
+  "base": "b37cd34dc1e0307faa8f0617edf1413faafb83d8",
+  "writtenAt": "2026-12-30T14:06:41.828Z",
+  "cliVersion": "1.28.1",
+  "review": false,
+  "strict": false,
+  "verify": {
+    "unit": {
+      "status": "green",
+      "exitCode": 0,
+      "counts": {
+        "total": 2537,
+        "passed": 2519,
+        "failed": 0,
+        "skipped": 18
+      }
+    },
+    "typecheck": null,
+    "lint": null,
+    "build": null,
+    "e2e": null
+  },
+  "redProof": {
+    "red": 12,
+    "passes": 0,
+    "notShown": 0,
+    "couldNotRun": 0,
+    "unproven": 0
+  },
+  "paths": [
+    {
+      "path": "CHANGELOG.md",
+      "blob": "9852fac5c58b7da3b719788ee836b8ead49816df"
+    },
+    {
+      "path": "README.md",
+      "blob": "86fd3f73354837e190e317ebaf90e9088857a5e9"
+    },
+    {
+      "path": "bin/cards.mjs",
+      "blob": "0aa4a267006233e954663cd0d069cb0fecb1d26e"
+    },
+    {
+      "path": "bin/clean.mjs",
+      "blob": "24776b1a88efd170010c94af37f61ad9c0477a7e"
+    },
+    {
+      "path": "bin/grid.mjs",
+      "blob": "6b745b31134d8179c24bda979bd3b7dbb106edbe"
+    },
+    {
+      "path": "bin/report.mjs",
+      "blob": "c3726486f3a819c7fda7b606be86fcf5eae34474"
+    },
+    {
+      "path": "bin/review.mjs",
+      "blob": "442f40ac70d865efcffe135716ba3419e6f3bfeb"
+    },
+    {
+      "path": "bin/run.mjs",
+      "blob": "75d2afa405d9ce76c73f1bb0695f9f92f431c7c8"
+    },
+    {
+      "path": "bin/trial.mjs",
+      "blob": "5803b9004fb61e3c7fbee4de2840a89caf0b05b5"
+    },
+    {
+      "path": "docs/code-quality.md",
+      "blob": "5f9f94be057a5c1a6b6c372b72860c904cac39b6"
+    },
+    {
+      "path": "docs/operator-guide.md",
+      "blob": "030f73d50f1ff5170a8b4c0728bc76575cc8586c"
+    },
+    {
+      "path": "docs/spec-backed-2-plan.md",
+      "blob": "64850da2f58858ff87edb7d37f2126c8be17ca7d"
+    },
+    {
+      "path": "docs/spec-backed-3-plan.md",
+      "blob": "a521469ff73a718dac0147e239f83c39871a3f91"
+    },
+    {
+      "path": "docs/spec-backed-plan.md",
+      "blob": "c9ef633943885635e3342e9dff6d1b2080379fb3"
+    },
+    {
+      "path": "lib/answers-list.mjs",
+      "blob": "340be3bd855e7aaa7925ffb5ad875a8f42d6f585"
+    },
+    {
+      "path": "lib/cards.mjs",
+      "blob": "b8bd1bb28b16fca285b54db1ee0f04f4ad62daa9"
+    },
+    {
+      "path": "lib/catalog.mjs",
+      "blob": "b9acd7e51717b461af51985476b0329f63c2f688"
+    },
+    {
+      "path": "lib/grid-file.mjs",
+      "blob": "99fa4e723ad06eb2607ab36ec2642ba6e47fdb37"
+    },
+    {
+      "path": "lib/phase.mjs",
+      "blob": "a4c00333e555a2ba79a91ab0db8687aa9b02e973"
+    },
+    {
+      "path": "lib/report-review.mjs",
+      "blob": "a04d4700d37da0e99f0d1e854c63e6119acbf0f3"
+    },
+    {
+      "path": "lib/report-specs.mjs",
+      "blob": "2833a89cfce62163fd03437a6efc05d5280faa7b"
+    },
+    {
+      "path": "lib/review-grid.mjs",
+      "blob": "69755439fd007faed1c10c8033ac5b9d18f803de"
+    },
+    {
+      "path": "lib/stats.mjs",
+      "blob": "45ad464483838052e9e4024b3266670f7682e9c4"
+    },
+    {
+      "path": "lib/trial.mjs",
+      "blob": "2325ed8896782f4f50295a21fb5e73d7b2370321"
+    },
+    {
+      "path": "openspec/changes/prepare-spec-backed-3/.openspec.yaml",
+      "blob": "627f6011d88aa0fe906f0195d6e14510b371c8b6"
+    },
+    {
+      "path": "openspec/changes/prepare-spec-backed-3/decisions.md",
+      "blob": "4147e324adf78e46aaa767a85bfdfa3fb74370b4"
+    },
+    {
+      "path": "openspec/changes/prepare-spec-backed-3/depends-on.json",
+      "blob": "589930f21c110be0724ae0713a93546f62b784d7"
+    },
+    {
+      "path": "openspec/changes/prepare-spec-backed-3/design.md",
+      "blob": "895e0f3c476e2227ee4d07ab0039c101b6aa716c"
+    },
+    {
+      "path": "openspec/changes/prepare-spec-backed-3/proposal.md",
+      "blob": "de7fa7e98e4dc79cd513840fa34fb051ccf4a602"
+    },
+    {
+      "path": "openspec/changes/prepare-spec-backed-3/specs/answer-review/spec.md",
+      "blob": "00f9ed535945e780e6cfc73be6b724138e582da9"
+    },
+    {
+      "path": "openspec/changes/prepare-spec-backed-3/specs/eval-report/spec.md",
+      "blob": "69dd4ec587d2b29f4821fdda862892bf71eb6166"
+    },
+    {
+      "path": "openspec/changes/prepare-spec-backed-3/specs/operator-guide/spec.md",
+      "blob": "8141c7075a6819ef1d44cd75294436ccc70cfcdd"
+    },
+    {
+      "path": "openspec/changes/prepare-spec-backed-3/specs/problem-count/spec.md",
+      "blob": "f02a46c096814ac5a32c0d164f29afed534a833d"
+    },
+    {
+      "path": "openspec/changes/prepare-spec-backed-3/specs/run-driver/spec.md",
+      "blob": "71fd207dff886b00636bb2ba4db0259338791b58"
+    },
+    {
+      "path": "openspec/changes/prepare-spec-backed-3/specs/runner-lifecycle/spec.md",
+      "blob": "317eff6d938ed55a73a18de2d539aba077f47738"
+    },
+    {
+      "path": "openspec/changes/prepare-spec-backed-3/specs/task-catalog/spec.md",
+      "blob": "50217b5a32fab057fa1027bc8c0e07d75a025548"
+    },
+    {
+      "path": "openspec/changes/prepare-spec-backed-3/tasks.md",
+      "blob": "b17d45ad1b541b776b4961c3c5fa3f53b9a0754b"
+    },
+    {
+      "path": "phases/spec-backed-2-control.json",
+      "blob": null
+    },
+    {
+      "path": "phases/spec-backed-2.json",
+      "blob": null
+    },
+    {
+      "path": "phases/spec-backed-3-control.json",
+      "blob": "3abff856b1123a8358084c980230eafebc2c9578"
+    },
+    {
+      "path": "phases/spec-backed-3.json",
+      "blob": "650b355c11ee949c0fc6094cefb4862d36d6d15c"
+    },
+    {
+      "path": "test/answers-list.test.mjs",
+      "blob": "039b7d0a0d269e82950c2d5c21363023897e1340"
+    },
+    {
+      "path": "test/cards.test.mjs",
+      "blob": "287bff7bd01f504619e7598c9cc682c756701681"
+    },
+    {
+      "path": "test/established-kind.test.mjs",
+      "blob": "93db93e79dd09d392289d7f93fc6d7f36add7f32"
+    },
+    {
+      "path": "test/focus-against.test.mjs",
+      "blob": "ead5ba0a4f5f81b01f124b93685ffdfbf8708852"
+    },
+    {
+      "path": "test/grid-command.test.mjs",
+      "blob": "31e8cfe2c576f0f9016cd738af2a226bf2c520b5"
+    },
+    {
+      "path": "test/grid-file.test.mjs",
+      "blob": "1fc9e5ac5c45295e1149d2e21a4bd831c9600943"
+    },
+    {
+      "path": "test/living-specs.test.mjs",
+      "blob": "00aa743563f8b4a8ad0dee79b44b60c01d27fd0e"
+    },
+    {
+      "path": "test/operator-guide.test.mjs",
+      "blob": "8301b9fcafb95e18b5eefe61ca629a4699d9da73"
+    },
+    {
+      "path": "test/phase-keys.test.mjs",
+      "blob": "4c8a1ca079c0706340494bd3d96865a554c81370"
+    },
+    {
+      "path": "test/report-review.test.mjs",
+      "blob": "5f17639a763ee257f26c2cda2def90fe982d3074"
+    },
+    {
+      "path": "test/report-specs.test.mjs",
+      "blob": "b7bccc6cd744385fa9848614f3fb7e596733e129"
+    },
+    {
+      "path": "test/review-grid.test.mjs",
+      "blob": "fad4ff12932bdefbcb437cedba6dd7beff3eda4c"
+    },
+    {
+      "path": "test/review-widen.test.mjs",
+      "blob": "c60b21348e312a1858672316bcd2d5fd48384eee"
+    },
+    {
+      "path": "test/spec-backed-2.test.mjs",
+      "blob": "8753b522bc219f1312c697e499a3f2833edcffc7"
+    },
+    {
+      "path": "test/spec-backed-3.test.mjs",
+      "blob": "297c527b8d998935d4de4e6d85ceed8e9fc0c477"
+    },
+    {
+      "path": "test/summary-clean.test.mjs",
+      "blob": "68a0e8fe119fad3be3f992cf176723b9fda09e8b"
+    },
+    {
+      "path": "test/trial.test.mjs",
+      "blob": "a81e8b4cd4f5cc11407e918e7cbeeb7eff28fba7"
+    }
+  ]
+}

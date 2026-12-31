@@ -1,0 +1,24 @@
+{
+  "schema": "interlock.depends-on/1",
+  "dependsOn": [
+    {
+      "change": "add-answer-review",
+      "why": "the grid runs that change's probes through runProbes and reads its review records; three requirements are added beside its own, and its two runner-lifecycle requirements are widened with every scenario kept",
+      "recordedAt": "2026-12-30T09:54:38.315Z",
+      "specs": [
+        {
+          "path": "specs/answer-review/spec.md",
+          "sha256": "e3b6e3c3f23e1ce0e22aeb22f1b956c6468301e0bd9773aeaca15eed21a23228"
+        },
+        {
+          "path": "specs/results-summary/spec.md",
+          "sha256": "8a8d2376d503c0f7550a3b89bb4d626c64686d7383dec43f652e24c619cdc239"
+        },
+        {
+          "path": "specs/runner-lifecycle/spec.md",
+          "sha256": "1968e575a1bede1f4702b2ab072862bfc3c0750ce4e204e3750eecc75912d07a"
+        }
+      ]
+    }
+  ]
+}

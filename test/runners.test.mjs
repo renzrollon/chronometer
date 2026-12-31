@@ -274,3 +274,147 @@ describe('vitest adapter', () => {
     assert.deepEqual(out.tests, [{ name: 'test/a.test.ts > a', passed: true }])
   })
 })
+
+// `failures` (answer-review: An assertion is told by the kind of error).
+//
+// The TAP below is what `node --test --test-reporter=tap` prints (Node 26.12.1) for throwaway tests,
+// with paths, durations and most stack lines taken out.
+const notOk = (number, name, keys, indent = '') => [
+  `# Subtest: ${name}`,
+  `not ok ${number} - ${name}`,
+  '  ---',
+  "  type: 'test'",
+  "  location: '/x/t.test.mjs:1:1'",
+  ...keys.map((line) => `  ${line}`),
+  '  ...'
+].map((line) => indent + line)
+
+const asserted = (error, extra = []) => [
+  "failureType: 'testCodeFailure'",
+  ...error,
+  "code: 'ERR_ASSERTION'",
+  "name: 'AssertionError'",
+  ...extra,
+  'stack: |-',
+  '  TestContext.<anonymous> (file:///x/t.test.mjs:1:1)'
+]
+
+const didNotLoad = (number, file, output) => [
+  ...output.map((line) => `# ${line}`),
+  ...notOk(number, file, ["failureType: 'testCodeFailure'", 'exitCode: 1', 'signal: ~', "error: 'test failed'", "code: 'ERR_TEST_FAILURE'"])
+]
+
+const FAILING_TAP = [
+  'TAP version 13',
+  ...didNotLoad(1, 'broken.test.mjs', [
+    'node:internal/modules/esm/resolve:241',
+    '    throw new ERR_MODULE_NOT_FOUND(',
+    '          ^',
+    "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/x/nope.mjs' imported from /x/broken.test.mjs",
+    '    at finalizeResolution (node:internal/modules/esm/resolve:241:11)',
+    "  code: 'ERR_MODULE_NOT_FOUND',",
+    '}',
+    'Node.js v26.12.1'
+  ]),
+  ...didNotLoad(2, 'torn.test.mjs', ['file:///x/torn.test.mjs:1', 'export const = 1', '             ^', "SyntaxError: Unexpected token '='", 'Node.js v26.12.1']),
+  ...notOk(3, 'plain equal', asserted(['error: |-', '  Expected values to be strictly equal:', '  ', '  1 !== 2', '  '], ['expected: 2', 'actual: 1', "operator: 'strictEqual'"])),
+  ...notOk(4, 'own message', asserted(['error: |-', '  the second request is accepted', '  ', '  200 !== 422', '  '], ['expected: 422', 'actual: 200'])),
+  ...notOk(5, 'rejects', asserted(["error: 'Missing expected rejection.'"], ["operator: 'rejects'"])),
+  ...notOk(6, 'type error', ["failureType: 'testCodeFailure'", `error: "Cannot read properties of null (reading 'x')"`, "code: 'ERR_TEST_FAILURE'", "name: 'TypeError'"]),
+  ...notOk(7, 'imitation', [
+    "failureType: 'testCodeFailure'",
+    'error: |-',
+    '  boom',
+    "  code: 'ERR_ASSERTION'",
+    "  name: 'AssertionError'",
+    "  failureType: 'testCodeFailure'",
+    "code: 'ERR_TEST_FAILURE'"
+  ]),
+  '# Subtest: hooked',
+  ...notOk(1, 'behind a hook', ["failureType: 'hookFailed'", 'error: |-', '  in the hook', '  ', "code: 'ERR_ASSERTION'", "name: 'AssertionError'"], '    '),
+  '    1..1',
+  'not ok 8 - hooked',
+  '  ---',
+  "  type: 'suite'",
+  "  failureType: 'subtestsFailed'",
+  "  error: '1 subtest failed'",
+  "  code: 'ERR_TEST_FAILURE'",
+  '  ...',
+  '# Subtest: group',
+  ...notOk(1, 'nested equal', asserted(["error: 'nested says no'"]), '    '),
+  '    1..1',
+  'not ok 9 - group',
+  '  ---',
+  "  type: 'suite'",
+  "  failureType: 'subtestsFailed'",
+  "  error: '1 subtest failed'",
+  "  code: 'ERR_TEST_FAILURE'",
+  '  ...',
+  ...notOk(10, 'slow', ["failureType: 'testTimeoutFailure'", "error: 'test timed out after 20ms'", "code: 'ERR_TEST_FAILURE'"]),
+  'not ok 11 - later # TODO',
+  'ok 12 - fine',
+  '1..12'
+].join('\n')
+
+describe('node-test failures', () => {
+  it('gives each failing test parse names its reason, and tells an assertion by the keys of its block', () => {
+    const got = nodeTest.failures({ stdout: FAILING_TAP })
+    assert.deepEqual(got.map((f) => f.name), nodeTest.parse({ stdout: FAILING_TAP }).tests.filter((t) => !t.passed).map((t) => t.name))
+    assert.deepEqual(got.map((f) => [f.name, f.assertion, f.reason]), [
+      ['broken.test.mjs', false, "Error [ERR_MODULE_NOT_FOUND]: Cannot find module '/x/nope.mjs' imported from /x/broken.test.mjs"],
+      ['torn.test.mjs', false, "SyntaxError: Unexpected token '='"],
+      ['plain equal', true, 'Expected values to be strictly equal:'],
+      ['own message', true, 'the second request is accepted'],
+      ['rejects', true, 'Missing expected rejection.'],
+      ['type error', false, "Cannot read properties of null (reading 'x')"],
+      ['imitation', false, 'boom'],
+      ['behind a hook', false, 'in the hook'],
+      ['nested equal', true, 'nested says no'],
+      ['slow', false, 'test timed out after 20ms']
+    ])
+  })
+
+  it('gives none for a run with no failing test', () => {
+    assert.deepEqual(nodeTest.failures({ stdout: 'TAP version 13\nok 1 - a\n1..1\n' }), [])
+  })
+})
+
+describe('vitest failures', () => {
+  const projectDir = join(root, 'co7')
+  const stack = (head) => `${head}\n    at /x/test/a.test.ts:3:5\n    at /x/node_modules/vitest/run.js:1:1`
+  const failed = (title, ...failureMessages) => ({ ...assertion(title, 'failed'), failureMessages })
+
+  it('gives each failing test parse names its reason, and tells an assertion by the error name every message begins with', () => {
+    const reportFile = report('failures.json', {
+      testResults: [
+        fileEntry(projectDir, 'test/a.test.ts', 'failed', [
+          assertion('fine', 'passed'),
+          assertion('later', 'skipped'),
+          failed('expect', stack('AssertionError: expected 1 to be 2 // Object.is equality')),
+          failed('own message', stack('AssertionError: the second request is accepted: expected 200 to be 422')),
+          failed('node assert', stack('AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n\n1 !== 2')),
+          failed('type error', stack("TypeError: Cannot read properties of null (reading 'x')")),
+          failed('imitation', stack('Error: AssertionError: expected 1 to be 2')),
+          failed('two, one of them no assertion', stack('AssertionError: expected 1 to be 2'), stack('TypeError: x is not a function'))
+        ]),
+        { ...fileEntry(projectDir, 'test/broken.test.ts', 'failed', []), message: 'Cannot find module ../src/missing\n    at /x/a.js:1:1' }
+      ]
+    })
+    const args = { reportFile, files: ['test/a.test.ts', 'test/broken.test.ts'], projectDir }
+    const got = vitest.failures(args)
+    assert.deepEqual(got.map((f) => f.name), vitest.parse(args).tests.filter((t) => !t.passed).map((t) => t.name))
+    assert.deepEqual(got.map((f) => [f.name, f.assertion, f.reason]), [
+      ['test/a.test.ts > expect', true, 'AssertionError: expected 1 to be 2 // Object.is equality'],
+      ['test/a.test.ts > own message', true, 'AssertionError: the second request is accepted: expected 200 to be 422'],
+      ['test/a.test.ts > node assert', true, 'AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:'],
+      ['test/a.test.ts > type error', false, "TypeError: Cannot read properties of null (reading 'x')"],
+      ['test/a.test.ts > imitation', false, 'Error: AssertionError: expected 1 to be 2'],
+      ['test/a.test.ts > two, one of them no assertion', false, 'AssertionError: expected 1 to be 2'],
+      ['test/broken.test.ts', false, 'Cannot find module ../src/missing']
+    ])
+  })
+
+  it('gives none for a report that cannot be read', () => {
+    assert.deepEqual(vitest.failures({ reportFile: join(root, 'missing.json'), files: ['test/a.test.ts'], projectDir }), [])
+  })
+})

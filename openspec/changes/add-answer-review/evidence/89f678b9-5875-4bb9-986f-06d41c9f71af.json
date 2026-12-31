@@ -1,0 +1,191 @@
+{
+  "schema": "interlock.run-evidence/1",
+  "runId": "89f678b9-5875-4bb9-986f-06d41c9f71af",
+  "change": "add-answer-review",
+  "base": "e7ff4f922dd0adc032b43f411c70e4f469c7e9ec",
+  "writtenAt": "2026-12-30T10:42:55.253Z",
+  "cliVersion": "1.28.1",
+  "review": false,
+  "strict": false,
+  "verify": {
+    "unit": {
+      "status": "green",
+      "exitCode": 0,
+      "counts": {
+        "total": 2294,
+        "passed": 2276,
+        "failed": 0,
+        "skipped": 18
+      }
+    },
+    "typecheck": null,
+    "lint": null,
+    "build": null,
+    "e2e": null
+  },
+  "redProof": {
+    "red": 10,
+    "passes": 0,
+    "notShown": 0,
+    "couldNotRun": 0,
+    "unproven": 0
+  },
+  "paths": [
+    {
+      "path": "CHANGELOG.md",
+      "blob": "719dd0a1c84205d2504f4465681cabb408afbea8"
+    },
+    {
+      "path": "README.md",
+      "blob": "fce1b0feb65a9801913b9f128d34ff342e2b0a1f"
+    },
+    {
+      "path": "bin/clean.mjs",
+      "blob": "b1c7d6035e35fc9ff07222d0af60084fefa34bed"
+    },
+    {
+      "path": "bin/judge.mjs",
+      "blob": "bd42857a5f7a0a068ed10ede0c9ac8bcdf2a0047"
+    },
+    {
+      "path": "bin/review.mjs",
+      "blob": "d2a3b9a622411c675086b25f77dd2e7c7f825b72"
+    },
+    {
+      "path": "bin/summary.mjs",
+      "blob": "883e114fd8956f4fcb81376d2e3f4e374d37126f"
+    },
+    {
+      "path": "docs/code-quality.md",
+      "blob": "634f8d970026b6510c2b9e2f1659d50f8ee644ff"
+    },
+    {
+      "path": "docs/operator-guide.md",
+      "blob": "ddeae4b0e64ec22a7dcc08b6f2cb83a72732e04b"
+    },
+    {
+      "path": "judge/review/reviewer.md",
+      "blob": "88d9bd65f88eb0b69158ec9e1a9d69c6a7374512"
+    },
+    {
+      "path": "judge/review/second-reader.md",
+      "blob": "e8237d41002321f8313c6e10525418bbc690ebfe"
+    },
+    {
+      "path": "lib/checklist.mjs",
+      "blob": "74c2aab00587fb7f730c7e99e12d4ff31e055329"
+    },
+    {
+      "path": "lib/hidden-imports.mjs",
+      "blob": "6a8bfeb672d0bbadb0022d0680e0f0ff48343f0a"
+    },
+    {
+      "path": "lib/judge-prep.mjs",
+      "blob": "7d74b5fe77da011444ce184cf7bc3d890532a878"
+    },
+    {
+      "path": "lib/probe.mjs",
+      "blob": "4623cd2ee0ec0a53cdd3058fe5f53042caedd29c"
+    },
+    {
+      "path": "lib/review-file.mjs",
+      "blob": "feffbbe40d2e1822a7e2f140e4396908fbf60058"
+    },
+    {
+      "path": "lib/review-prep.mjs",
+      "blob": "59d7cea194c7af61c18a495bdddec89fed2de7a0"
+    },
+    {
+      "path": "lib/review-tree.mjs",
+      "blob": "85804a681b5fa73d83667bf5b7c96c984ea853f1"
+    },
+    {
+      "path": "lib/runners/index.mjs",
+      "blob": "d45edf8ac0cdb91d98348a2725880964faf6fff3"
+    },
+    {
+      "path": "lib/runners/node-test.mjs",
+      "blob": "d2f6e60f018ad0c1d576ccc68b07302574dec44e"
+    },
+    {
+      "path": "lib/runners/vitest.mjs",
+      "blob": "4286542818f504fb5aa4ce4da6947a528b0c9f56"
+    },
+    {
+      "path": "openspec/changes/add-answer-review/.openspec.yaml",
+      "blob": "627f6011d88aa0fe906f0195d6e14510b371c8b6"
+    },
+    {
+      "path": "openspec/changes/add-answer-review/decisions.md",
+      "blob": "b201522cc5f86a611b1e2513c8be8606a4a734fd"
+    },
+    {
+      "path": "openspec/changes/add-answer-review/design.md",
+      "blob": "19e665429d398fe520d2ffef1ffa76451f2b335a"
+    },
+    {
+      "path": "openspec/changes/add-answer-review/proposal.md",
+      "blob": "0c6d2de65986293b99f75cbcf39f6486c669865d"
+    },
+    {
+      "path": "openspec/changes/add-answer-review/specs/answer-review/spec.md",
+      "blob": "d6207d1872fd81a8ec5c7698759b7c3554c412ca"
+    },
+    {
+      "path": "openspec/changes/add-answer-review/specs/results-summary/spec.md",
+      "blob": "fb922d3eaa485fcd03eee1388700a7c8323922aa"
+    },
+    {
+      "path": "openspec/changes/add-answer-review/specs/runner-lifecycle/spec.md",
+      "blob": "bee772352d637641ac3bc3f6679704448dec9abf"
+    },
+    {
+      "path": "openspec/changes/add-answer-review/tasks.md",
+      "blob": "4c63dabf582c8d28e07631f8745bba0b77bf228e"
+    },
+    {
+      "path": "openspec/changes/prepare-spec-backed-3/specs/runner-lifecycle/spec.md",
+      "blob": "207e78bb93527a65aa0a0387f60bc09944b0a135"
+    },
+    {
+      "path": "test/checklist.test.mjs",
+      "blob": "1ed29caea31b03b8f34ae8c30b5a59029cf5718b"
+    },
+    {
+      "path": "test/hidden-imports.test.mjs",
+      "blob": "2a59106fbd1cc4f20527586fba01a52e8e7e778c"
+    },
+    {
+      "path": "test/probe.test.mjs",
+      "blob": "5a23cd30161e9d044531d2141aa6aae9b7d8531c"
+    },
+    {
+      "path": "test/review-command.test.mjs",
+      "blob": "2d5c70c1a22a0e5217520506c2b57e741388924c"
+    },
+    {
+      "path": "test/review-file.test.mjs",
+      "blob": "8aeea1b2d97da7e27c5d03246580807f11f47e9d"
+    },
+    {
+      "path": "test/review-prep.test.mjs",
+      "blob": "30640c389ec003fbc6909d85694b0d9bd4a49419"
+    },
+    {
+      "path": "test/review-tree.test.mjs",
+      "blob": "dfdc6d4965e989e3a25fc5df0c703d731ee7b22d"
+    },
+    {
+      "path": "test/runners.test.mjs",
+      "blob": "0e6dcc07c5d4460541838af58c25c4035234a8f6"
+    },
+    {
+      "path": "test/summary-clean.test.mjs",
+      "blob": "f539bb493344cd122f892af51ab02f161554e390"
+    },
+    {
+      "path": "test/summary-review.test.mjs",
+      "blob": "a74fe2f3260bfa0459101820b691981e321cdb6e"
+    }
+  ]
+}
