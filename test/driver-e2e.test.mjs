@@ -20,6 +20,10 @@
 //               a usage limit in a claude step and in a shell step stops the
 //               phase with exit 75 and no row; a shell step whose transcript
 //               only names a limit is stalled as usual
+//   e2e-refused-token, e2e-overloaded, e2e-shell-refused-token, e2e-shell-no-connection
+//               the API refuses the token, is overloaded or cannot be reached: the phase stops with
+//               no row for that cell, exit 1 for the token and 75 for the others, and the next start
+//               makes the cell
 //   e2e-no-contract  a task without contract.md is refused at precondition 1
 //   e2e-opsx    arms shaped like arms/openspec (discovery, a resumed planning pair, a repeat
 //               taken from the shipped arm.json, a task list): the recipe's loop end to end, and
@@ -242,6 +246,10 @@ printf '%s\\n' "$CHRONOMETER_TARGET" "$CHRONOMETER_TARGET_RUNNER" "$CHRONOMETER_
   'fx-api-error': { steps: [claudeStep('api-error')] },
   'fx-usage-limit': { steps: [claudeStep('usage-limit')] },
   'fx-shell-usage-limit': { steps: [shellClaude('usage-limit')] },
+  'fx-refused-token': { steps: [claudeStep('refused-token')] },
+  'fx-overloaded': { steps: [claudeStep('overloaded')] },
+  'fx-shell-refused-token': { steps: [shellClaude('refused-token')] },
+  'fx-shell-no-connection': { steps: [shellClaude('no-connection')] },
   'fx-shell-prose-limit': { steps: [shellStep('prose-limit')] },
 }
 
@@ -836,55 +844,80 @@ describe('driver end to end', { timeout: 600_000 }, () => {
   })
 
   describe('harness failures', () => {
-    const PHASE = 'e2e-harness'
-    const ARM_NAMES = ['fx-bad-setup', 'fx-spawn', 'fx-subtype', 'fx-deny', 'fx-safety-deny', 'fx-api-error']
+    // Two arms a phase: with a cell still open, two failures in a row would stop the driver.
+    const PAIRS = [['fx-plain', 'fx-spawn'], ['fx-subtype', 'fx-deny'], ['fx-safety-deny', 'fx-api-error']]
+    const phaseOf = arm => `e2e-harness-${PAIRS.findIndex(pair => pair.includes(arm)) + 1}`
     before(() => {
-      runPhase(env, writePhase(env, PHASE, ARM_NAMES))
+      for (const pair of PAIRS) runPhase(env, writePhase(env, phaseOf(pair[0]), pair))
     }, { timeout: 300_000 })
 
-    test('a non-zero setup.sh is "setup: exit 1" and no step spawns', () => {
-      const row = rowOf(env, PHASE, 'fx-bad-setup')
-      assert.equal(row.status, 'harness_failure')
-      assert.match(row.reason, /^setup: exit 1/)
-      assert.deepEqual(row.steps ?? [], [])
-      assert.equal(
-        stubCalls(env).filter(c => c.prompt?.includes('[[stub:plain]]')).length,
-        0,
-        'the claude step of the failed-setup arm never spawned',
-      )
+    test('a setup.sh that fails stops the phase with exit 75 and no row, no step spawns, and the next start tries the cell again', () => {
+      const PHASE = 'e2e-harness-setup'
+      const rows = () => ledger(env).filter(r => r.phase === PHASE).map(row => [row.arm, row.status])
+      const phasePath = writePhase(env, PHASE, ['fx-plain', 'fx-bad-setup', 'fx-safety-deny'])
+      for (const start of [1, 2]) {
+        const result = node(env, RUN, [phasePath])
+        assert.equal(result.status, 75, `start ${start}: ${result.stdout?.slice(-1500)}\n${result.stderr?.slice(-1500)}`)
+        const [, log] = result.stdout.match(/^failed setup at T1\/fx-bad-setup\/1: setup\.sh exited 1; its output is in (\S+setup\.log)$/m) ?? assert.fail(result.stdout)
+        assert.ok(existsSync(log), log)
+        assert.match(result.stdout, /no step had started, so nothing was spent/)
+        assert.deepEqual(rows(), [['fx-plain', 'ok']], 'the first cell keeps its row, the second has none and the third is not started')
+      }
+      assert.deepEqual(callsOf(env, 'fx-bad-setup'), [], 'no claude step of the failed setup spawned')
+      const left = abandonedRuns({ runsDir: join(env.root, 'runs'), rows: ledger(env), phaseId: PHASE })
+      assert.deepEqual(left.map(run => run.spendUsd), [0, 0])
     })
 
     test('a stub that exits before its first event is "spawn"', () => {
-      const row = rowOf(env, PHASE, 'fx-spawn')
+      const row = rowOf(env, phaseOf('fx-spawn'), 'fx-spawn')
       assert.equal(row.status, 'harness_failure')
       assert.match(row.reason, /^spawn/)
     })
 
     test('an unknown result subtype is "subtype" with the raw value kept', () => {
-      const row = rowOf(env, PHASE, 'fx-subtype')
+      const row = rowOf(env, phaseOf('fx-subtype'), 'fx-subtype')
       assert.equal(row.status, 'harness_failure')
       assert.match(row.reason, /^subtype: fixture_unknown_subtype at step \d+$/)
       assert.equal(row.steps[0].subtype, 'fixture_unknown_subtype')
     })
 
     test('permission_denials under bypass is "permission"', () => {
-      const row = rowOf(env, PHASE, 'fx-deny')
+      const row = rowOf(env, phaseOf('fx-deny'), 'fx-deny')
       assert.equal(row.status, 'harness_failure')
       assert.match(row.reason, /^permission: 2 denials at step \d+$/)
     })
 
     test('a denial by Claude Code\'s own safety check is no harness failure, and is still counted', () => {
-      const row = rowOf(env, PHASE, 'fx-safety-deny')
+      const row = rowOf(env, phaseOf('fx-safety-deny'), 'fx-safety-deny')
       assert.notEqual(row.status, 'harness_failure', row.reason)
       assert.doesNotMatch(String(row.reason ?? ''), /^permission/)
       assert.equal(row.steps[0].permissionDenials, 1)
     })
 
-    test('a success result that carries is_error is "subtype", never a scored ok row', () => {
-      const row = rowOf(env, PHASE, 'fx-api-error')
+    test('a success result that carries is_error with a status of 400 is "subtype", never a scored ok row', () => {
+      const row = rowOf(env, phaseOf('fx-api-error'), 'fx-api-error')
       assert.equal(row.status, 'harness_failure')
-      assert.match(row.reason, /^subtype: success with is_error at step \d+ \(api_error_status 401\)$/)
+      assert.match(row.reason, /^subtype: success with is_error at step \d+ \(api_error_status 400\)$/)
       assert.equal(row.steps[0].subtype, 'success')
+    })
+
+    test('two in a row stop the driver with exit 1 while a cell is open, both keep their row, and the next start makes the rest', () => {
+      const PHASE = 'e2e-harness-repeated'
+      const rows = () => ledger(env).filter(r => r.phase === PHASE).map(row => [row.arm, row.status])
+      const phasePath = writePhase(env, PHASE, ['fx-spawn', 'fx-subtype', 'fx-plain'])
+      const first = node(env, RUN, [phasePath])
+      assert.equal(first.status, 1, `stdout: ${first.stdout?.slice(-1500)}\nstderr: ${first.stderr?.slice(-1500)}`)
+      assert.match(first.stdout, /^stopping: the last 2 runs ended as harness_failure, the last one with "subtype: fixture_unknown_subtype at step 1"\. Both have a row and are not made again\. 1 cell is still open/m)
+      const failed = [['fx-spawn', 'harness_failure'], ['fx-subtype', 'harness_failure']]
+      assert.deepEqual(rows(), failed)
+      runPhase(env, phasePath)
+      assert.deepEqual(rows(), [...failed, ['fx-plain', 'ok']])
+    })
+
+    test('a run between two failures starts the count again', () => {
+      const PHASE = 'e2e-harness-apart'
+      runPhase(env, writePhase(env, PHASE, ['fx-spawn', 'fx-plain', 'fx-subtype', 'fx-safety-deny']))
+      assert.equal(ledger(env).filter(r => r.phase === PHASE).length, 4)
     })
   })
 
@@ -944,7 +977,7 @@ describe('driver end to end', { timeout: 600_000 }, () => {
       assert.equal(ledger(env).filter(r => r.phase === SHELL_PHASE).length, 0)
     })
 
-    test('a shell step whose last transcript message only names a limit, after a retried one, is stalled as "shell: exit 3"', () => {
+    test('a shell step whose last transcript message only names a limit, after a limit and a missing connection it went past, is stalled as "shell: exit 3"', () => {
       const PROSE_PHASE = 'e2e-shell-prose-limit'
       runPhase(env, writePhase(env, PROSE_PHASE, ['fx-shell-prose-limit']))
       const row = rowOf(env, PROSE_PHASE, 'fx-shell-prose-limit')
@@ -952,6 +985,50 @@ describe('driver end to end', { timeout: 600_000 }, () => {
       assert.match(row.reason, /^shell: exit 3 at step 1$/)
       assert.equal(row.steps[0].exitCode, 3)
     })
+  })
+
+  // Each would end every later run the same way, so the phase stops as at a usage limit. A run of
+  // fx-plain goes first and keeps its row; the file stub-api-well is the cure.
+  describe('an API error that says nothing about the arm', () => {
+    const TOKEN = /^stopping: the run in progress gets no ledger row; the API refused the token in CLAUDE_CODE_OAUTH_TOKEN, and waiting does not cure that: set a new token and start the same command again$/m
+    const WAIT = /^stopping: the run in progress gets no ledger row; start the same command again once the API answers again$/m
+    for (const [arm, code, said, advice] of [
+      ['fx-refused-token', 1, 'refused token at T1/fx-refused-token/1 step 1: Failed to authenticate. API Error: 401 OAuth access token has expired', TOKEN],
+      ['fx-overloaded', 75, 'server error at T1/fx-overloaded/1 step 1: API Error: Repeated 529 Overloaded errors.', WAIT],
+      ['fx-shell-refused-token', 1, 'refused token at T1/fx-shell-refused-token/1 step 1: Failed to authenticate. API Error: 401', TOKEN],
+      ['fx-shell-no-connection', 75, 'no connection at T1/fx-shell-no-connection/1 step 1: API Error: Connection refused', WAIT],
+    ]) {
+      test(`${arm} in the second cell stops the phase with exit ${code} and no row, and the next start makes that cell`, () => {
+        const PHASE = arm.replace('fx-', 'e2e-')
+        const rows = () => ledger(env).filter(r => r.phase === PHASE)
+        const well = join(env.home, 'stub-api-well')
+        const workRoot = join(env.base, `${PHASE}-work`)
+        mkdirSync(workRoot, { recursive: true })
+        const phasePath = writePhase(env, PHASE, ['fx-plain', arm], { workRoot })
+        const first = node(env, RUN, [phasePath])
+        assert.equal(first.status, code, `stdout: ${first.stdout?.slice(-1500)}\nstderr: ${first.stderr?.slice(-1500)}`)
+        assert.ok(first.stdout.includes(said), first.stdout)
+        assert.match(first.stdout, advice)
+        assert.deepEqual(rows().map(row => [row.arm, row.status]), [['fx-plain', 'ok']], 'the first cell keeps its row and the second has none')
+
+        const [call] = callsOf(env, arm)
+        assert.ok(!existsSync(call.cfg), 'the config directory was removed')
+        assert.deepEqual(readdirSync(workRoot).filter(name => name.startsWith('work-')), [], 'no work-* entry remains under the work root')
+        const [left] = abandonedRuns({ runsDir: join(env.root, 'runs'), rows: ledger(env), phaseId: PHASE })
+        assert.ok(left.reason.startsWith(said), left.reason)
+        assert.equal(typeof left.spendUsd, 'number')
+        assert.equal(left.lowerBound, false, 'the spend was read before the config directory went')
+
+        writeFileSync(well, '')
+        try {
+          const second = runPhase(env, phasePath)
+          assert.match(second.stdout, /, 1 abandoned run without a row included/)
+        } finally {
+          rmSync(well, { force: true })
+        }
+        assert.deepEqual(rows().map(row => [row.arm, row.status]), [['fx-plain', 'ok'], [arm, 'ok']])
+      })
+    }
   })
 
   // comparison-run "A signal that ends the command ends what it started": a terminal and bin/compare.mjs
@@ -1851,11 +1928,12 @@ exec '${process.execPath}' '${join(STUB_BIN, 'claude')}' -p --output-format stre
       }
     })
 
-    test('a run that ends in its setup, before or after the baseline commit, records the state, and the phase resumes', () => {
+    test('a run whose work directory cannot be built records the state, and the phase resumes', () => {
       const ARM = 'ls-gamma'
       const ENDS = 'gx-setup-end'
       const aside = join(base, 'gx-snapshot-aside')
-      writeArm(env.root, ARM, { setupBody: `#!/bin/sh\nset -e\nmv '${snapshotDir}' '${aside}'\nexit 1\n`, steps: [claudeStep('plain')] })
+      // The first run's setup takes the snapshot away, so that the second one has nothing to be built from.
+      writeArm(env.root, ARM, { setupBody: `#!/bin/sh\nset -e\nmv '${snapshotDir}' '${aside}'\n`, steps: [claudeStep('plain')] })
       const phase = writePhase(env, ENDS, [ARM], { tasks: [GX_TASK], repetitions: 2, livingSpecsFor: [], graderRules: 2 })
       try {
         runPhase(env, phase)
@@ -1864,8 +1942,7 @@ exec '${process.execPath}' '${join(STUB_BIN, 'claude')}' -p --output-format stre
       }
       const rows = ledger(env).filter(row => row.phase === ENDS)
       assert.equal(rows.length, 2)
-      const [exited, unbuilt] = rows
-      assert.equal(exited.reason, 'setup: exit 1')
+      const [, unbuilt] = rows
       assert.match(unbuilt.reason, /^setup: the work directory could not be built/)
       assert.equal(unbuilt.baseline, null)
       assert.deepEqual(rows.map(row => row.livingSpecs), [recorded('withheld'), recorded('withheld')])

@@ -4,12 +4,13 @@
 //   node bin/report.mjs <phase-id | phases/<id>.json> [--seed N] [--partial] [--ledger FILE]
 //                       [--runs-dir DIR] [--labels FILE] [--out DIR] [--stdout]
 //
-//   renderReport({ rows, phase, seed, judged, measures, control, grids }) -> { markdown, svg: { [task]: string }, data }
+//   renderReport({ rows, phase, seed, judged, measures, control, grids, reviewFaults }) -> { markdown, svg: { [task]: string }, data }
 //
 // `rows` are ledger rows of one phase (results/runs.jsonl). `phase` is `{ id, repetitions?,
 // partial?: { completed, planned }, focusArm?, focusAgainst?, control?, mainMeasure?, reviewedProblems?, smoke? }`: `phase-0` is a smoke run, and
 // `partial` is set when the phase hit its ceiling. `focusArm` is the arm the phase asks about: the first
-// comparison is that arm against every other one, or against the arms that `focusAgainst` lists.
+// comparison is that arm against every other one, or against the arms that `focusAgainst` lists. A phase
+// with `plainArms` also holds its `tasks`, and its `onceFor`, `livingSpecsFor` and `everyFaultSite` when set.
 // `judged` is optional:
 //
 //   { absolute: { [runId]: { scores, verdict } },           bin/judge.mjs judge.json, status ok
@@ -24,6 +25,14 @@
 // `control` is `{ id, arms, rows, mutation }`, read only when `phase.control` is set, and `grids` are the
 // phase's stored grids of runs, one a task. Each adds a section, and a key of `data`, only when it is
 // given; a smoke report has neither.
+//
+// In a phase with `plainArms` a third section comes before every other comparison: the control's runs
+// against those arms (lib/report-workflows.mjs). For it `control` also holds `measures`, the quality
+// measures of its runs, and `reviewFaults` is what lib/review-faults.mjs read from
+// `results/<phase id>/review-faults/` beside the ledger, or null. The quality section then tests nothing.
+// These three read the records of planted faults through `usableRecords`, which takes the score of a record
+// that was measured with another limit or could judge fewer than half of its faults; the table of the
+// arms' own tests keeps the records as they are.
 //
 // `measures` is `{ [runId]: qualityMeasuresOf() result }`, the quality measures of each run from its row
 // or, where the row holds none, from a regrade (loadMeasures). Without it they come from the rows alone.
@@ -60,7 +69,9 @@ import { SUBAGENTS_BASIS } from '../lib/stream.mjs'
 import { controlProblems, interleave, normalizePhase } from '../lib/phase.mjs'
 import { appendReviewed, reviewedForSpecs, reviewedSection } from '../lib/report-review.mjs'
 import { appendFocus, appendRunTables, focusComparison, modelStats, PAIRING_NOTE, strengthStats, unfinishedStats } from '../lib/report-runs.mjs'
-import { appendSpecs, specsComparison } from '../lib/report-specs.mjs'
+import { WORKFLOWS_SECTION, appendSpecs, noScoreReason, specsComparison } from '../lib/report-specs.mjs'
+import { WORKFLOWS_SAMPLES, appendWorkflows, plannedOnly, usableRecords, workflowsComparison } from '../lib/report-workflows.mjs'
+import { readReviewFaults } from '../lib/review-faults.mjs'
 import { DEFAULT_SEED, bootstrapCI, holmAdjust, median, passAt1, passPowK, pairedTaskMeans, signFlipTest } from '../lib/stats.mjs'
 import { scatterSvg } from '../lib/svg.mjs'
 import { DIMENSIONS } from '../judge/rubric.mjs'
@@ -660,7 +671,8 @@ function missingMeasures(scored) {
     .sort((a, b) => naturalOrder(a.reason, b.reason))
 }
 
-function buildQuality({ runs, arms, tasks, smoke, seed }) {
+/** `testedElsewhere`: the phase has a plain side, whose section tests erosion and the cloned share, so every pair is described. */
+function buildQuality({ runs, arms, tasks, smoke, seed, testedElsewhere }) {
   const scored = runs.filter(run => isScored(run.status))
   const perTask = []
   for (const task of tasks) {
@@ -677,6 +689,7 @@ function buildQuality({ runs, arms, tasks, smoke, seed }) {
   }
   const sourcesOf = run => Object.values(run.measures).map(entry => entry.source)
   const armPairs = smoke ? [] : pairsOf(arms)
+  const isTested = pair => pair.against === BASELINE_ARM && !testedElsewhere
   const metrics = usesRules2(runs) ? [...QUALITY_METRICS, STRENGTH_METRIC] : QUALITY_METRICS
   return {
     comparesStrength: usesRules2(runs),
@@ -687,8 +700,8 @@ function buildQuality({ runs, arms, tasks, smoke, seed }) {
     fromRegrade: scored.filter(run => sourcesOf(run).includes('regrade')).length,
     without: scored.filter(run => sourcesOf(run).every(source => source === 'none')).length,
     missing: missingMeasures(scored),
-    tests: comparePairs(comparable(runs), armPairs.filter(pair => pair.against === BASELINE_ARM), metrics, seed),
-    described: armPairs.filter(pair => pair.against !== BASELINE_ARM).flatMap(pair => metrics.map(metric => describePair(comparable(runs), pair, metric, seed)))
+    tests: comparePairs(comparable(runs), armPairs.filter(isTested), metrics, seed),
+    described: armPairs.filter(pair => !isTested(pair)).flatMap(pair => metrics.map(metric => describePair(comparable(runs), pair, metric, seed)))
   }
 }
 
@@ -699,7 +712,7 @@ function measureCell({ median: value, without }, digits) {
   return value !== null && without > 0 ? `${fmt(value, digits)} (${without} without)` : fmt(value, digits)
 }
 
-function appendQuality(lines, label, quality, { arms, smoke, seed }) {
+function appendQuality(lines, label, quality, { arms, smoke, seed, testedElsewhere = false }) {
   lines.push('## Quality of the added code', '', QUALITY_NOTE, '')
   table(
     lines,
@@ -725,7 +738,8 @@ function appendQuality(lines, label, quality, { arms, smoke, seed }) {
   if (quality.chosenAfterwards) {
     lines.push('These quality comparisons are `chosen afterwards`: the three measures were picked after the phase had rows, so a low p-value here is weaker evidence than one for a measure fixed before.', '')
   }
-  if (!arms.includes(BASELINE_ARM)) lines.push(`No quality test was run: the phase has no control, the ${BASELINE_ARM} arm. Its pairs are described.`, '')
+  if (testedElsewhere) lines.push(`No quality test is made here. The section "${WORKFLOWS_SECTION}" tests erosion and the cloned share, between its two sides and not between two arms. Every pair of arms is described.`, '')
+  else if (!arms.includes(BASELINE_ARM)) lines.push(`No quality test was run: the phase has no control, the ${BASELINE_ARM} arm. Its pairs are described.`, '')
   else if (quality.tests.length) {
     const tested = quality.tests.filter(entry => entry.tested).length
     lines.push(
@@ -737,7 +751,7 @@ function appendQuality(lines, label, quality, { arms, smoke, seed }) {
   if (quality.described.length) {
     table(
       lines,
-      `Quality differences of the pairs without ${BASELINE_ARM} (described, not tested)`,
+      testedElsewhere ? 'Quality differences of every pair of arms (described, not tested)' : `Quality differences of the pairs without ${BASELINE_ARM} (described, not tested)`,
       comparisonLabel,
       ['Arm', 'Against', 'Metric', 'Tasks', 'Mean diff', '95% interval', 'Dropped pairs'],
       quality.described.map(entry => {
@@ -1035,7 +1049,7 @@ const SCORING_NOTE =
 const SCORING_NOTE_RULES_2 =
   'Pass rates and per-arm figures score `ok` runs only, unless a table says that it counts more. Capped, stalled, harness_failure and contaminated runs are counted on every row, and a capped or stalled run\'s hidden pass fraction is shown beside the counts. A comparison of two arms also pairs a capped or stalled run with the result it left behind, by a rule fixed before the first row. The judge scores `ok` runs only, so its records of one arm against another leave them out.'
 
-function renderMarkdown({ phase, seed, smoke, label: phaseStatus, inputs, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, focus, specs, reviewed, abandoned }) {
+function renderMarkdown({ phase, seed, smoke, label: phaseStatus, inputs, runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, workflows, focus, specs, reviewed, abandoned }) {
   const lines = []
   const phaseId = phase?.id ?? 'unknown'
   lines.push(`# Workflow eval report: ${phaseId}`, '')
@@ -1104,6 +1118,8 @@ function renderMarkdown({ phase, seed, smoke, label: phaseStatus, inputs, runs, 
     )
   }
 
+  // The two sides of its main question had equal inputs, so those tables carry the status of the phase alone.
+  appendWorkflows(lines, label, workflows, table, phaseStatus)
   appendFocus(lines, label, focus, table, pairingNote)
   appendSpecs(lines, label, specs, table)
 
@@ -1180,7 +1196,7 @@ function renderMarkdown({ phase, seed, smoke, label: phaseStatus, inputs, runs, 
 
   appendBehaviours(lines, label, runs, tasks, behaviours)
   appendReviewed(lines, label, reviewed, table)
-  appendQuality(lines, label, quality, { arms, smoke, seed })
+  appendQuality(lines, label, quality, { arms, smoke, seed, testedElsewhere: Boolean(workflows) })
   appendRunTables(lines, label, runTables, table)
 
   // Per-arm
@@ -1331,11 +1347,70 @@ function appendReliability(lines, label, { recorded, orders, reasons, unmet, siz
 
 // --- the report -----------------------------------------------------------------
 
+/** One run as lib/report-workflows.mjs reads it. `counts` are the phase's counts of faults found in review. */
+function workflowRun(run, counts) {
+  const [size, erosion, clonedShare] = QUALITY_METRICS.map(({ key }) => measureOf(run, QUALITY_COLUMNS.find(column => column.key === key)))
+  const strength = STRENGTH_METRIC.valueOf(run) ?? null
+  const faults = counts && Object.hasOwn(counts, run.id) ? counts[run.id] : null
+  return {
+    id: run.id,
+    task: run.task,
+    arm: run.arm,
+    rep: run.rep,
+    status: run.status,
+    complete: run.fraction === null ? null : run.fraction === 1,
+    values: {
+      testStrength: { value: strength, reason: strength === null ? noScoreReason(run.mutation) : null },
+      reviewFaults: { value: faults, reason: faults === null ? 'the frozen list holds no count for it' : null },
+      erosion,
+      clonedShare
+    },
+    faults: run.mutation,
+    cost: run.cost,
+    wallMs: run.wallMs,
+    addedCodeLines: size.value,
+    outOfScopeLines: run.outOfScopeLines
+  }
+}
+
 /**
- * @param {{ rows: object[], phase?: object, seed?: number, judged?: object, measures?: object, control?: object, grids?: object[] }} o
+ * The section of a phase with a plain side, with the specs comparison it takes one test from
+ * (decide-on-quality design D1, D6). `runs`, `specsInput` and `control` hold the usable records alone.
+ */
+function workflowsOf({ phase, runs, arms, control, reviewFaults, specsInput, seed }) {
+  const plan = { tasks: phase.tasks, repetitions: phase.repetitions }
+  // In the order of the plan, so that the order of the ledger moves no sample of either comparison.
+  const specs = specsComparison({ ...specsInput, rows: plannedOnly(specsInput.rows, plan).planned, control: { ...control, rows: plannedOnly(control.rows, plan).planned }, samples: WORKFLOWS_SAMPLES, described: true })
+  // One basis for a task over both phases, as the specs comparison has it.
+  const all = oneBasisPerTask([...runs, ...control.rows.map(row => toRun(row, control.measures, control.mutation))])
+  const shaped = (list, phaseId) => list.map(run => workflowRun(run, reviewFaults?.counts[phaseId]))
+  const workflows = workflowsComparison({
+    runs: shaped(all.slice(0, runs.length), phase.id),
+    controlRuns: shaped(all.slice(runs.length), control.id),
+    plainArms: orderArms(phase.plainArms),
+    specArms: control.arms,
+    // An arm of either side without a row yet still has its planned runs, so it keeps its place in the ranks.
+    arms: orderArms([...arms, ...phase.plainArms, ...control.arms]),
+    ...plan,
+    onceFor: phase.onceFor,
+    // Without the key every arm keeps them (lib/living-specs.mjs).
+    keptArms: phase.livingSpecsFor ?? arms,
+    phaseId: phase.id,
+    controlId: control.id,
+    specs,
+    review: reviewFaults,
+    seed
+  })
+  // That section says when too many runs are left out of the test, so the older one prints no p either.
+  const { p, reason } = workflows.secondary.at(-1)
+  return { workflows, specs: p === null ? { ...specs, tested: false, p, reason } : specs }
+}
+
+/**
+ * @param {{ rows: object[], phase?: object, seed?: number, judged?: object, measures?: object, control?: object, grids?: object[], reviewFaults?: object }} o
  * @returns {{ markdown: string, svg: Record<string, string>, data: object }}
  */
-export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = null, measures = null, mutation = null, abandoned = [], control = null, grids = [] }) {
+export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = null, measures = null, mutation = null, abandoned = [], control = null, grids = [], reviewFaults = null }) {
   const smoke = phase?.id === 'phase-0' || phase?.smoke === true
   const label = phaseLabel(phase, smoke)
   const runs = oneBasisPerTask(rows.map(row => toRun(row, measures, mutation)))
@@ -1359,19 +1434,23 @@ export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = n
   const judgedData = smoke ? null : buildJudged(judged, runs, arms)
   const stages = smoke ? [] : stageStats(runs, arms)
   const behaviours = behaviourStats(runs, arms, tasks)
-  const quality = buildQuality({ runs, arms, tasks, smoke, seed })
+  const controlled = !smoke && phase?.control && control ? control : null
+  const hasPlainSide = Boolean(controlled && phase.plainArms)
+  const usable = records => usableRecords(records, { everyFaultSite: phase.everyFaultSite })
+  const strengthRuns = hasPlainSide ? oneBasisPerTask(rows.map(row => toRun(row, measures, usable(mutation)))) : runs
+  const quality = buildQuality({ runs: strengthRuns, arms, tasks, smoke, seed, testedElsewhere: hasPlainSide })
   const focus = smoke ? null : focusComparison(comparable(runs), { focusArm: phase?.focusArm, focusAgainst: phase?.focusAgainst, arms, metrics: [METRICS[0], STRENGTH_METRIC], seed })
   const runTables = { unfinished: smoke ? null : unfinishedStats(runs, arms), strength: strengthStats(comparable(runs), arms, tasks), models: modelStats(runs, arms) }
-  const controlled = !smoke && phase?.control && control ? control : null
-  const specs = controlled
-    ? specsComparison({ rows, mutation: mutation ?? {}, control: controlled, mainMeasure: phase.mainMeasure, reviewedProblems: phase.reviewedProblems, reviewed: reviewedForSpecs(grids, { phaseId: phase.id, controlId: controlled.id }), seed })
-    : null
+  const specsInput = controlled && { rows, mutation: mutation ?? {}, control: controlled, mainMeasure: phase.mainMeasure, reviewedProblems: phase.reviewedProblems, reviewed: reviewedForSpecs(grids, { phaseId: phase.id, controlId: controlled.id }), seed }
+  const { workflows, specs } = hasPlainSide
+    ? workflowsOf({ phase, runs: strengthRuns, arms, control: { ...controlled, mutation: usable(controlled.mutation) }, reviewFaults, specsInput: { ...specsInput, mutation: usable(mutation) }, seed })
+    : { workflows: null, specs: controlled ? specsComparison(specsInput) : null }
   const reviewed = smoke ? null : reviewedSection({ phase, rows, arms, controlArms: controlled?.arms, grids, pairsOf })
 
   const svg = {}
   for (const task of tasks) svg[task] = plotFor(task, runs.filter(run => run.task === task), judgedData, judged)
 
-  const markdown = renderMarkdown({ phase, seed, smoke, label, inputs: inputsOf(rows, arms), runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, focus, specs, reviewed, abandoned })
+  const markdown = renderMarkdown({ phase, seed, smoke, label, inputs: inputsOf(rows, arms), runs, arms, tasks, perTask, perArm, statics, staticsByArm, pairs, comparisons, judgedData, criteriaIds, stages, behaviours, quality, runTables, workflows, focus, specs, reviewed, abandoned })
   const data = {
     phase: phase?.id ?? null,
     label: smoke ? 'smoke' : phase?.partial ? 'partial' : 'complete',
@@ -1388,6 +1467,7 @@ export function renderReport({ rows, phase = {}, seed = DEFAULT_SEED, judged = n
     quality,
     runTables,
     focus,
+    ...(workflows ? { workflows } : {}),
     ...(specs ? { specs } : {}),
     ...(reviewed ? { reviewed } : {}),
     abandoned,
@@ -1464,20 +1544,30 @@ function loadGrids(phaseConfig, resultsDir) {
 
 /**
  * The phase object `renderReport` reads: a phase file's `smoke` counts only when it is exactly `true`,
- * and its `focusAgainst` only when it is a list of names.
+ * and its `focusAgainst` only when it is a list of names. What says which runs are planned, which arms keep
+ * the living specs and at how many sites a fault is planted goes on only with `plainArms`, whose section reads it.
  */
 export function phaseObjectOf(phaseConfig, partial = null) {
-  const { focusAgainst } = phaseConfig
-  const hasList = Array.isArray(focusAgainst) && focusAgainst.length > 0 && focusAgainst.every(name => typeof name === 'string' && name !== '')
+  const { focusAgainst, plainArms, onceFor, livingSpecsFor } = phaseConfig
+  const isList = names => Array.isArray(names) && names.length > 0 && names.every(name => typeof name === 'string' && name !== '')
   return {
     id: phaseConfig.id,
     repetitions: phaseConfig.repetitions,
     ...(partial ? { partial } : {}),
     ...(typeof phaseConfig.focusArm === 'string' ? { focusArm: phaseConfig.focusArm } : {}),
-    ...(hasList ? { focusAgainst } : {}),
+    ...(isList(focusAgainst) ? { focusAgainst } : {}),
     ...(typeof phaseConfig.control === 'string' ? { control: phaseConfig.control } : {}),
     ...(typeof phaseConfig.mainMeasure === 'string' ? { mainMeasure: phaseConfig.mainMeasure } : {}),
     ...(typeof phaseConfig.reviewedProblems === 'string' ? { reviewedProblems: phaseConfig.reviewedProblems } : {}),
+    ...(isList(plainArms)
+      ? {
+          plainArms,
+          tasks: phaseConfig.tasks,
+          ...(isList(onceFor) ? { onceFor } : {}),
+          ...(Array.isArray(livingSpecsFor) ? { livingSpecsFor } : {}),
+          ...(phaseConfig.everyFaultSite === true ? { everyFaultSite: true } : {})
+        }
+      : {}),
     ...(phaseConfig.smoke === true ? { smoke: true } : {})
   }
 }
@@ -1610,9 +1700,10 @@ export async function main(argv) {
 
   const abandoned = abandonedRuns({ runsDir, rows: allRows, phaseId: phaseConfig.id })
   const controlRows = controlConfig ? allRows.filter(row => row.phase === controlConfig.id) : []
-  const control = controlConfig ? { id: controlConfig.id, arms: controlConfig.arms, rows: controlRows, mutation: loadMutation(controlRows, { runsDir }) } : null
+  const control = controlConfig ? { id: controlConfig.id, arms: controlConfig.arms, rows: controlRows, mutation: loadMutation(controlRows, { runsDir }), ...(phase.plainArms ? { measures: loadMeasures(controlRows, { runsDir }) } : {}) } : null
   const grids = loadGrids(phaseConfig, dirname(ledger))
-  const { markdown, svg } = renderReport({ rows, phase, seed, abandoned, control, grids, judged: loadJudged(rows, { runsDir, labelsFile }), measures: loadMeasures(rows, { runsDir }), mutation: loadMutation(rows, { runsDir }) })
+  const reviewFaults = phase.plainArms && controlConfig ? readReviewFaults(join(dirname(ledger), phaseConfig.id, 'review-faults'), { [phaseConfig.id]: rows.map(runIdOf), [controlConfig.id]: controlRows.map(runIdOf) }) : null
+  const { markdown, svg } = renderReport({ rows, phase, seed, abandoned, control, grids, reviewFaults, judged: loadJudged(rows, { runsDir, labelsFile }), measures: loadMeasures(rows, { runsDir }), mutation: loadMutation(rows, { runsDir }) })
   writeAtomic(join(out, 'report.md'), markdown)
   for (const [task, text] of Object.entries(svg)) writeAtomic(join(out, 'svg', `${task}.svg`), text)
   if (options.stdout) process.stdout.write(markdown)

@@ -491,6 +491,9 @@ The oracle grade of a task (see `task-catalog`) SHALL use version 1 whatever ver
 - A fault SHALL change one token on one added line: a comparison, a logical operator, a sign, a boolean, a whole number, a negation, or a guard that never fires. None SHALL be planted in a string, a comment, a regular expression, an import or a type.
 - An `interface` or `type` declaration SHALL be left out over every line it takes, on every Node. In a `.ts`, `.mts` or `.cts` file that Node can strip the types of, a type anywhere else SHALL be left out too: an annotation, a return type, an `as` assertion. Where Node cannot strip the file, a `.tsx` or one with an enum, only the declarations are left out.
 - At most 40 faults per run SHALL be planted, chosen by a hash of what each one is, so the same code always gets the same faults. `--max` SHALL lower that number and never raise it: a value above 40 is a usage error, exit 2.
+- For a run of a phase that holds `"everyFaultSite": true` a fault SHALL be planted at every site, with no limit, whether the command is given the phase or the run's directory. The record SHALL then hold `"max": null`. `--max` with such a phase is a usage error, exit 2.
+- A run that has a `mutation.json` SHALL be left alone unless `--force` is given. In a phase that holds `"everyFaultSite": true` a run whose record does not hold `"max": null` SHALL be measured again without `--force`, and a line SHALL say why.
+- Where the `meta.json` of a run directory names a phase whose file is not under `phases/`, the usual limit SHALL be used, and one line SHALL say so and why.
 - An added file that is a symbolic link, or that lies behind one, SHALL be neither read nor changed. The record SHALL count these files as `skippedLinks`.
 - On a `vitest` target the tests that reach the changed file SHALL run; on `node-test`, the arm's whole suite.
 - A suite that is not green twice on the arm's own code, or an added change with nothing to plant a fault in, SHALL leave the score `unobserved` with the reason.
@@ -534,6 +537,26 @@ The oracle grade of a task (see `task-catalog`) SHALL use version 1 whatever ver
 - **WHEN** the operator presses Ctrl-C while the arm's tests run on a fault
 - **THEN** no process of those tests is left, the scratch trees are gone, the run has no `mutation.json`, and the command exits 130
 
+#### Scenario: A fault at every site
+- **WHEN** a phase holds `"everyFaultSite": true` and a stored run of it added 60 places for a fault
+- **THEN** 60 faults are planted, and the record holds `"max": null`, by the phase's name and by the run's directory alike
+
+#### Scenario: A limit for a phase that has none
+- **WHEN** the command is given a phase that holds `"everyFaultSite": true` and `--max 40`
+- **THEN** it exits 2, says that scores taken with different limits cannot be compared, and measures nothing
+
+#### Scenario: A run measured with a limit before
+- **WHEN** a phase holds `"everyFaultSite": true`, one stored run of it has a `mutation.json` with `"max": 40` and another one with `"max": null`, and the command is given without `--force`
+- **THEN** the first is measured again at every site, with a line that names its limit of 40, and the second is left alone
+
+#### Scenario: A limited record in a phase without the key
+- **WHEN** a stored run of a phase without `everyFaultSite` has a `mutation.json` with `"max": 40`, and the command is given without `--force`
+- **THEN** the run is left alone
+
+#### Scenario: A run whose phase file is gone
+- **WHEN** the command is given a run directory whose `meta.json` names a phase, and `phases/` holds no file of that id
+- **THEN** one line says that the usual limit of 40 is used and why, and the record holds `"max": 40`
+
 ### Requirement: Files under a withheld directory are artifacts
 In a run whose `meta.json` records its living specs as withheld (`run-driver`, "Rows record the living specs"), every changed path under a recorded directory SHALL be an artifact: in no scope count or class, and listed with its bytes by the artifacts criterion. The arm's tree never held that directory, so what is there at the end is the workflow's own. Every other run SHALL be graded as before.
 
@@ -556,3 +579,18 @@ In a run whose `meta.json` records its living specs as withheld (`run-driver`, "
 #### Scenario: A malformed record
 - **WHEN** a `meta.json` holds a `livingSpecs` that is neither null nor a known state with a list of directories
 - **THEN** the run is refused and `livingSpecs` is named, and nothing is graded
+
+### Requirement: A phase plants a fault at every site
+A phase MAY hold `everyFaultSite`, whose only value is `true`. It lifts the limit on the faults planted per run (outcome-grading "Mutation score"). A phase and its control SHALL both hold it or both leave it out, and any other value SHALL make the phase invalid. Where the report's table of test strength holds scores taken with a limit and scores taken at every site, it SHALL say so as it does for two limits.
+
+#### Scenario: The control lacks the key
+- **WHEN** a phase holds `"everyFaultSite": true` and its control does not
+- **THEN** the phase is refused, and the message names `control` and `everyFaultSite`
+
+#### Scenario: A value that is not true
+- **WHEN** a phase file holds `"everyFaultSite": 60`
+- **THEN** the phase is invalid, and the message names the key
+
+#### Scenario: Scores with a limit beside scores without one
+- **WHEN** one run of a phase was measured at 40 faults and another at every site
+- **THEN** the report says that the runs were not all measured with the same limit, and names 40 and every site

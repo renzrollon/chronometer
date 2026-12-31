@@ -30,6 +30,8 @@
 //   lib/claude-p.mjs  checkPins({ init, phase }) -> { ok } | { ok:false, status, reason }
 //                     classifyStep, classifyShellStep({ outcome, stepNumber }), isUsageLimit(result),
 //                     transcriptUsageLimit({ cfgDir, sinceMs }) -> { file, text } | null
+//                     apiStop(result) -> 'usage limit' | 'refused token' | 'server error' | 'no connection' | null
+//                     transcriptApiStop({ cfgDir, sinceMs }) -> { kind, file, text } | null
 //   lib/catalog.mjs   recipeHash(armDir), validateArm(arm, { name }) -> string[],
 //                     substitute(template, vars),
 //                     discoverToken({ name, spec, workDir, cfgDir, baseTree })
@@ -769,17 +771,13 @@ test('classifyStep: a success result that carries is_error is a subtype harness 
   const bare = classifyStep({ outcome: { ...base, result: { subtype: 'success', is_error: true, result: 'Invalid API key' } }, stepNumber: 2 })
   assert.deepEqual(bare, { status: 'harness_failure', reason: 'subtype: success with is_error at step 2' })
   const withStatus = classifyStep({
-    outcome: { ...base, result: { subtype: 'success', is_error: true, api_error_status: 401, result: 'Invalid API key' } },
+    outcome: { ...base, result: { subtype: 'success', is_error: true, api_error_status: 400, result: 'API Error: 400 messages: at least one message is required' } },
     stepNumber: 3
   })
-  assert.deepEqual(withStatus, { status: 'harness_failure', reason: 'subtype: success with is_error at step 3 (api_error_status 401)' })
+  assert.deepEqual(withStatus, { status: 'harness_failure', reason: 'subtype: success with is_error at step 3 (api_error_status 400)' })
   // a cap subtype still wins over is_error, which the CLI sets on every error subtype
   const capped = classifyStep({ outcome: { ...base, result: { subtype: 'error_max_turns', is_error: true } }, stepNumber: 4 })
   assert.equal(capped.status, 'capped')
-  for (const apiStatus of [403, 500, 529]) {
-    const failed = classifyStep({ outcome: { ...base, result: { subtype: 'success', is_error: true, api_error_status: apiStatus, result: 'API Error' } }, stepNumber: 5 })
-    assert.deepEqual(failed, { status: 'harness_failure', reason: `subtype: success with is_error at step 5 (api_error_status ${apiStatus})` })
-  }
 })
 
 test('classifyShellStep: each outcome of a finished shell step, in the order the driver judges them', async () => {
@@ -857,6 +855,140 @@ test('isUsageLimit: a 429 or the limit wording on an is_error result, nothing el
   // the wording alone, on a result that is not an error, is the model's own text
   assert.equal(isUsageLimit({ subtype: 'success', is_error: false, result: 'I hit your limit of 3 retries' }), false)
   assert.equal(isUsageLimit(null), false)
+})
+
+// The messages of Claude Code 2.1.354 for a connection that was never made; they come without an api_error_status.
+const NO_CONNECTIONS = [
+  'API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)',
+  "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)",
+  'API Error: No internet route — check your connection or VPN (EHOSTUNREACH)',
+  "API Error: Couldn't connect through your proxy (ERR_PROXY_TUNNEL) — the proxy refused the tunnel: check its credentials and that it allows this host",
+  'Request timed out. Check your internet connection and proxy settings',
+  'API Error: Unable to connect to API: SSL certificate has expired',
+  'API Error: Unable to connect to API: Self-signed certificate detected (SELF_SIGNED_CERT_IN_CHAIN).'
+]
+
+test('apiStop: a 401, a revoked token, a status of 500 and above, a usage limit, or the CLI\'s wording where there is no status', async () => {
+  const { apiStop } = await load('../lib/claude-p.mjs')
+  const stop = (status, text) => apiStop({ subtype: 'success', is_error: true, api_error_status: status, result: text })
+  for (const [status, kind] of [[401, 'refused token'], [500, 'server error'], [502, 'server error'], [503, 'server error'], [529, 'server error'], [429, 'usage limit']]) {
+    assert.equal(stop(status, 'API Error'), kind, String(status))
+    assert.equal(apiStop({ subtype: 'success', is_error: true, api_error_status: status }), kind, `${status} without a text`)
+  }
+  assert.equal(stop(null, 'Claude AI usage limit reached|1767225600'), 'usage limit')
+  for (const text of NO_CONNECTIONS) {
+    assert.equal(stop(null, text), 'no connection', text)
+    assert.equal(stop(undefined, text), 'no connection', text)
+  }
+  for (const text of [
+    'API Error: 500 Internal server error. This is a server-side issue, usually temporary — try again in a moment.',
+    'API Error: 502 Bad Gateway',
+    'API Error: Repeated 529 Overloaded errors. The API is at capacity — this is usually temporary.'
+  ]) {
+    assert.equal(stop(null, text), 'server error', text)
+  }
+  const revoked = 'Failed to authenticate: OAuth token revoked. Set CLAUDE_CODE_OAUTH_TOKEN to a new token from `claude setup-token`, or unset it and run `claude auth login`.'
+  for (const [status, text] of [
+    [null, 'Failed to authenticate. API Error: 401 OAuth access token has expired'],
+    [null, 'Please run /login · API Error: 401 Invalid authentication credentials'],
+    [null, revoked],
+    [403, revoked]
+  ]) {
+    assert.equal(stop(status, text), 'refused token', text)
+  }
+})
+
+test('apiStop: what a run can cause by itself stops no phase, or its cell would stop it at every start', async () => {
+  const { apiStop } = await load('../lib/claude-p.mjs')
+  const stop = (status, text) => apiStop({ subtype: 'success', is_error: true, api_error_status: status, result: text })
+  for (const [status, text] of [
+    // a 403 is about what was asked for, and the CLI only guesses at the network
+    [403, 'Failed to authenticate. API Error: 403 Your API key does not have permission to use the specified resource'],
+    [403, "API Error: Request blocked before it reached Anthropic's API (HTTP 403) · the network this request came from isn't allowed: usually an unsupported region, or a VPN, proxy or hosting network"],
+    // an answer that takes too long takes too long again
+    [504, 'API Error: 504 The request timed out while processing'],
+    [524, 'API Error: 524'],
+    [500, 'API Error: 500 Request timed out'],
+    [null, 'Request timed out. If the API is slow to answer, or a proxy or gateway holds responses, set API_TIMEOUT_MS above 1.'],
+    [null, 'Request timed out'],
+    [null, 'API Error: No response from API (waited 3m, then 10m on the retry).'],
+    [null, 'API Error: The response stopped arriving. The response above may be incomplete.'],
+    [null, 'API Error: The response stalled before a response was produced. Try again.'],
+    [null, 'API Error: Stream idle timeout - no chunks received'],
+    // the request was sent, and nothing says why the connection ended
+    [null, 'API Error: Connection to the API was lost (ECONNRESET). A VPN, firewall, or security software can cause this.'],
+    [null, 'API Error: Connection lost mid-response. The response above may be incomplete.'],
+    [null, 'API Error: Server error mid-response. The response above may be incomplete.'],
+    [null, 'API Error: Unable to connect to API (EPROTO)'],
+    [400, 'API Error: 400 messages: at least one message is required'],
+    [413, 'Request too large (max 32MB).'],
+    [null, 'Context limit reached · /compact or /clear to continue'],
+    [null, 'Prompt is too long'],
+    [null, 'API Error: Output blocked by content filtering policy']
+  ]) {
+    assert.equal(stop(status, text), null, text)
+    // a transcript has the text alone
+    assert.equal(stop(null, text), null, `${text} (without its status)`)
+  }
+  for (const status of [400, 403, 404, 413, 504]) assert.equal(stop(status, NO_CONNECTIONS[0]), null, `a status of ${status} decides, whatever the text says`)
+})
+
+test('apiStop: the arm\'s own words, a command it ran and an error it does not know are none', async () => {
+  const { apiStop } = await load('../lib/claude-p.mjs')
+  const stop = text => apiStop({ subtype: 'success', is_error: true, api_error_status: null, result: text })
+  for (const text of [
+    'something the driver does not know',
+    '',
+    'npm error code ECONNREFUSED: connect ECONNREFUSED 127.0.0.1:4873',
+    'Connection refused by the test server, so I could not finish.',
+    'The deploy failed with API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)',
+    'The upstream answered API Error: 529 and my retry loop gave up.',
+    'I failed to authenticate. API Error: 401 came back from the service I built.'
+  ]) {
+    assert.equal(stop(text), null, text)
+  }
+  // on a result that is not an error, the wording is the model's own text
+  assert.equal(apiStop({ subtype: 'success', is_error: false, result: NO_CONNECTIONS[0] }), null)
+  assert.equal(apiStop({ subtype: 'error_max_budget_usd', is_error: true }), null)
+  assert.equal(apiStop(null), null)
+})
+
+test('transcriptApiStop: only a <synthetic> message that ends a transcript written since the step began, a usage limit first', async () => {
+  const { transcriptApiStop } = await load('../lib/claude-p.mjs')
+  const { utimesSync } = await import('node:fs')
+  const cfg = mkdtempSync(join(tmpdir(), 'chrono-stop-'))
+  const dir = join(cfg, 'projects', '-work')
+  mkdirSync(dir, { recursive: true })
+  const line = (model, text) => JSON.stringify({ type: 'assistant', message: { role: 'assistant', model, content: [{ type: 'text', text }] } })
+  const synthetic = text => line('<synthetic>', text)
+  const real = text => line('claude-opus-5-6', text)
+  const write = (name, ...lines) => writeFileSync(join(dir, name), lines.join('\n') + '\n')
+  const sinceMs = Date.now() - 60_000
+  const read = () => transcriptApiStop({ cfgDir: cfg, sinceMs })
+  try {
+    assert.equal(read(), null, 'no transcripts')
+    write('a-retried.jsonl', synthetic(NO_CONNECTIONS[0]), real('Done after the retry.'))
+    write('b-prose.jsonl', real('API Error: 529 is what the service I tested answers.'))
+    write('c-refused.jsonl', synthetic('API Error: 400 messages: at least one message is required'))
+    write('d-context.jsonl', synthetic('Prompt is too long'))
+    write('d-slow.jsonl', synthetic('Request timed out. If the API is slow to answer, set API_TIMEOUT_MS above 600000.'))
+    write('e-command.jsonl', real('Installing.'), JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: NO_CONNECTIONS[0] }] } }))
+    write('f-old.jsonl', synthetic(NO_CONNECTIONS[0]))
+    const past = new Date(sinceMs - 3_600_000)
+    utimesSync(join(dir, 'f-old.jsonl'), past, past)
+    assert.equal(read(), null, 'an error the session went past, the model\'s prose, a 400, a context error, a timeout, a command\'s output and an older step are none')
+
+    write('g-ended.jsonl', real('Working.'), synthetic(NO_CONNECTIONS[0]))
+    assert.deepEqual(read(), { kind: 'no connection', file: join(dir, 'g-ended.jsonl'), text: NO_CONNECTIONS[0] })
+    write('g-ended.jsonl', real('Working.'), synthetic('Failed to authenticate. API Error: 401 OAuth access token has expired'))
+    assert.equal(read().kind, 'refused token')
+    write('g-ended.jsonl', real('Working.'), synthetic('API Error: 500 Internal server error.'))
+    assert.equal(read().kind, 'server error')
+    write('h-limit.jsonl', synthetic("You've hit your session limit · resets 3pm"))
+    assert.deepEqual(read(), { kind: 'usage limit', file: join(dir, 'h-limit.jsonl'), text: "You've hit your session limit · resets 3pm" })
+  } finally {
+    rmSync(cfg, { recursive: true, force: true })
+  }
 })
 
 test('transcriptUsageLimit: only a <synthetic> limit message that ends a transcript written since the step began', async () => {

@@ -6,9 +6,10 @@
 //           any per-step budget (an unpriced model, charged at the price
 //           table's highest rates), then sleep so only a watchdog can stop it
 //   prose-limit  write a transcript in $CLAUDE_CONFIG_DIR whose session hit a usage
-//           limit, was retried, and whose LAST assistant message is the model's own
-//           prose naming a usage limit; then exit 3. The driver must stall the run
-//           as "shell: exit 3", not stop the phase as for a usage limit
+//           limit and then had no connection, went on after both, and whose LAST
+//           assistant message is the model's own prose naming a usage limit; then
+//           exit 3. The driver must stall the run as "shell: exit 3", not stop the
+//           phase as for a usage limit or a missing connection
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -29,17 +30,17 @@ if (mode === 'prose-limit') {
   mkdirSync(dir, { recursive: true })
   const zero = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
   const lines = [
-    {
+    ...['API Error: Rate limit reached', 'API Error: Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED)'].map((text, i) => ({
       type: 'assistant',
       sessionId: 'shell-prose',
       isApiErrorMessage: true,
-      message: { id: 'msg_shell_prose_1', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'API Error: Rate limit reached' }], usage: zero },
-    },
+      message: { id: `msg_shell_prose_error_${i}`, role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text }], usage: zero },
+    })),
     {
       type: 'assistant',
       sessionId: 'shell-prose',
       message: {
-        id: 'msg_shell_prose_2',
+        id: 'msg_shell_prose_last',
         role: 'assistant',
         model: 'claude-opus-5-5',
         content: [{ type: 'text', text: 'The retry worked. The docs say the usage limit reached message means waiting; I could not finish.' }],

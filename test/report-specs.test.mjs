@@ -464,6 +464,56 @@ describe('planted faults as the main measure', () => {
   })
 })
 
+// --- a phase with a plain side (change decide-on-quality, design D3 and D6) ----------------------------
+
+describe('the described mode and the samples', () => {
+  const observed = score => ({ status: 'observed', score, caught: score * 10, planted: 10 })
+  const scores = of => Object.fromEntries(side('p').map(entry => [entry.runId, observed(of(entry))]))
+  /** With the specs a run notices 0.1 more, and one behaviour is met more often. */
+  const sides = extra => ({
+    kept: keptRows(() => ({ established: [2, 2] })),
+    mainMeasure: 'plantedFaults',
+    mutation: scores(() => 0.9),
+    control: control(withheldRows(() => ({ unmet: ['B4'], established: [1, 2] })), scores(() => 0.8)),
+    described: true,
+    ...extra
+  })
+
+  it('The specs test in a phase with a plain side', async () => {
+    const comparison = await compare(sides())
+    close(comparison.difference, 0.1, 'difference')
+    close(comparison.p, 2 / 1296, 'p')
+    assert.deepEqual(comparison.measures.map(({ key, p, pAdjusted }) => [key, p, pAdjusted]), [['behaviours', null, null], ['established', null, null]])
+    close(measureOf(comparison, 'established').difference, 0.5, 'established behaviours, described')
+
+    const section = await sectionText(sides())
+    assert.match(section, /kept minus withheld, over 4 strata of an arm and a task: \+0\.100\. Two-sided p = 0\.001543, every one of the 1,296 arrangements counted\./)
+    assert.match(section, /one of the four secondary tests that the section "Spec workflows against plain prompting" corrects together/)
+    assert.equal(section.match(/0\.0015/g).length, 1, 'it holds no other p-value')
+    assert.doesNotMatch(section, /Holm|is shown at p|No difference is shown|reviewed problems/)
+    assert.match(section, /^Shares of behaviours \(described, not tested\)$/m)
+    assert.match(section, /^behaviours met \| 8 and 8 \| 1\.000 \| 0\.750 \| \+0\.250 \| $/m)
+  })
+
+  it('a described measure that one side lacks is unobserved, with the reason', async () => {
+    const section = await sectionText(sides({ kept: keptRows() }))
+    assert.match(section, /^established behaviours met \| 0 and 8 \| – \| 0\.500 \| – \| unobserved: no run with the specs has a value$/m)
+  })
+
+  it('samples as often as it is told, and 10,000 times when it is told nothing', async () => {
+    const reps = { reps: [1, 2, 3] }
+    const runs = { kept: keptRows(({ rep }) => (rep === 1 ? {} : { unmet: ['B1'] }), reps), withheld: withheldRows(({ rep }) => (rep === 2 ? {} : { unmet: ['B1', 'B2'] }), reps) }
+    const strata = comparison => comparison.strata.map(() => [[1, 0.75, 0.75], [0.5, 1, 0.5]])
+    const often = await compare({ ...runs, samples: 100_000 })
+    assert.equal(often.method, 'sampled')
+    assert.equal(often.p, stats.stratifiedPermutationTest(strata(often), { seed: 7, samples: 100_000 }).p)
+    const byDefault = await compare(runs)
+    assert.equal(byDefault.p, stats.stratifiedPermutationTest(strata(byDefault), { seed: 7, samples: 10_000 }).p)
+    assert.notEqual(often.p, byDefault.p)
+    assert.match(await sectionText({ ...runs, samples: 100_000, described: true }), /from 100,000 samples with seed 7\./)
+  })
+})
+
 // --- unmet behaviours and what the section says ------------------------------------------------------
 
 describe('unmet behaviours of both sides', () => {

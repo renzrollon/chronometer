@@ -99,7 +99,7 @@ The guide (§1 to §3) builds a runner that meets every row, and `node bin/docto
 | 13 | Network | `net.api`, `net.github`, `net.pypi` | — | open egress from the runner account | the API for every arm; `github.com` for the interlock, mattpocock, pstack, superpowers and spec-kit clones; `pypi.org` and `files.pythonhosted.org` for spec-kit. Proxy variables are dropped from the child environment, so egress must be direct |
 | 14 | The kettle checkout | `target.kettle` | `for r in 'demo-baseline^{commit}' '4a65c70^{commit}'; do git -C ~/IdeaProjects/kettle rev-parse --short "$r"; done` | `18a56de`, `4a65c70` | tasks are cut from these; kettle source is read into `.cache/` and never committed |
 | 15 | `workRoot` | `work-root` | `/tmp/chronometer-work` (created on the first run) | writable, outside the harness and the kettle checkout | the driver's first precondition |
-| 16 | The token's plan | — | — | a `claude setup-token` token, which draws on the subscription (Max) | a usage limit stops the phase with exit 75 and no row (`bin/run.mjs` `UsageLimitStop`); costs are list-price estimates |
+| 16 | The token's plan | — | — | a `claude setup-token` token, which draws on the subscription (Max) | a usage limit stops the phase with exit 75 and no row (`bin/run.mjs` `PhaseStop`); costs are list-price estimates |
 | 17 | No stored git credential | `account.forge-credentials` | none of `~/.git-credentials`, `~/.config/git/credentials`, `~/.netrc`, `~/.config/gh/hosts.yml` or a private key under `~/.ssh` | none found (the macOS keychain is not checked) | an arm under bypass could fetch kettle's answer commit from the git host with a stored credential; the leakage audit only runs after the fact |
 
 ## 3. Probes

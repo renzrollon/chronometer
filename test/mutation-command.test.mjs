@@ -71,8 +71,8 @@ function harness(name, { testCommand = 'node --test' } = {}) {
   return { base, root, snapshotDir, home, env, workRoot: join(base, 'scratch') }
 }
 
-/** Store one run of the task: what the arm left is `files`, on top of a scaffold that is not the arm's. */
-function storeRun(h, { arm, files }) {
+/** Store one run of the task: what the arm left is `files`, on top of a scaffold that is not the arm's. `meta` adds to its meta.json. */
+function storeRun(h, { arm, files, meta = {} }) {
   const dir = join(h.base, `work-${arm}`)
   const { sha: baseline } = initBaseline({ snapshotDir: h.snapshotDir, workDir: dir })
   const commit = subject => { git(dir, ['add', '-A']); git(dir, ['commit', '--quiet', '-m', subject]); return git(dir, ['rev-parse', 'HEAD']) }
@@ -81,7 +81,7 @@ function storeRun(h, { arm, files }) {
   writeTree(dir, files)
   const head = commit('feat: low')
   const runDir = join(h.root, 'runs', STAMP, TASK, arm, '1')
-  writeTree(runDir, { 'meta.json': JSON.stringify({ task: TASK, arm, baseline, gradingBase, head, commits: [] }) })
+  writeTree(runDir, { 'meta.json': JSON.stringify({ task: TASK, arm, baseline, gradingBase, head, commits: [], ...meta }) })
   writeBundle({ dir, baseline, out: join(runDir, 'run.bundle') })
   return { runDir, gradingBase, file: join(runDir, 'mutation.json') }
 }
@@ -175,6 +175,100 @@ describe('measuring stored runs', () => {
     assert.match(usage.join('\n'), /--max N, at most 40/)
     assert.deepEqual(await command(h, 'fxm-main', '--max', '40'), { code: 1, said: ['the ledger holds no row for phase fxm-main'] })
     assert.equal((await command(h, 'no-such-phase')).code, 1)
+  })
+})
+
+describe('a phase that plants a fault at every site', () => {
+  const SITES = DEFAULT_MAX_FAULTS + 20
+  // Each line is one site; the test checks the first one.
+  const files = {
+    'src/over.mjs': Array.from({ length: SITES }, (_, i) => `export const over${i} = (a, b) => a > b\n`).join(''),
+    'test/over.test.mjs': "import test from 'node:test'\nimport assert from 'node:assert/strict'\nimport { over0 } from '../src/over.mjs'\ntest('over', () => assert.equal(over0(1, 1), false))\n"
+  }
+  const everySite = h => writeTree(h.root, { 'phases/fxm-every.json': JSON.stringify({ id: 'fxm-every', everyFaultSite: true }) })
+
+  it('a fault at every site: by the name of the phase and by the directory of the run alike', async () => {
+    const h = harness('every-site', { testCommand: 'node test/over.test.mjs' })
+    everySite(h)
+    const run = storeRun(h, { arm: 'vibe', files, meta: { phase: 'fxm-every' } })
+    ledger(h, [{ phase: 'fxm-every', arm: 'vibe', status: 'ok' }])
+    assert.deepEqual(await command(h, 'fxm-every'), { code: 0, said: [`${TASK}/vibe/1: 1 of ${SITES} planted faults noticed`] })
+    const byPhase = read(run.file)
+    assert.deepEqual([byPhase.max, byPhase.candidates, byPhase.planted], [null, SITES, SITES])
+    assert.equal((await command(h, run.runDir, '--force')).code, 0)
+    assert.deepEqual(read(run.file), byPhase)
+  })
+
+  it('a limit for a phase that has none: --max is refused by name, by file and by run directory, and nothing is measured', async () => {
+    const h = harness('every-site-max')
+    everySite(h)
+    const run = storeRun(h, { arm: 'vibe', files, meta: { phase: 'fxm-every' } })
+    ledger(h, [{ phase: 'fxm-every', arm: 'vibe', status: 'ok' }])
+    for (const name of ['fxm-every', join(h.root, 'phases', 'fxm-every.json'), run.runDir]) {
+      for (const max of ['40', '10']) {
+        const { code, said } = await command(h, name, '--max', max)
+        assert.equal(code, 2, name)
+        assert.match(said.join('\n'), /scores taken with different limits cannot be compared/)
+      }
+    }
+    assert.equal(existsSync(run.file), false)
+    assert.equal(existsSync(h.workRoot), false, 'no tree was built')
+  })
+
+  it('a run measured with a limit before: it is measured again without --force, and a record at every site is left alone', async () => {
+    const h = harness('every-site-again')
+    everySite(h)
+    const run = storeRun(h, { arm: 'vibe', files: { 'src/low.mjs': LOW, 'test/low.test.mjs': INSIDE }, meta: { phase: 'fxm-every' } })
+    ledger(h, [{ phase: 'fxm-every', arm: 'vibe', status: 'ok' }])
+    const cell = `${TASK}/vibe/1`
+    for (const [stored, why, name] of [['{ "max": 40, "mark": 1 }', 'its limit was 40', 'fxm-every'], ['{ "mark": 1 }', 'names no limit', 'fxm-every'], ['{ "max": 4', 'could not be read', run.runDir]]) {
+      writeFileSync(run.file, stored)
+      const { code, said } = await command(h, name)
+      assert.equal(code, 0, stored)
+      assert.equal(said.length, 2, said.join('\n'))
+      assert.ok(said[0].includes(why), said[0])
+      assert.match(said[0], /measured again.*every site/)
+      assert.match(said[1], /0 of 1 planted faults noticed/)
+      assert.deepEqual([read(run.file).max, read(run.file).planted], [null, 1], stored)
+    }
+    writeFileSync(run.file, '{ "max": null, "mark": 1 }')
+    assert.deepEqual(await command(h, 'fxm-every'), { code: 0, said: [`${cell}: already measured`] })
+    assert.deepEqual(read(run.file), { max: null, mark: 1 })
+  })
+
+  it('a run measured with a limit in a phase without the key is left alone', async () => {
+    const h = harness('limited-stays')
+    const run = storeRun(h, { arm: 'vibe', files: { 'src/low.mjs': LOW }, meta: { phase: 'fxm-main' } })
+    ledger(h, [{ phase: 'fxm-main', arm: 'vibe', status: 'ok' }])
+    for (const max of [40, 10, null]) {
+      writeFileSync(run.file, JSON.stringify({ max }))
+      for (const [name, cell] of [['fxm-main', `${TASK}/vibe/1`], [run.runDir, run.runDir]]) assert.deepEqual(await command(h, name), { code: 0, said: [`${cell}: already measured`] })
+      assert.deepEqual(read(run.file), { max })
+    }
+  })
+
+  it('a run whose phase file is gone: one line says that the usual limit is used, and why', async () => {
+    const h = harness('phase-gone')
+    const run = storeRun(h, { arm: 'vibe', files: { 'src/low.mjs': LOW, 'test/low.test.mjs': INSIDE }, meta: { phase: 'fxm-gone' } })
+    const { code, said } = await command(h, run.runDir)
+    assert.equal(code, 0)
+    assert.equal(said.length, 2, said.join('\n'))
+    assert.match(said[0], /fxm-gone\.json is not there.*usual limit of 40/)
+    assert.equal(said[1], `${run.runDir}: 0 of 1 planted faults noticed`)
+    assert.equal(read(run.file).max, DEFAULT_MAX_FAULTS)
+  })
+
+  it('the limit of 40 stands for a run whose phase lacks the key or that names no phase', async () => {
+    const h = harness('usual-limit')
+    everySite(h)
+    for (const [arm, meta] of [['vibe', { phase: 'fxm-main' }], ['openspec', {}]]) {
+      const run = storeRun(h, { arm, files: { 'src/low.mjs': LOW, 'test/low.test.mjs': INSIDE }, meta })
+      assert.equal((await command(h, run.runDir)).code, 0, arm)
+      assert.equal(read(run.file).max, DEFAULT_MAX_FAULTS, arm)
+    }
+    ledger(h, [{ phase: 'fxm-main', arm: 'vibe', status: 'ok' }])
+    assert.equal((await command(h, 'fxm-main', '--force', '--max', '1')).code, 0)
+    assert.equal(read(join(h.root, 'runs', STAMP, TASK, 'vibe', '1', 'mutation.json')).max, 1)
   })
 })
 

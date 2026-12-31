@@ -9,6 +9,10 @@
 // has the file is left alone unless --force is given. The same code always gets the same faults. An
 // interrupt ends the tests under way, removes the scratch trees and leaves the run without the file.
 //
+// A run gets at most 40 faults, or fewer with --max. In a phase that holds `"everyFaultSite": true` it
+// gets one at every site, by the phase's name and by the run's directory alike, and --max is refused.
+// There a run that was measured with a limit is measured again without --force.
+//
 // It executes code from the run, so it works only where CHRONOMETER_DISPOSABLE_RUNNER=1 (design D29).
 
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -24,13 +28,13 @@ import { DEFAULT_MAX_FAULTS, killLiveCommands, measureRun } from '../lib/mutatio
 import { protectedRoots } from '../lib/scratch.mjs'
 import { createWorkDir, rebuildRun } from '../lib/workdir.mjs'
 
-const USAGE = `usage: node bin/mutation.mjs <phase id | phase.json | run-dir> [--max N, at most ${DEFAULT_MAX_FAULTS}] [--force] [--work-root DIR]`
+const USAGE = `usage: node bin/mutation.mjs <phase id | phase.json | run-dir> [--max N, at most ${DEFAULT_MAX_FAULTS}] [--force] [--work-root DIR]\n--max is refused for a phase that holds "everyFaultSite": true, and for a run of one`
 
 /** Faults that run at once: a suite with its own workers gets the machine to itself. */
 const treesFor = target => (target.install ? 1 : 4)
 
 function parseArgs(argv) {
-  const options = { max: DEFAULT_MAX_FAULTS, force: false, workRoot: null }
+  const options = { max: null, force: false, workRoot: null }
   const positional = []
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
@@ -41,23 +45,60 @@ function parseArgs(argv) {
     } else if (arg.startsWith('--')) throw new Error(`unknown option ${arg}`)
     else positional.push(arg)
   }
-  options.max = Number(options.max)
-  if (!Number.isInteger(options.max) || options.max < 1 || options.max > DEFAULT_MAX_FAULTS) {
-    throw new Error(`--max must be a whole number from 1 to ${DEFAULT_MAX_FAULTS}, the most faults a run may get`)
+  if (options.max !== null) {
+    options.max = Number(options.max)
+    if (!Number.isInteger(options.max) || options.max < 1 || options.max > DEFAULT_MAX_FAULTS) {
+      throw new Error(`--max must be a whole number from 1 to ${DEFAULT_MAX_FAULTS}, the most faults a run may get`)
+    }
   }
   if (positional.length !== 1) throw new Error(USAGE)
   return { options, name: positional[0] }
 }
 
+const isRunDir = dir => existsSync(join(dir, 'meta.json'))
+
+/** The file of a phase given by its id or by its path. */
+const phaseFileOf = (root, name) => (name.endsWith('.json') ? resolve(name) : join(root, 'phases', `${name}.json`))
+
+/**
+ * Whether the phase asks for a fault at every site: the phase given, or the one that the `meta.json` of
+ * the run directory given names. Without such a file the usual limit stands, and `missing` is the file
+ * that a run directory led to in vain.
+ */
+function readLimit({ root, name }) {
+  const dir = resolve(name)
+  const ofRun = isRunDir(dir)
+  let path = phaseFileOf(root, name)
+  if (ofRun) {
+    const { phase } = JSON.parse(readFileSync(join(dir, 'meta.json'), 'utf8'))
+    if (typeof phase !== 'string') return { everySite: false, missing: null }
+    path = join(root, 'phases', `${phase}.json`)
+  }
+  if (!existsSync(path)) return { everySite: false, missing: ofRun ? path : null }
+  return { everySite: JSON.parse(readFileSync(path, 'utf8')).everyFaultSite === true, missing: null }
+}
+
+/** Why a stored record is no measurement at every site, or null when it is one. */
+function limitedBy(file) {
+  let max
+  try {
+    ;({ max } = JSON.parse(readFileSync(file, 'utf8')))
+  } catch (error) {
+    return `its record could not be read (${error.message})`
+  }
+  if (max === null) return null
+  return max === undefined ? 'its record names no limit' : `its limit was ${max}`
+}
+
 /** The stored runs a name stands for: one run directory, or every row of a phase that has one. */
 function runsOf({ root, name, log }) {
   const dir = resolve(name)
-  if (existsSync(join(dir, 'meta.json'))) {
+  if (isRunDir(dir)) {
     const task = taskOfRunDir(dir)
     if (!task) throw new Error(`cannot tell which task ${dir} belongs to`)
     return [{ dir, task, cell: name }]
   }
-  const path = name.endsWith('.json') ? dir : join(root, 'phases', `${name}.json`)
+  const path = phaseFileOf(root, name)
   if (!existsSync(path)) throw new Error(`${path} does not exist, and ${dir} holds no meta.json`)
   const { id } = JSON.parse(readFileSync(path, 'utf8'))
   const rows = readRows(join(root, 'results', 'runs.jsonl')).filter(row => row.phase === id)
@@ -94,7 +135,7 @@ function installInterruptHandlers({ inUse, log }) {
   return () => { for (const [signal, handler] of Object.entries(handlers)) process.removeListener(signal, handler) }
 }
 
-async function measureOne({ root, run, loaded, options, env, inUse }) {
+async function measureOne({ root, run, loaded, max, options, env, inUse }) {
   const { target, snapshotDir } = loaded
   const scratch = createWorkDir({ base: options.workRoot ?? join(tmpdir(), 'chronometer-mutation'), protectedRoots: protectedRoots({ repoRoot: root, env }) })
   inUse.scratch = scratch
@@ -102,7 +143,7 @@ async function measureOne({ root, run, loaded, options, env, inUse }) {
     const trees = Array.from({ length: treesFor(target) }, (_, i) => rebuildRun({ snapshotDir, runDir: run.dir, dest: join(scratch, `tree-${i + 1}`) }).dir)
     for (const treeDir of trees) placeDeps({ root, target, snapshotDir, treeDir, command: `node bin/targets.mjs install ${target.name} --task ${run.task}`, env })
     const base = JSON.parse(readFileSync(join(run.dir, 'meta.json'), 'utf8')).gradingBase
-    return await measureRun({ trees, base, target, diffText: readDiffText(trees[0], base), max: options.max, parentEnv: env })
+    return await measureRun({ trees, base, target, diffText: readDiffText(trees[0], base), max, parentEnv: env })
   } finally {
     rmSync(scratch, { recursive: true, force: true })
     inUse.scratch = null
@@ -119,12 +160,26 @@ export async function main(argv, { env = process.env, log = console.log } = {}) 
     log(error.message)
     return 2
   }
+  const root = harnessRoot(env)
+  let everySite
+  let missing
+  try {
+    ;({ everySite, missing } = readLimit({ root, name }))
+  } catch (error) {
+    log(`cannot tell how many faults ${name} asks for: ${error.message}`)
+    return 1
+  }
+  if (everySite && options.max !== null) {
+    log(`--max is refused for ${name}: its phase holds "everyFaultSite": true, and scores taken with different limits cannot be compared`)
+    return 2
+  }
+  const max = everySite ? null : options.max ?? DEFAULT_MAX_FAULTS
   const gate = executionGate({ parentEnv: env })
   if (!gate.allowed) {
     log(gate.reason)
     return 1
   }
-  const root = harnessRoot(env)
+  if (missing) log(`${name}: ${missing} is not there, so the usual limit of ${DEFAULT_MAX_FAULTS} faults is used`)
   const loadedByTask = new Map()
   let failed = 0
   const inUse = { scratch: null }
@@ -133,12 +188,16 @@ export async function main(argv, { env = process.env, log = console.log } = {}) 
     for (const run of runsOf({ root, name, log })) {
       const file = join(run.dir, 'mutation.json')
       if (existsSync(file) && !options.force) {
-        log(`${run.cell}: already measured`)
-        continue
+        const limited = everySite ? limitedBy(file) : null
+        if (limited === null) {
+          log(`${run.cell}: already measured`)
+          continue
+        }
+        log(`${run.cell}: measured again: ${limited}, and the phase plants a fault at every site`)
       }
       try {
         if (!loadedByTask.has(run.task)) loadedByTask.set(run.task, loadTask({ root, task: run.task }))
-        const record = await measureOne({ root, run, loaded: loadedByTask.get(run.task), options, env, inUse })
+        const record = await measureOne({ root, run, loaded: loadedByTask.get(run.task), max, options, env, inUse })
         writeFileSync(file, `${JSON.stringify(record, null, 2)}\n`)
         log(`${run.cell}: ${record.status === 'observed' ? `${record.caught} of ${record.planted} planted faults noticed` : `unobserved: ${record.reason}`}`)
       } catch (error) {
