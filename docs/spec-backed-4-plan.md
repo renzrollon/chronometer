@@ -4,6 +4,14 @@ Rewritten 2026-12-31. No row of `spec-backed-4-control` or `spec-backed-4` exist
 
 **In short.** 56 runs on four tasks, about $490, one command. Correctness is a gate and is not tested. One test decides, on how strong the tests are that each answer brings. Four more tests stand beside it.
 
+**Changed on 2027-01-01, on the owner's decision, with no row of either phase known: the control is skipped for now, and the ceiling of `spec-backed-4` is $10,000 in place of $480.** Where the text below says otherwise, this holds instead:
+
+- `spec-backed-4` runs alone: 40 runs, about $332. The ceiling no longer bounds it in practice. The caps of a single step stay as they were.
+- **The primary test and the test of the living specs are not made**, and neither are the other three secondary tests. The control holds the spec side of the main question and the withheld side of the second. Without its 16 runs there is no reading of either question: the phase is description.
+- **Nothing is checked before the comparison is paid for.** The control was also read for whether the two workflows can do their work without the folder.
+- `node bin/compare.mjs` is not used, because it runs the control first. [The guide](operator-guide.md#the-next-run) names the single commands.
+- The control can still be run later, and the report then makes the tests. Its runs are then made after those of the comparison, and the results say so, and whether the comparison had been read by then.
+
 ## The questions
 
 1. **The main question: does a spec workflow leave better code than plain prompting, when nobody is given the specs?** `openspec` and `interlock`, from the control, against `vibe` and `plan-mode`: 16 runs a side.
@@ -147,7 +155,7 @@ None is marked `contradicts`. No living spec of either start describes its featu
 | Phase | Arms | Keep the specs | Tasks | Repetitions | Runs | Ceiling | Estimate |
 |---|---|---|---|---:|---:|---:|---:|
 | `spec-backed-4-control` | `openspec`, `interlock` | none | `griddle-10`, `griddle-11`, `griddle-7-3`, `griddle-8` | 2 | 16 | $240 | about $158 |
-| `spec-backed-4` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers` | `openspec`, `interlock` | the same | 2; 1 for `spec-kit` and `superpowers` | 40 | $480 | about $332 |
+| `spec-backed-4` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers` | `openspec`, `interlock` | the same | 2; 1 for `spec-kit` and `superpowers` | 40 | $10000 | about $332 |
 
 That is about $490 at list price. The runs take about 26 hours, and measuring the planted faults about 7 more. That calls no model. The price and the hours of the runs come from the mean run of each arm in `spec-backed`; those of the planted faults come from the answers measured at every site. They are estimates, not measured.
 

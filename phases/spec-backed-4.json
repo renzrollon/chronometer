@@ -42,7 +42,7 @@
     "plan-mode"
   ],
   "everyFaultSite": true,
-  "ceilingUsd": 480,
+  "ceilingUsd": 10000,
   "stepBudgetUsd": 100,
   "stepMaxTurns": 2000,
   "stepWallClockMinutes": 240,

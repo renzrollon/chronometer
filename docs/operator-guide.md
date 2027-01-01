@@ -18,7 +18,9 @@ Two phases, `spec-backed-4-control` and then `spec-backed-4`. [One command](#the
 | Phase | Arms | Keep the living specs | Tasks | Runs | Estimated cost | Estimated time | Stops at |
 |---|---|---|---|---:|---:|---:|---:|
 | `spec-backed-4-control` | `openspec`, `interlock` | none | `griddle-10`, `griddle-11`, `griddle-7-3`, `griddle-8` | 16: two of each arm on each task | about $158 | about 8 hours | $240 |
-| `spec-backed-4` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers` | `openspec`, `interlock` | the same | 40: two of each arm on each task, one of `spec-kit` and `superpowers` | about $332 | about 18 hours | $480 |
+| `spec-backed-4` | `vibe`, `plan-mode`, `openspec`, `interlock`, `spec-kit`, `superpowers` | `openspec`, `interlock` | the same | 40: two of each arm on each task, one of `spec-kit` and `superpowers` | about $332 | about 18 hours | $10,000 |
+
+**The control is skipped for now**, on the owner's decision of 2027-01-01, and the ceiling of `spec-backed-4` is $10,000, which bounds nothing in practice. Do not use the one command: it runs the control first. After section 3, go to step 3 of [the single steps](#the-single-steps). Until the control has run, the report makes none of the plan's five tests, and the phase answers neither question below. [The plan](spec-backed-4-plan.md) says what else that changes.
 
 The living specs are the files in griddle's `openspec/` folder. They state the rules that the application already has. `openspec` and `interlock` are built on such files, so in the comparison they keep them, and the other four arms start from a copy without the folder. The control runs `openspec` and `interlock` without it too.
 

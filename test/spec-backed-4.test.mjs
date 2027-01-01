@@ -80,7 +80,7 @@ describe('the phases of the fourth spec-backed comparison', () => {
     assert.deepEqual(main.arms, phaseOf('spec-backed').arms)
     assert.deepEqual(main.livingSpecsFor, SPEC_ARMS)
     assert.deepEqual([main.focusArm, main.focusAgainst], [undefined, undefined])
-    assert.deepEqual([main.control, main.smoke, main.ceilingUsd], [control.id, undefined, 480])
+    assert.deepEqual([main.control, main.smoke, main.ceilingUsd], [control.id, undefined, 10000])
   })
 
   test('planted faults decide, vibe and plan-mode are the plain side, and no review of the harness is part of it', () => {
@@ -151,6 +151,14 @@ describe('the plan of the fourth spec-backed comparison', () => {
 
   test('it says that no row of either phase existed when it was rewritten', () => {
     assert.match(plan().split('\n')[2], /^Rewritten 2026-12-31\. No row of `spec-backed-4-control` or `spec-backed-4` existed then/)
+  })
+
+  test('it says that the control is skipped, what that leaves untested, and that the ceiling is no limit', () => {
+    matchAll(plan(), [
+      /^\*\*Changed on 2027-01-01[^\n]*the control is skipped for now, and the ceiling of `spec-backed-4` is \$10,000/m,
+      /The primary test and the test of the living specs are not made/,
+      /`node bin\/compare\.mjs` is not used, because it runs the control first/
+    ])
   })
 
   test('it says that the measures were chosen on results, what was seen, and what a lead would not mean', () => {
